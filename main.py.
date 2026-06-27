@@ -39,7 +39,7 @@ def run_text_loop() -> None:
     history: list[dict] = []
 
     print(f"\n{'='*60}")
-    print(f"  {agent_name} — EclipseRBLX & DirectOrder")
+    print(f"  {agent_name} — DirectOrder.uk")
     print(f"  Type your message. 'exit' to quit.")
     print(f"{'='*60}\n")
 
@@ -68,63 +68,4 @@ def run_text_loop() -> None:
             tools=get_schemas() or None,
             model=model,
             max_tokens=max_tokens,
-        ):
-            if isinstance(chunk, dict) and chunk.get("type") == "tool_use":
-                tool_calls.append(chunk)
-            else:
-                print(chunk, end="", flush=True)
-                reply_chunks.append(chunk)
-
-        full_reply = "".join(reply_chunks)
-        print("\n")
-
-        if full_reply:
-            history.append({"role": "assistant", "content": full_reply})
-
-        for tool_call in tool_calls:
-            tool_name = tool_call["name"]
-            tool_input = tool_call["input"]
-            tool_id = tool_call["id"]
-
-            if requires_confirmation(tool_name):
-                answer = input(
-                    f"\n⚠️  Orion wants to run '{tool_name}'.\n"
-                    f"   Confirm? (yes/no): "
-                ).strip().lower()
-                if answer not in {"yes", "y"}:
-                    print("Orion: Okay, skipping.\n")
-                    continue
-
-            result = dispatch(tool_name, tool_input)
-            history.append({
-                "role": "user",
-                "content": [{
-                    "type": "tool_result",
-                    "tool_use_id": tool_id,
-                    "content": result,
-                }],
-            })
-
-            print(f"Orion: ", end="", flush=True)
-            followup_chunks = []
-
-            for chunk in send_turn(
-                system_prompt=SYSTEM_PROMPT,
-                history=history,
-                tools=get_schemas() or None,
-                model=model,
-                max_tokens=max_tokens,
-            ):
-                if not isinstance(chunk, dict):
-                    print(chunk, end="", flush=True)
-                    followup_chunks.append(chunk)
-
-            followup = "".join(followup_chunks)
-            print("\n")
-            if followup:
-                history.append({"role": "assistant", "content": followup})
-
-
-if __name__ == "__main__":
-    logger.info("Orion starting up")
-    run_text_loop()
+        
