@@ -259,8 +259,8 @@ CHAT_PAGE = """<!DOCTYPE html>
       <button id="send">Send</button>
     </div>
     <div id="controls">
-      <button id="keyboard-toggle">&#9000;</button>
-      <button id="mic">&#127908;</button>
+      <button id="keyboard-toggle">⌨️</button>
+      <button id="mic">🎙️</button>
       <div style="width:34px"></div>
     </div>
     <div id="mic-hint">Tap mic to speak to Orion</div>
@@ -559,7 +559,7 @@ CHAT_PAGE = """<!DOCTYPE html>
     const rec=SR?new SR():null;
     if(rec){
       rec.lang='en-GB';rec.continuous=true;rec.interimResults=true;
-      rec.onstart=()=>{isRecording=true;accTx='';finalTx='';micBtn.classList.add('recording');micBtn.textContent='&#9209;';setState('listening');centreEl.style.opacity='.3';hintEl.style.opacity='0';};
+      rec.onstart=()=>{isRecording=true;accTx='';finalTx='';micBtn.classList.add('recording');micBtn.textContent='⏹️';setState('listening');centreEl.style.opacity='.3';hintEl.style.opacity='0';};
       rec.onresult=e=>{
         let interim='';finalTx='';
         for(let i=0;i<e.results.length;i++){
@@ -577,7 +577,7 @@ CHAT_PAGE = """<!DOCTYPE html>
 
     function stopRec(){
       isRecording=false;clearTimeout(silenceTimer);
-      micBtn.classList.remove('recording');micBtn.textContent='&#127908;';
+      micBtn.classList.remove('recording');micBtn.textContent='🎙️';
       centreLabel.textContent='Tap to speak';
       if(csn==='listening')setState('idle');
       if(!hasMessages){centreEl.style.opacity='1';hintEl.style.opacity='1';}
