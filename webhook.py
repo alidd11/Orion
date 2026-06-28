@@ -1416,7 +1416,10 @@ def health():
 
 @app.route("/chat", methods=["GET"])
 def chat_page():
-    return Response(CHAT_PAGE, mimetype="text/html")
+    resp = Response(CHAT_PAGE, mimetype="text/html")
+    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    resp.headers["Pragma"] = "no-cache"
+    return resp
 
 @app.route("/chat/stream", methods=["POST"])
 def chat_stream():
