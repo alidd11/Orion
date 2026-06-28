@@ -726,22 +726,79 @@ CHAT_PAGE = """<!DOCTYPE html>
     // Speech recognition
     const SR  = window.SpeechRecognition || window.webkitSpeechRecognition;
     const rec = SR ? new SR() : null;
+    let silenceTimer = null;
+    let accumulatedTranscript = '';
+    let finalTranscript = '';
     if (rec) {
-      rec.lang = 'en-GB'; rec.continuous = false; rec.interimResults = false;
+      rec.lang = 'en-GB';
+      rec.continuous = true;       // keep listening — don't auto-stop on silence
+      rec.interimResults = true;   // show interim so user sees it's working
+
       rec.onstart = () => {
         isRecording = true;
+        accumulatedTranscript = '';
+        finalTranscript = '';
         micBtn.classList.add('recording'); micBtn.textContent = '⏹';
         setState('listening');
         centreEl.style.opacity = '0.3'; hintEl.style.opacity = '0';
       };
-      rec.onresult = async e => { stopRec(); await sendMsg(e.results[0][0].transcript, true); };
-      rec.onerror  = () => { stopRec(); setState('error'); setTimeout(() => setState('idle'), 2000); };
-      rec.onend    = stopRec;
+
+      rec.onresult = e => {
+        // Build transcript from all results
+        let interim = '';
+        finalTranscript = '';
+        for (let i = 0; i < e.results.length; i++) {
+          if (e.results[i].isFinal) {
+            finalTranscript += e.results[i][0].transcript + ' ';
+          } else {
+            interim += e.results[i][0].transcript;
+          }
+        }
+        accumulatedTranscript = (finalTranscript + interim).trim();
+
+        // Show what's being heard in the centre label
+        if (accumulatedTranscript) {
+          centreEl.querySelector('#centre-label').textContent =
+            accumulatedTranscript.length > 40
+              ? '…' + accumulatedTranscript.slice(-40)
+              : accumulatedTranscript;
+        }
+
+        // Auto-send after 2.5s of silence (longer than default)
+        clearTimeout(silenceTimer);
+        if (finalTranscript.trim()) {
+          silenceTimer = setTimeout(() => {
+            if (isRecording && accumulatedTranscript.trim()) {
+              const text = accumulatedTranscript.trim();
+              stopRec();
+              sendMsg(text, true);
+            }
+          }, 2500);
+        }
+      };
+
+      rec.onerror = e => {
+        // 'no-speech' is not a real error — just keep going
+        if (e.error === 'no-speech') return;
+        stopRec();
+        setState('error');
+        setTimeout(() => setState('idle'), 2000);
+      };
+
+      // On iOS, continuous mode can still end — restart it automatically
+      rec.onend = () => {
+        if (isRecording) {
+          // Restart to keep listening
+          try { rec.start(); } catch(err) { stopRec(); }
+        }
+      };
     }
 
     function stopRec() {
       isRecording = false;
+      clearTimeout(silenceTimer);
       micBtn.classList.remove('recording'); micBtn.textContent = '🎤';
+      centreEl.querySelector('#centre-label').textContent = 'Tap to speak';
       if (csn === 'listening') setState('idle');
       if (!hasMessages) { centreEl.style.opacity = '1'; hintEl.style.opacity = '1'; }
     }
@@ -749,8 +806,18 @@ CHAT_PAGE = """<!DOCTYPE html>
     micBtn.addEventListener('click', () => {
       unlockAudio(); // ensure audio context unlocked on tap
       if (!rec) { addMsg('orion', 'Voice requires Chrome or Safari.', 'relay'); return; }
-      if (isRecording) { rec.stop(); }
-      else { audioPlayer.pause(); audioPlayer.src = ''; setSpeaking(false); rec.start(); }
+      if (isRecording) {
+        // User tapped stop — send whatever we have
+        const text = accumulatedTranscript.trim();
+        rec.stop();
+        stopRec();
+        if (text) sendMsg(text, true);
+      }
+      else {
+        audioPlayer.pause(); audioPlayer.src = ''; setSpeaking(false);
+        accumulatedTranscript = ''; finalTranscript = '';
+        rec.start();
+      }
     });
 
     function setSpeaking(v) {
