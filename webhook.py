@@ -696,7 +696,7 @@ CHAT_PAGE = """<!DOCTYPE html>
           try{
             const msg=JSON.parse(e.data);
             if(msg.type==='Results'){
-              const alt=msg.channel?.alternatives?.[0];
+              const alt=(msg.channel&&msg.channel.alternatives&&msg.channel.alternatives[0])||null;
               if(!alt)return;
               const tx=alt.transcript||'';
               if(!tx)return;
@@ -787,7 +787,7 @@ CHAT_PAGE = """<!DOCTYPE html>
     const supportsReadableStream = !!(window.ReadableStream && window.TextDecoder &&
       typeof fetch === 'function' &&
       typeof (new Response()).body !== 'undefined' &&
-      typeof (new Response()).body?.getReader === 'function');
+      typeof ((new Response()).body && (new Response()).body.getReader) === 'function');
 
     async function sendMsg(text,isVoice=false){
       if(!text.trim())return;
