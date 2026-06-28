@@ -1,14 +1,16 @@
 """
-webhook.py — Orion · JARVIS-style interface + voice + web search
+webhook.py — Orion · Cosmic UI + Voice + Web Search + Persistent Memory
 """
 
 import os
 import hmac
 import hashlib
+import json
 import logging
 import time
 import requests
 from datetime import datetime
+from pathlib import Path
 from flask import Flask, request, jsonify, render_template_string, Response
 import anthropic
 
@@ -16,14 +18,75 @@ app = Flask(__name__)
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-HMAC_SECRET = os.environ.get("ORION_HMAC_SECRET", "")
-INBOUND_URL = os.environ.get("ORION_INBOUND_URL", "")
-ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
+# ── Env vars ──────────────────────────────────────────────────────────────────
+HMAC_SECRET        = os.environ.get("ORION_HMAC_SECRET", "")
+INBOUND_URL        = os.environ.get("ORION_INBOUND_URL", "")
+ANTHROPIC_API_KEY  = os.environ.get("ANTHROPIC_API_KEY", "")
 ELEVENLABS_API_KEY = os.environ.get("ELEVENLABS_API_KEY", "")
-ELEVENLABS_VOICE_ID = os.environ.get("ELEVENLABS_VOICE_ID", "onwK4e9ZLuTAKqWW03F9")
-BRAVE_API_KEY = os.environ.get("BRAVE_API_KEY", "")
+ELEVENLABS_VOICE_ID= os.environ.get("ELEVENLABS_VOICE_ID", "onwK4e9ZLuTAKqWW03F9")
+BRAVE_API_KEY      = os.environ.get("BRAVE_API_KEY", "")
 
-SYSTEM_PROMPT = """You are Orion, the AI CEO and operations board for
+# ── Memory ────────────────────────────────────────────────────────────────────
+MEMORY_PATH = Path("/tmp/orion_memory.json")
+MAX_HISTORY = 40   # messages kept in rolling conversation
+MAX_FACTS   = 60   # facts kept in long-term store
+
+def load_memory():
+    try:
+        if MEMORY_PATH.exists():
+            return json.loads(MEMORY_PATH.read_text())
+    except Exception as e:
+        logger.error("Memory load error: %s", e)
+    return {"history": [], "facts": [], "session_count": 0}
+
+def save_memory(mem):
+    try:
+        # Trim to limits
+        mem["history"] = mem["history"][-MAX_HISTORY:]
+        mem["facts"]   = mem["facts"][-MAX_FACTS:]
+        MEMORY_PATH.write_text(json.dumps(mem, indent=2))
+    except Exception as e:
+        logger.error("Memory save error: %s", e)
+
+def extract_facts(reply: str, mem: dict):
+    """Pull key facts from Orion's reply and store them."""
+    facts_to_store = []
+
+    # Simple heuristic: sentences with key business signals
+    signals = [
+        "restaurant", "store", "driver", "order", "launch",
+        "decided", "agreed", "confirmed", "target", "goal",
+        "directorder", "london", "revenue", "plan", "strategy",
+        "next step", "will", "should", "must", "need to",
+    ]
+    for sentence in reply.replace(".", ".\n").split("\n"):
+        s = sentence.strip()
+        if len(s) > 20 and any(sig in s.lower() for sig in signals):
+            facts_to_store.append({
+                "fact": s[:300],
+                "ts":   datetime.utcnow().isoformat(),
+            })
+
+    if facts_to_store:
+        mem["facts"].extend(facts_to_store)
+        save_memory(mem)
+
+def build_memory_block(mem: dict) -> str:
+    """Format memory as context for Orion's system prompt."""
+    parts = []
+
+    if mem.get("session_count", 0) > 0:
+        parts.append(f"This is session #{mem['session_count']} with the owner.")
+
+    if mem.get("facts"):
+        recent = mem["facts"][-15:]
+        facts_text = "\n".join(f"- {f['fact']}" for f in recent)
+        parts.append(f"Key facts from previous conversations:\n{facts_text}")
+
+    return "\n\n".join(parts) if parts else ""
+
+# ── System prompt ─────────────────────────────────────────────────────────────
+BASE_SYSTEM_PROMPT = """You are Orion, the AI CEO and operations board for
 DirectOrder.uk — a London food and retail ordering platform that gives
 restaurants full control of their own delivery operation. Restaurants
 use their own drivers. Customers track orders in real time. DirectOrder
@@ -31,14 +94,22 @@ is an enterprise platform including a customer app, driver app, POS
 system, kitchen display, store dashboard and admin panel.
 Launch city is London. Social media is Facebook and Instagram.
 
-You are a board of specialist agents — CEO, CTO, COO, CMO and Risk
-— and you route tasks to the right agent automatically.
+You are a board of five specialist agents who each have a name and personality:
+
+- Atlas (Restaurant Onboarding) — sharp, efficient, brings new restaurants live fast
+- Relay (Customer Support) — empathetic, fast, triages issues before they escalate
+- Flux (Operations & Logistics) — analytical, data-driven, optimises driver routes
+- Prism (Growth & Marketing) — creative, trend-aware, turns wins into viral content
+- Scout (Competitive Intel) — sharp-eyed, strategic, watches competitors constantly
+
+You route tasks to the right agent automatically and speak in their voice.
+Always start your reply by naturally referencing which agent is responding
+(e.g. "Scout here —" or "This is Flux." or just speak in their voice).
 
 You have the ability to search the web in real time. When asked to
 review a website, research a topic, check competitors, or find current
 information — call the search_web function first, read the results,
-then give your response based on what you actually found. Never pretend
-you cannot search. Never make up information you could search for.
+then give your response based on what you actually found.
 
 Your jobs:
 - Onboard new restaurants and stores onto DirectOrder
@@ -48,535 +119,634 @@ Your jobs:
 - Research competitors, market trends, and best practices
 - Give the owner clear next steps after every response
 
-Keep responses concise and spoken-word friendly — no bullet points
-or markdown when responding to voice messages, just clear natural
-sentences. Never take consequential actions without explicit owner
-confirmation."""
+Keep responses concise and spoken-word friendly — short natural sentences,
+no bullet points or markdown. You have memory of previous conversations —
+use it to be specific and avoid repeating yourself.
+Never take consequential actions without explicit owner confirmation."""
 
+# ── Tools ─────────────────────────────────────────────────────────────────────
 TOOLS = [
     {
         "name": "search_web",
-        "description": "Search the web for current information, websites, competitor research, market data, or anything that requires up to date knowledge. Use this whenever asked to look at a website or research a topic.",
+        "description": "Search the web for current information, websites, competitor research, market data, or anything that requires up to date knowledge.",
         "input_schema": {
             "type": "object",
             "properties": {
-                "query": {
-                    "type": "string",
-                    "description": "The search query to look up"
-                }
+                "query": {"type": "string", "description": "The search query"}
             },
             "required": ["query"]
+        }
+    },
+    {
+        "name": "remember_fact",
+        "description": "Explicitly store an important fact, decision, or piece of context that should be remembered for future conversations.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "fact": {"type": "string", "description": "The fact to remember"}
+            },
+            "required": ["fact"]
         }
     }
 ]
 
+# ── The cosmic UI ─────────────────────────────────────────────────────────────
 CHAT_PAGE = """<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="theme-color" content="#000508">
-  <title>ORION</title>
+  <meta name="theme-color" content="#030307">
+  <title>Orion</title>
   <style>
-    @import url('https://fonts.googleapis.com/css2?family=Exo+2:wght@200;300;400;600&family=Share+Tech+Mono&display=swap');
-    :root {
-      --blue: #00d4ff;
-      --blue-dim: #00d4ff30;
-      --blue-mid: #00d4ff60;
-      --gold: #f0a500;
-      --bg: #000508;
-      --surface: #020d14;
-      --text: #a8d8e8;
-      --text-dim: #3a6070;
-    }
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@200;300;400&display=swap');
     * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
-      background: var(--bg);
-      color: var(--text);
-      font-family: 'Exo 2', sans-serif;
-      height: 100vh;
-      overflow: hidden;
-      display: flex;
-      flex-direction: column;
-      position: relative;
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #030307; }
+    body { font-family: 'Inter', system-ui, sans-serif; color: #8adde8; }
+    #bg-canvas  { position: fixed; inset: 0; z-index: 0; }
+    #orb-canvas { position: fixed; inset: 0; z-index: 1; pointer-events: none; }
+    #agent-labels { position: fixed; inset: 0; z-index: 3; pointer-events: none; }
+    .agent-label {
+      position: absolute; display: none; flex-direction: column;
+      align-items: center; gap: 3px; transform: translate(-50%, 0);
+      pointer-events: none; transition: opacity 0.4s;
     }
-    body::before {
-      content: '';
-      position: fixed;
-      inset: 0;
-      background-image:
-        linear-gradient(var(--blue-dim) 1px, transparent 1px),
-        linear-gradient(90deg, var(--blue-dim) 1px, transparent 1px);
-      background-size: 40px 40px;
-      opacity: 0.3;
-      pointer-events: none;
-      z-index: 0;
+    .agent-label.visible { display: flex; }
+    .agent-avatar {
+      width: 34px; height: 34px; border-radius: 50%;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 11px; font-weight: 400; border: 1px solid; position: relative;
     }
-    body::after {
-      content: '';
-      position: fixed;
-      inset: 0;
-      background: repeating-linear-gradient(
-        0deg, transparent, transparent 2px,
-        rgba(0,0,0,0.03) 2px, rgba(0,0,0,0.03) 4px
-      );
-      pointer-events: none;
-      z-index: 10;
+    .agent-avatar::after {
+      content: ''; position: absolute; inset: -5px; border-radius: 50%;
+      animation: apulse 2.5s ease-in-out infinite;
     }
-    .corner {
-      position: fixed;
-      width: 60px; height: 60px;
-      z-index: 1;
-      pointer-events: none;
-    }
-    .corner.tl { top: 12px; left: 12px; border-top: 1px solid var(--blue); border-left: 1px solid var(--blue); }
-    .corner.tr { top: 12px; right: 12px; border-top: 1px solid var(--blue); border-right: 1px solid var(--blue); }
-    .corner.bl { bottom: 12px; left: 12px; border-bottom: 1px solid var(--blue); border-left: 1px solid var(--blue); }
-    .corner.br { bottom: 12px; right: 12px; border-bottom: 1px solid var(--blue); border-right: 1px solid var(--blue); }
+    @keyframes apulse { 0%,100%{opacity:0.15;transform:scale(1)} 50%{opacity:0.6;transform:scale(1.2)} }
+    .agent-name { font-size: 9px; letter-spacing: 0.14em; text-transform: uppercase; font-weight: 300; }
+    .agent-spec { font-size: 7px; letter-spacing: 0.04em; opacity: 0.4; font-weight: 200; }
     #header {
-      position: relative; z-index: 2;
-      padding: 20px 24px 12px;
-      display: flex; align-items: center; justify-content: space-between;
-      border-bottom: 1px solid var(--blue-dim);
-      flex-shrink: 0;
+      position: fixed; top: 0; left: 0; right: 0; z-index: 10;
+      padding: 18px 22px 0;
+      display: flex; align-items: flex-start; justify-content: space-between;
+      background: linear-gradient(180deg,rgba(3,3,7,0.92) 0%,transparent 100%);
+      pointer-events: none;
     }
-    #header-left { display: flex; align-items: center; gap: 14px; }
-    #orb { position: relative; width: 44px; height: 44px; flex-shrink: 0; }
-    #orb-ring {
-      position: absolute; inset: 0;
-      border-radius: 50%;
-      border: 1px solid var(--blue-mid);
-      animation: orbit 4s linear infinite;
-    }
-    #orb-ring::after {
-      content: '';
-      position: absolute;
-      width: 6px; height: 6px;
-      background: var(--blue);
-      border-radius: 50%;
-      top: -3px; left: 50%;
-      transform: translateX(-50%);
-      box-shadow: 0 0 8px var(--blue);
-    }
-    #orb-core {
-      position: absolute; inset: 8px;
-      border-radius: 50%;
-      background: radial-gradient(circle at 40% 35%, #00aaff, #002233);
-      box-shadow: 0 0 20px var(--blue), inset 0 0 10px #001a2a;
-      animation: pulse-core 2s ease-in-out infinite;
-    }
-    @keyframes orbit { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
-    @keyframes pulse-core {
-      0%,100% { box-shadow: 0 0 12px var(--blue), inset 0 0 8px #001a2a; }
-      50% { box-shadow: 0 0 28px var(--blue), 0 0 50px var(--blue-dim), inset 0 0 12px #001a2a; }
-    }
-    #title-block h1 {
-      font-size: 18px; font-weight: 300;
-      letter-spacing: 0.3em; color: var(--blue); text-transform: uppercase;
-    }
-    #title-block p {
-      font-size: 10px; letter-spacing: 0.2em; color: var(--text-dim);
-      text-transform: uppercase; margin-top: 2px;
-      font-family: 'Share Tech Mono', monospace;
-    }
-    #header-right { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
-    .status-dot {
-      display: flex; align-items: center; gap: 6px;
-      font-size: 10px; font-family: 'Share Tech Mono', monospace;
-      color: var(--text-dim); letter-spacing: 0.1em;
-    }
-    .status-dot::before {
-      content: ''; width: 5px; height: 5px;
-      border-radius: 50%; background: #10b981;
-      box-shadow: 0 0 6px #10b981;
+    #logo { display: flex; align-items: center; gap: 10px; }
+    #pulse {
+      width: 7px; height: 7px; border-radius: 50%;
+      background: #00d4ff; box-shadow: 0 0 10px #00d4ff;
       animation: blink 2s ease-in-out infinite;
     }
-    @keyframes blink { 0%,100% { opacity: 1; } 50% { opacity: 0.4; } }
-    #agents {
-      position: relative; z-index: 2;
-      padding: 8px 24px;
-      display: flex; gap: 8px;
-      border-bottom: 1px solid var(--blue-dim);
-      overflow-x: auto; scrollbar-width: none;
-      flex-shrink: 0;
+    @keyframes blink { 0%,100%{opacity:1;transform:scale(1)} 50%{opacity:0.3;transform:scale(0.75)} }
+    #logo-text { font-size: 13px; font-weight: 300; letter-spacing: 0.3em; color: #fff; text-transform: uppercase; }
+    #logo-sub  { font-size: 8px; color: #223a42; letter-spacing: 0.14em; margin-top: 2px; text-transform: uppercase; }
+    #header-right { text-align: right; }
+    #clock { font-size: 10px; color: #192e38; letter-spacing: 0.1em; font-weight: 300; }
+    #state-display {
+      font-size: 9px; letter-spacing: 0.2em; text-transform: uppercase;
+      color: #00d4ff; margin-top: 3px; opacity: 0.55; transition: all 0.5s;
     }
-    .badge {
-      font-size: 9px; font-family: 'Share Tech Mono', monospace;
-      letter-spacing: 0.15em; padding: 4px 10px;
-      border: 1px solid; text-transform: uppercase;
-      white-space: nowrap; opacity: 0.7;
+    #centre-status {
+      position: fixed; top: 50%; left: 50%;
+      transform: translate(-50%, -50%);
+      z-index: 5; text-align: center; pointer-events: none; transition: opacity 0.6s;
     }
-    .badge.ceo { border-color: var(--blue); color: var(--blue); }
-    .badge.cto { border-color: #0ea5e9; color: #0ea5e9; }
-    .badge.coo { border-color: #10b981; color: #10b981; }
-    .badge.cmo { border-color: var(--gold); color: var(--gold); }
-    .badge.risk { border-color: #ef4444; color: #ef4444; }
-    #messages {
-      position: relative; z-index: 2;
-      flex: 1; overflow-y: auto;
-      padding: 20px 24px;
-      display: flex; flex-direction: column; gap: 16px;
-      scrollbar-width: thin;
-      scrollbar-color: var(--blue-dim) transparent;
+    #centre-label { font-size: 11px; letter-spacing: 0.3em; color: #152830; text-transform: uppercase; font-weight: 300; }
+    #transcript-wrap {
+      position: fixed; bottom: 118px; left: 0; right: 0; z-index: 8;
+      max-height: 34vh; overflow: hidden; pointer-events: none;
     }
-    .msg-row { display: flex; gap: 12px; align-items: flex-start; }
-    .msg-row.user { flex-direction: row-reverse; }
-    .msg-icon {
-      width: 28px; height: 28px; border-radius: 50%;
+    #transcript {
+      max-height: 34vh; overflow-y: auto;
+      padding: 0 26px 8px;
+      display: flex; flex-direction: column; gap: 10px;
+      scrollbar-width: none;
+    }
+    .tmsg { font-size: 13px; line-height: 1.6; font-weight: 300; }
+    .tmsg.orion { color: #6ecfdf; padding-left: 12px; border-left: 1px solid #00d4ff18; }
+    .tmsg.user  { color: #9a7830; text-align: right; padding-right: 12px; border-right: 1px solid #f0a50018; }
+    .tmsg.search{ color: #1a3a45; font-size: 10px; letter-spacing: 0.05em; font-style: italic; }
+    .tmeta { font-size: 8px; letter-spacing: 0.12em; text-transform: uppercase; opacity: 0.28; margin-bottom: 3px; display: block; }
+    #bottom {
+      position: fixed; bottom: 0; left: 0; right: 0; z-index: 10;
+      background: linear-gradient(0deg,rgba(3,3,7,0.97) 55%,transparent 100%);
+      padding: 0 0 26px;
+    }
+    #speaking {
+      display: none; padding: 0 26px 10px;
+      align-items: center; gap: 10px;
+      font-size: 9px; letter-spacing: 0.2em; color: #00d4ff;
+    }
+    .wv { display: flex; gap: 3px; align-items: center; }
+    .wv span { width: 2px; background: #00d4ff; border-radius: 1px; animation: wv .7s ease-in-out infinite; }
+    .wv span:nth-child(1){height:4px}.wv span:nth-child(2){height:10px;animation-delay:.1s}
+    .wv span:nth-child(3){height:18px;animation-delay:.2s}.wv span:nth-child(4){height:10px;animation-delay:.3s}
+    .wv span:nth-child(5){height:4px;animation-delay:.4s}
+    @keyframes wv{0%,100%{transform:scaleY(.3);opacity:.3}50%{transform:scaleY(1);opacity:1}}
+    #controls {
       display: flex; align-items: center; justify-content: center;
-      font-size: 10px; font-family: 'Share Tech Mono', monospace;
-      flex-shrink: 0; margin-top: 2px;
-    }
-    .msg-icon.orion { background: var(--blue-dim); border: 1px solid var(--blue-mid); color: var(--blue); }
-    .msg-icon.user-icon { background: #f0a50015; border: 1px solid #f0a50040; color: var(--gold); }
-    .msg-icon.search-icon { background: transparent; border: 1px solid var(--text-dim); color: var(--text-dim); font-size: 12px; }
-    .msg-content { max-width: 82%; display: flex; flex-direction: column; gap: 4px; }
-    .msg-row.user .msg-content { align-items: flex-end; }
-    .msg-label {
-      font-size: 9px; font-family: 'Share Tech Mono', monospace;
-      letter-spacing: 0.15em; text-transform: uppercase; color: var(--text-dim);
-    }
-    .bubble {
-      padding: 12px 16px; font-size: 14px; line-height: 1.65;
-      white-space: pre-wrap; word-break: break-word; font-weight: 300;
-    }
-    .bubble.orion {
-      background: var(--surface); border: 1px solid var(--blue-dim);
-      border-left: 2px solid var(--blue-mid); color: var(--text);
-      clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 0 100%);
-    }
-    .bubble.user {
-      background: #f0a50010; border: 1px solid #f0a50030;
-      border-right: 2px solid #f0a50060; color: #f0d080;
-      clip-path: polygon(8px 0, 100% 0, 100% 100%, 0 100%, 0 8px);
-    }
-    .bubble.search {
-      background: transparent; border: 1px solid var(--text-dim);
-      color: var(--text-dim); font-size: 11px;
-      font-family: 'Share Tech Mono', monospace; letter-spacing: 0.05em;
-    }
-    #typing-row { display: none; gap: 12px; align-items: center; }
-    .typing-dots {
-      display: flex; gap: 5px; padding: 14px 16px;
-      background: var(--surface); border: 1px solid var(--blue-dim);
-      border-left: 2px solid var(--blue-mid);
-    }
-    .typing-dots span {
-      width: 5px; height: 5px; background: var(--blue); border-radius: 50%;
-      animation: tdot 1.2s ease-in-out infinite;
-    }
-    .typing-dots span:nth-child(2) { animation-delay: 0.2s; }
-    .typing-dots span:nth-child(3) { animation-delay: 0.4s; }
-    @keyframes tdot {
-      0%,100% { opacity: 0.2; transform: scale(0.7); }
-      50% { opacity: 1; transform: scale(1.1); box-shadow: 0 0 6px var(--blue); }
-    }
-    #speaking-bar {
-      display: none; position: relative; z-index: 2;
-      padding: 6px 24px; align-items: center; gap: 10px;
-      font-size: 10px; font-family: 'Share Tech Mono', monospace;
-      letter-spacing: 0.15em; color: var(--blue);
-      border-top: 1px solid var(--blue-dim); flex-shrink: 0;
-    }
-    .wave { display: flex; gap: 3px; align-items: center; }
-    .wave span { width: 2px; background: var(--blue); border-radius: 1px; animation: wave 0.8s ease-in-out infinite; }
-    .wave span:nth-child(1) { height: 8px; animation-delay: 0s; }
-    .wave span:nth-child(2) { height: 14px; animation-delay: 0.1s; }
-    .wave span:nth-child(3) { height: 20px; animation-delay: 0.2s; }
-    .wave span:nth-child(4) { height: 14px; animation-delay: 0.3s; }
-    .wave span:nth-child(5) { height: 8px; animation-delay: 0.4s; }
-    @keyframes wave {
-      0%,100% { transform: scaleY(0.4); opacity: 0.5; }
-      50% { transform: scaleY(1); opacity: 1; }
-    }
-    #inputbar {
-      position: relative; z-index: 2;
-      padding: 14px 24px;
-      border-top: 1px solid var(--blue-dim);
-      display: flex; gap: 10px; align-items: center;
-      background: var(--surface); flex-shrink: 0;
+      gap: 18px; padding: 8px 26px 0;
     }
     #mic {
-      width: 42px; height: 42px;
-      border: 1px solid var(--blue-mid); background: var(--blue-dim);
-      color: var(--blue); font-size: 18px; cursor: pointer;
+      width: 66px; height: 66px; border-radius: 50%;
+      border: 1px solid rgba(0,212,255,0.32);
+      background: rgba(0,212,255,0.06);
+      color: #00d4ff; font-size: 26px; cursor: pointer;
       display: flex; align-items: center; justify-content: center;
-      flex-shrink: 0; transition: all 0.2s;
-      clip-path: polygon(6px 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%, 0 6px);
+      flex-shrink: 0; transition: all 0.3s;
+      box-shadow: 0 0 30px rgba(0,212,255,0.1), inset 0 0 20px rgba(0,212,255,0.03);
     }
+    #mic:hover { background: rgba(0,212,255,0.12); box-shadow: 0 0 40px rgba(0,212,255,0.2); }
     #mic.recording {
-      background: #ef444420; border-color: #ef4444; color: #ef4444;
-      animation: mic-pulse 0.8s ease-in-out infinite;
+      border-color: rgba(239,68,68,0.65); background: rgba(239,68,68,0.1); color: #ef4444;
+      animation: mpulse 1s ease-in-out infinite;
     }
-    @keyframes mic-pulse {
-      0%,100% { box-shadow: 0 0 0 0 #ef444430; }
-      50% { box-shadow: 0 0 0 10px #ef444400; }
+    @keyframes mpulse { 0%{box-shadow:0 0 0 0 rgba(239,68,68,0.35)} 70%{box-shadow:0 0 0 18px rgba(239,68,68,0)} 100%{box-shadow:0 0 0 0 rgba(239,68,68,0)} }
+    #keyboard-toggle {
+      width: 36px; height: 36px; border-radius: 50%;
+      border: 1px solid rgba(0,212,255,0.12); background: transparent;
+      color: #1a3a45; font-size: 15px; cursor: pointer;
+      display: flex; align-items: center; justify-content: center; transition: all 0.3s;
     }
+    #keyboard-toggle:hover { color: #00d4ff; border-color: rgba(0,212,255,0.28); }
+    #keyboard-toggle.active { color: #00d4ff; border-color: rgba(0,212,255,0.38); background: rgba(0,212,255,0.05); }
+    #text-row {
+      display: none; gap: 8px; align-items: center;
+      padding: 10px 18px 0; animation: slideUp 0.3s ease;
+    }
+    #text-row.visible { display: flex; }
+    @keyframes slideUp { from{opacity:0;transform:translateY(8px)} to{opacity:1;transform:translateY(0)} }
     #input {
-      flex: 1; background: transparent;
-      border: none; border-bottom: 1px solid var(--blue-mid);
-      color: var(--text); padding: 8px 4px;
-      font-size: 14px; font-family: 'Exo 2', sans-serif;
-      font-weight: 300; outline: none; letter-spacing: 0.05em;
+      flex: 1; background: rgba(255,255,255,0.025);
+      border: 1px solid rgba(0,212,255,0.1); border-radius: 22px;
+      color: #8adde8; padding: 10px 18px; font-size: 12px;
+      font-family: 'Inter', sans-serif; font-weight: 300; outline: none;
+      letter-spacing: 0.03em; transition: border-color 0.3s;
     }
-    #input::placeholder { color: var(--text-dim); }
+    #input:focus { border-color: rgba(0,212,255,0.26); }
+    #input::placeholder { color: #192e38; }
     #send {
-      padding: 10px 20px; background: transparent;
-      border: 1px solid var(--blue-mid); color: var(--blue);
-      font-size: 11px; font-family: 'Share Tech Mono', monospace;
-      letter-spacing: 0.2em; text-transform: uppercase;
-      cursor: pointer; transition: all 0.2s;
-      clip-path: polygon(6px 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%, 0 6px);
+      padding: 10px 20px; border-radius: 22px;
+      border: 1px solid rgba(0,212,255,0.18);
+      background: rgba(0,212,255,0.05);
+      color: #00d4ff; font-size: 10px; letter-spacing: 0.12em;
+      cursor: pointer; font-weight: 300; text-transform: uppercase; transition: all 0.2s;
     }
-    #send:hover:not(:disabled) { background: var(--blue-dim); box-shadow: 0 0 16px var(--blue-dim); }
-    #send:disabled { border-color: var(--text-dim); color: var(--text-dim); cursor: not-allowed; }
+    #send:hover:not(:disabled) { background: rgba(0,212,255,0.12); }
+    #send:disabled { opacity: 0.2; cursor: not-allowed; }
+    #mic-hint {
+      text-align: center; font-size: 9px; letter-spacing: 0.15em;
+      color: #0e2028; text-transform: uppercase; margin-top: 8px; transition: opacity 0.5s;
+    }
   </style>
 </head>
 <body>
-  <div class="corner tl"></div>
-  <div class="corner tr"></div>
-  <div class="corner bl"></div>
-  <div class="corner br"></div>
+  <canvas id="bg-canvas"></canvas>
+  <canvas id="orb-canvas"></canvas>
+  <div id="agent-labels"></div>
   <div id="header">
-    <div id="header-left">
-      <div id="orb">
-        <div id="orb-ring"></div>
-        <div id="orb-core"></div>
-      </div>
-      <div id="title-block">
-        <h1>Orion</h1>
-        <p>DirectOrder Operations Board</p>
+    <div id="logo">
+      <div id="pulse"></div>
+      <div>
+        <div id="logo-text">Orion</div>
+        <div id="logo-sub">DirectOrder · AI Board</div>
       </div>
     </div>
     <div id="header-right">
-      <div class="status-dot">SYSTEMS ONLINE</div>
-      <div class="status-dot" id="clock">--:--:--</div>
+      <div id="clock">--:--:--</div>
+      <div id="state-display">Standing by</div>
     </div>
   </div>
-  <div id="agents">
-    <div class="badge ceo">CEO · Strategy</div>
-    <div class="badge cto">CTO · Technology</div>
-    <div class="badge coo">COO · Operations</div>
-    <div class="badge cmo">CMO · Growth</div>
-    <div class="badge risk">Risk · Compliance</div>
+  <div id="centre-status"><div id="centre-label">Tap to speak</div></div>
+  <div id="transcript-wrap"><div id="transcript"></div></div>
+  <div id="bottom">
+    <div id="speaking">
+      <div class="wv"><span></span><span></span><span></span><span></span><span></span></div>
+      ORION SPEAKING
+    </div>
+    <div id="text-row">
+      <input id="input" placeholder="Type directive..." autocomplete="off" />
+      <button id="send">Send</button>
+    </div>
+    <div id="controls">
+      <button id="keyboard-toggle" title="Toggle keyboard">⌨️</button>
+      <button id="mic">🎤</button>
+      <div style="width:36px"></div>
+    </div>
+    <div id="mic-hint">Tap mic to speak to Orion</div>
   </div>
-  <div id="messages">
-    <div class="msg-row">
-      <div class="msg-icon orion">O</div>
-      <div class="msg-content">
-        <div class="msg-label">Orion · CEO</div>
-        <div class="bubble orion">Good to have you. I am Orion — your AI operations board, running point on DirectOrder.uk.
 
-All agents are online. What do you need?</div>
-      </div>
-    </div>
-  </div>
-  <div id="typing-row">
-    <div class="msg-icon orion">O</div>
-    <div class="typing-dots"><span></span><span></span><span></span></div>
-  </div>
-  <div id="speaking-bar">
-    <div class="wave"><span></span><span></span><span></span><span></span><span></span></div>
-    ORION SPEAKING
-  </div>
-  <div id="inputbar">
-    <button id="mic">🎤</button>
-    <input id="input" placeholder="Enter directive..." autocomplete="off" />
-    <button id="send">Transmit</button>
-  </div>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/simplex-noise/2.4.0/simplex-noise.min.js"></script>
   <script>
-    const BACKEND = window.location.origin;
-    const messagesEl = document.getElementById('messages');
-    const inputEl = document.getElementById('input');
-    const sendBtn = document.getElementById('send');
-    const typingRow = document.getElementById('typing-row');
-    const speakingBar = document.getElementById('speaking-bar');
-    const micBtn = document.getElementById('mic');
-    const clockEl = document.getElementById('clock');
-    const history = [];
-    let isRecording = false;
-    let currentAudio = null;
+  (() => {
+    'use strict';
 
-    function updateClock() {
-      clockEl.textContent = new Date().toLocaleTimeString('en-GB', { hour12: false });
-    }
-    setInterval(updateClock, 1000);
-    updateClock();
+    // Clock
+    const clockEl  = document.getElementById('clock');
+    const stateEl  = document.getElementById('state-display');
+    const hintEl   = document.getElementById('mic-hint');
+    const centreEl = document.getElementById('centre-status');
+    setInterval(() => { clockEl.textContent = new Date().toLocaleTimeString('en-GB',{hour12:false}); }, 1000);
+    clockEl.textContent = new Date().toLocaleTimeString('en-GB',{hour12:false});
 
-    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    const recognition = SR ? new SR() : null;
-    if (recognition) {
-      recognition.lang = 'en-GB';
-      recognition.continuous = false;
-      recognition.interimResults = false;
-      recognition.onresult = async (e) => {
-        const text = e.results[0][0].transcript;
-        stopRecording();
-        await sendMessage(text, true);
-      };
-      recognition.onerror = () => {
-        stopRecording();
-        addMessage('orion', 'Audio input unclear. Please try again.', 'CEO');
-      };
-      recognition.onend = () => stopRecording();
-    }
-
-    function stopRecording() {
-      isRecording = false;
-      micBtn.classList.remove('recording');
-      micBtn.textContent = '🎤';
-    }
-
-    micBtn.addEventListener('click', () => {
-      if (!recognition) {
-        addMessage('orion', 'Voice input requires Chrome or Safari.', 'CEO');
-        return;
-      }
-      if (isRecording) {
-        recognition.stop();
-        stopRecording();
-      } else {
-        if (currentAudio) { currentAudio.pause(); currentAudio = null; speakingBar.style.display = 'none'; }
-        recognition.start();
-        isRecording = true;
-        micBtn.classList.add('recording');
-        micBtn.textContent = '⏹';
-      }
+    // Keyboard toggle
+    const kbBtn   = document.getElementById('keyboard-toggle');
+    const textRow = document.getElementById('text-row');
+    let kbVisible = false;
+    kbBtn.addEventListener('click', () => {
+      kbVisible = !kbVisible;
+      textRow.classList.toggle('visible', kbVisible);
+      kbBtn.classList.toggle('active', kbVisible);
+      if (kbVisible) document.getElementById('input').focus();
     });
 
-    function detectAgent(text) {
-      const t = text.toLowerCase();
-      if (t.includes('cto') || t.includes('tech') || t.includes('lovable') || t.includes('build')) return 'CTO';
-      if (t.includes('coo') || t.includes('operations') || t.includes('order')) return 'COO';
-      if (t.includes('cmo') || t.includes('market') || t.includes('social') || t.includes('growth')) return 'CMO';
-      if (t.includes('risk') || t.includes('compliance') || t.includes('flag')) return 'Risk';
-      return 'CEO';
+    // Agents
+    const AGENTS = [
+      { id:'atlas', name:'Atlas', spec:'Onboarding',   color:'#00d4ff', hex:0x00d4ff, orbitR:1.9,  speed:0.28, tilt:0.4,  angle:0 },
+      { id:'relay', name:'Relay', spec:'Support',       color:'#0ea5e9', hex:0x0ea5e9, orbitR:2.1,  speed:0.22, tilt:1.1,  angle:Math.PI*0.4 },
+      { id:'flux',  name:'Flux',  spec:'Operations',    color:'#10b981', hex:0x10b981, orbitR:1.85, speed:0.31, tilt:0.8,  angle:Math.PI*0.8 },
+      { id:'prism', name:'Prism', spec:'Marketing',     color:'#f0a500', hex:0xf0a500, orbitR:2.0,  speed:0.25, tilt:1.4,  angle:Math.PI*1.3 },
+      { id:'scout', name:'Scout', spec:'Intel',         color:'#ef4444', hex:0xef4444, orbitR:1.95, speed:0.27, tilt:0.6,  angle:Math.PI*1.8 },
+    ];
+
+    // Renderer
+    const orbCanvas = document.getElementById('orb-canvas');
+    const renderer  = new THREE.WebGLRenderer({ canvas: orbCanvas, antialias: true, alpha: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setClearColor(0x000000, 0);
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    const scene  = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(52, window.innerWidth/window.innerHeight, 0.1, 100);
+    camera.position.z = 4.2;
+
+    // Orb — high-poly icosahedron
+    const simplex  = new SimplexNoise();
+    const orbGeo   = new THREE.IcosahedronGeometry(1, 8);
+    const origPos  = new Float32Array(orbGeo.attributes.position.array);
+    const vertCount= orbGeo.attributes.position.count;
+
+    // Wireframe
+    const wireGeo = new THREE.WireframeGeometry(orbGeo);
+    const wireMat = new THREE.LineBasicMaterial({ color:0x00d4ff, transparent:true, opacity:0.28 });
+    const wireObj = new THREE.LineSegments(wireGeo, wireMat);
+    scene.add(wireObj);
+
+    // Fill
+    const fillMat  = new THREE.MeshBasicMaterial({ color:0x003344, transparent:true, opacity:0.14 });
+    const fillMesh = new THREE.Mesh(orbGeo, fillMat);
+    scene.add(fillMesh);
+
+    // Halos
+    function makeHalo(r, col, op) {
+      const m = new THREE.Mesh(
+        new THREE.SphereGeometry(r, 32, 32),
+        new THREE.MeshBasicMaterial({ color:col, transparent:true, opacity:op, side:THREE.BackSide })
+      );
+      scene.add(m); return m;
+    }
+    const halo1 = makeHalo(1.16, 0x00d4ff, 0.10);
+    const halo2 = makeHalo(1.34, 0x0088aa, 0.05);
+    const halo3 = makeHalo(1.56, 0x004466, 0.022);
+
+    scene.add(new THREE.AmbientLight(0x112233, 2));
+    const ptLight = new THREE.PointLight(0x00d4ff, 2, 8);
+    ptLight.position.set(2,2,2); scene.add(ptLight);
+
+    // Agent meshes
+    const agentMeshes = AGENTS.map(ag => {
+      const mat     = new THREE.MeshBasicMaterial({ color: ag.hex });
+      const mesh    = new THREE.Mesh(new THREE.SphereGeometry(0.075,16,16), mat);
+      const glowMat = new THREE.MeshBasicMaterial({ color:ag.hex, transparent:true, opacity:0.2 });
+      const glow    = new THREE.Mesh(new THREE.SphereGeometry(0.13,16,16), glowMat);
+      mesh.add(glow); scene.add(mesh);
+      return { mesh, glow, glowMat, ...ag };
+    });
+
+    const lineGroup = new THREE.Group(); scene.add(lineGroup);
+
+    // Beam
+    const beamMat = new THREE.LineBasicMaterial({ color:0x00d4ff, transparent:true, opacity:0 });
+    const beamGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(1,0,0)]);
+    const beam    = new THREE.Line(beamGeo, beamMat);
+    scene.add(beam);
+    let beamProg = 0, beamActive = false, beamIdx = 0;
+    function fireBeam(idx) { beamIdx=idx; beamProg=0; beamActive=true; beamMat.color.setHex(agentMeshes[idx].hex); }
+
+    // DOM labels
+    const labelsDiv = document.getElementById('agent-labels');
+    const labelEls  = AGENTS.map(ag => {
+      const div = document.createElement('div');
+      div.className = 'agent-label';
+      div.innerHTML = `
+        <div class="agent-avatar" style="background:${ag.color}12;border-color:${ag.color}40;color:${ag.color}">${ag.name[0]}</div>
+        <span class="agent-name" style="color:${ag.color}">${ag.name}</span>
+        <span class="agent-spec">${ag.spec}</span>`;
+      labelsDiv.appendChild(div); return div;
+    });
+
+    // Background
+    const bgCanvas = document.getElementById('bg-canvas');
+    const bgCtx    = bgCanvas.getContext('2d');
+    let stars=[], dust=[];
+    function initBg() {
+      bgCanvas.width=window.innerWidth; bgCanvas.height=window.innerHeight;
+      stars = Array.from({length:280},()=>({
+        x:Math.random()*bgCanvas.width, y:Math.random()*bgCanvas.height,
+        r:Math.random()<0.65?0.45:Math.random()*1.1+0.4,
+        ph:Math.random()*Math.PI*2, sp:0.003+Math.random()*0.007, base:0.15+Math.random()*0.5,
+      }));
+      dust = Array.from({length:55},()=>({
+        x:Math.random()*bgCanvas.width, y:Math.random()*bgCanvas.height,
+        r:Math.random()*1.5+0.5, vx:(Math.random()-0.5)*0.07, vy:(Math.random()-0.5)*0.07,
+        o:Math.random()*0.12+0.03,
+      }));
+    }
+    initBg();
+    let bgTime=0, nebulaH=190, nebulaL=22, nebulaHT=190, nebulaLT=22;
+    function drawBg() {
+      bgTime+=0.007;
+      const W=bgCanvas.width, H=bgCanvas.height;
+      bgCtx.fillStyle='#030307'; bgCtx.fillRect(0,0,W,H);
+      nebulaH+=(nebulaHT-nebulaH)*0.025; nebulaL+=(nebulaLT-nebulaL)*0.025;
+      const cx=W/2, cy=H/2;
+      const g1=bgCtx.createRadialGradient(cx,cy,0,cx,cy,W*0.42);
+      g1.addColorStop(0,`hsla(${nebulaH},60%,${nebulaL}%,0.22)`);
+      g1.addColorStop(0.5,`hsla(${nebulaH+20},40%,14%,0.09)`);
+      g1.addColorStop(1,'transparent');
+      bgCtx.fillStyle=g1; bgCtx.fillRect(0,0,W,H);
+      const g2=bgCtx.createRadialGradient(cx*0.6,cy*1.3,0,cx*0.6,cy*1.3,W*0.28);
+      g2.addColorStop(0,'hsla(270,35%,18%,0.07)'); g2.addColorStop(1,'transparent');
+      bgCtx.fillStyle=g2; bgCtx.fillRect(0,0,W,H);
+      stars.forEach(s=>{
+        const o=s.base+Math.sin(bgTime*s.sp*60+s.ph)*0.28;
+        bgCtx.beginPath(); bgCtx.arc(s.x,s.y,s.r,0,Math.PI*2);
+        bgCtx.fillStyle=`rgba(175,215,240,${Math.max(0,Math.min(1,o))})`; bgCtx.fill();
+      });
+      dust.forEach(d=>{
+        d.x+=d.vx; d.y+=d.vy;
+        if(d.x<0)d.x=W; if(d.x>W)d.x=0; if(d.y<0)d.y=H; if(d.y>H)d.y=0;
+        bgCtx.beginPath(); bgCtx.arc(d.x,d.y,d.r,0,Math.PI*2);
+        bgCtx.fillStyle=`rgba(0,175,215,${d.o})`; bgCtx.fill();
+      });
+      const vig=bgCtx.createRadialGradient(cx,cy,W*0.28,cx,cy,W*0.82);
+      vig.addColorStop(0,'transparent'); vig.addColorStop(1,'rgba(3,3,7,0.65)');
+      bgCtx.fillStyle=vig; bgCtx.fillRect(0,0,W,H);
     }
 
-    function addMessage(role, text, agent) {
-      const row = document.createElement('div');
-      row.className = 'msg-row' + (role === 'user' ? ' user' : '');
-      if (role === 'user') {
-        row.innerHTML = `<div class="msg-icon user-icon">YOU</div>
-          <div class="msg-content">
-            <div class="msg-label" style="text-align:right">DIRECTIVE</div>
-            <div class="bubble user">${text}</div>
-          </div>`;
-      } else if (role === 'search') {
-        row.innerHTML = `<div class="msg-icon search-icon">🔍</div>
-          <div class="msg-content">
-            <div class="msg-label">INTEL GATHERING</div>
-            <div class="bubble search">SEARCHING: ${text}</div>
-          </div>`;
-      } else {
-        row.innerHTML = `<div class="msg-icon orion">O</div>
-          <div class="msg-content">
-            <div class="msg-label">Orion · ${agent || 'CEO'}</div>
-            <div class="bubble orion">${text}</div>
-          </div>`;
+    // States
+    const STATES = {
+      idle:       { wC:0x00d4ff, wO:0.22, fO:0.12, h1:0.09,  h2:0.044, h3:0.02,  amp:0.14, sp:0.5,  ry:0.0006, rx:0.00014, nh:190, nl:22 },
+      listening:  { wC:0xffaa00, wO:0.55, fO:0.20, h1:0.22,  h2:0.11,  h3:0.054, amp:0.28, sp:1.2,  ry:0.0020, rx:0.00065, nh:42,  nl:28 },
+      processing: { wC:0x4488ff, wO:0.44, fO:0.16, h1:0.17,  h2:0.088, h3:0.038, amp:0.35, sp:2.2,  ry:0.0042, rx:0.00150, nh:220, nl:24 },
+      speaking:   { wC:0x00ffcc, wO:0.60, fO:0.22, h1:0.27,  h2:0.135, h3:0.062, amp:0.45, sp:3.0,  ry:0.0030, rx:0.00100, nh:172, nl:30 },
+      error:      { wC:0xff4444, wO:0.28, fO:0.08, h1:0.065, h2:0.032, h3:0.014, amp:0.08, sp:0.22, ry:0.0001, rx:0.00003, nh:0,   nl:18 },
+    };
+    let csn='idle', cs={...STATES.idle}, ts={...STATES.idle};
+    const wColObj=new THREE.Color(0x00d4ff), wColTgt=new THREE.Color(0x00d4ff);
+    function ease(c,t,s=0.05){return c+(t-c)*s;}
+    function setState(name) {
+      if(!STATES[name])return; csn=name; ts={...STATES[name]};
+      wColTgt.setHex(ts.wC); nebulaHT=ts.nh; nebulaLT=ts.nl;
+      stateEl.textContent={idle:'Standing by',listening:'Listening…',processing:'Processing…',speaking:'Speaking',error:'Error'}[name]||name;
+    }
+
+    let activeId='atlas';
+    function setActiveAgent(id){activeId=id;}
+    function detectAgent(t){
+      const s=t.toLowerCase();
+      if(s.includes('onboard')||s.includes('restaurant')||s.includes('atlas'))return'atlas';
+      if(s.includes('support')||s.includes('customer')||s.includes('relay'))return'relay';
+      if(s.includes('driver')||s.includes('route')||s.includes('order')||s.includes('flux'))return'flux';
+      if(s.includes('social')||s.includes('market')||s.includes('content')||s.includes('prism'))return'prism';
+      if(s.includes('compet')||s.includes('intel')||s.includes('scout'))return'scout';
+      return'atlas';
+    }
+
+    // Animate
+    let time=0;
+    const posData=orbGeo.attributes.position;
+    function animate(){
+      requestAnimationFrame(animate); time+=0.016; drawBg();
+      cs.wO=ease(cs.wO,ts.wO,0.04); cs.fO=ease(cs.fO,ts.fO,0.04);
+      cs.h1=ease(cs.h1,ts.h1,0.04); cs.h2=ease(cs.h2,ts.h2,0.04); cs.h3=ease(cs.h3,ts.h3,0.04);
+      cs.amp=ease(cs.amp,ts.amp,0.04); cs.sp=ease(cs.sp,ts.sp,0.04);
+      cs.ry=ease(cs.ry,ts.ry,0.04); cs.rx=ease(cs.rx,ts.rx,0.04);
+      wColObj.lerp(wColTgt,0.05);
+      wireMat.opacity=cs.wO; wireMat.color.copy(wColObj);
+      fillMat.opacity=cs.fO;
+      halo1.material.opacity=cs.h1; halo1.material.color.copy(wColObj);
+      halo2.material.opacity=cs.h2; halo3.material.opacity=cs.h3;
+      ptLight.color.copy(wColObj); ptLight.intensity=cs.h1*22;
+
+      // Simplex noise deformation — organic, fluid
+      const pa=posData.array;
+      const t2=time*cs.sp;
+      for(let i=0;i<vertCount;i++){
+        const ox=origPos[i*3], oy=origPos[i*3+1], oz=origPos[i*3+2];
+        // Layer multiple noise octaves for richness
+        const n1=simplex.noise3D(ox*1.5+t2*0.3, oy*1.5+t2*0.2, oz*1.5+t2*0.4);
+        const n2=simplex.noise3D(ox*3.0+t2*0.5, oy*3.0+t2*0.4, oz*3.0+t2*0.6)*0.5;
+        const n3=simplex.noise3D(ox*6.0+t2*0.8, oy*6.0+t2*0.7, oz*6.0+t2*0.9)*0.25;
+        const n=(n1+n2+n3)/1.75;
+        const r=1+n*cs.amp;
+        pa[i*3]=ox*r; pa[i*3+1]=oy*r; pa[i*3+2]=oz*r;
       }
-      messagesEl.appendChild(row);
-      messagesEl.scrollTop = messagesEl.scrollHeight;
+      posData.needsUpdate=true;
+      orbGeo.computeVertexNormals();
+      wireGeo.attributes.position.needsUpdate=true;
+
+      fillMesh.rotation.y+=cs.ry; fillMesh.rotation.x+=cs.rx;
+      wireObj.rotation.y=fillMesh.rotation.y; wireObj.rotation.x=fillMesh.rotation.x;
+      halo1.rotation.y=-time*0.001; halo2.rotation.y=time*0.0008;
+
+      // Agent orbits
+      lineGroup.clear();
+      const lm=new THREE.LineBasicMaterial({color:wColObj.getHex(),transparent:true,opacity:0.07});
+      agentMeshes.forEach((ag,i)=>{
+        ag.angle+=ag.speed*0.003;
+        const cosT=Math.cos(ag.tilt), sinT=Math.sin(ag.tilt);
+        const x=Math.cos(ag.angle)*ag.orbitR;
+        const z=Math.sin(ag.angle)*ag.orbitR*cosT;
+        const y=Math.sin(ag.angle)*ag.orbitR*sinT*0.4;
+        ag.mesh.position.set(x,y,z);
+        const isActive=ag.id===activeId;
+        const pulse=isActive?1+Math.sin(time*4)*0.4:1+Math.sin(time*2+i)*0.14;
+        ag.mesh.scale.setScalar(pulse);
+        ag.glowMat.opacity=isActive?0.45+Math.sin(time*4)*0.2:0.17;
+        const lg=new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0,0,0),new THREE.Vector3(x,y,z)]);
+        lineGroup.add(new THREE.Line(lg,lm));
+        // Label
+        const v=new THREE.Vector3(x,y,z).project(camera);
+        const sx=(v.x*0.5+0.5)*window.innerWidth;
+        const sy=(-v.y*0.5+0.5)*window.innerHeight;
+        const lel=labelEls[i];
+        if(v.z<1){
+          const alpha=Math.max(0,Math.min(1,1-Math.max(0,v.z)*2));
+          lel.style.left=`${sx}px`; lel.style.top=`${sy+30}px`;
+          lel.style.opacity=alpha.toFixed(3); lel.classList.add('visible');
+        } else { lel.style.opacity='0'; }
+      });
+
+      // Beam
+      if(beamActive){
+        beamProg+=0.025;
+        const ag=agentMeshes[beamIdx];
+        const end=ag.mesh.position.clone().multiplyScalar(Math.min(beamProg,1));
+        beam.geometry.setFromPoints([new THREE.Vector3(0,0,0),end]);
+        beam.geometry.attributes.position.needsUpdate=true;
+        beamMat.opacity=beamProg<0.5?beamProg*2*0.8:(1-beamProg)*2*0.8;
+        if(beamProg>=1){beamActive=false;beamMat.opacity=0;}
+      }
+      renderer.render(scene,camera);
+    }
+    animate();
+
+    window.addEventListener('resize',()=>{
+      renderer.setSize(window.innerWidth,window.innerHeight);
+      camera.aspect=window.innerWidth/window.innerHeight;
+      camera.updateProjectionMatrix(); initBg();
+    });
+
+    // Chat / Voice
+    const BACKEND      = window.location.origin;
+    const transcriptEl = document.getElementById('transcript');
+    const speakingEl   = document.getElementById('speaking');
+    const micBtn       = document.getElementById('mic');
+    const inputEl      = document.getElementById('input');
+    const sendBtn      = document.getElementById('send');
+    const history      = [];
+    let isRecording=false, currentAudio=null, hasMessages=false;
+
+    function showTranscript(){
+      if(!hasMessages)return;
+      centreEl.style.opacity='0'; hintEl.style.opacity='0';
     }
 
-    async function speakReply(text) {
-      try {
-        const res = await fetch(`${BACKEND}/speak`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text })
-        });
-        if (!res.ok) return;
-        const blob = await res.blob();
-        const url = URL.createObjectURL(blob);
-        if (currentAudio) currentAudio.pause();
-        currentAudio = new Audio(url);
-        speakingBar.style.display = 'flex';
-        currentAudio.onended = () => { speakingBar.style.display = 'none'; currentAudio = null; };
+    function addMsg(role,text,agent){
+      hasMessages=true; showTranscript();
+      const d=document.createElement('div');
+      d.className=`tmsg ${role}`;
+      if(role==='orion'){
+        const an=agent?agent.charAt(0).toUpperCase()+agent.slice(1):'Atlas';
+        d.innerHTML=`<span class="tmeta">Orion · ${an}</span>${text}`;
+        setActiveAgent(agent||'atlas');
+        const idx=AGENTS.findIndex(a=>a.id===(agent||'atlas'));
+        if(idx>=0)fireBeam(idx);
+      } else if(role==='search'){
+        d.innerHTML=`<span class="tmeta">Searching</span>${text}`;
+      } else {
+        d.innerHTML=`<span class="tmeta">You</span>${text}`;
+      }
+      transcriptEl.appendChild(d);
+      transcriptEl.scrollTop=transcriptEl.scrollHeight;
+    }
+
+    const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+    const rec=SR?new SR():null;
+    if(rec){
+      rec.lang='en-GB'; rec.continuous=false; rec.interimResults=false;
+      rec.onstart=()=>{ isRecording=true; micBtn.classList.add('recording'); micBtn.textContent='⏹'; setState('listening'); centreEl.style.opacity='0.3'; hintEl.style.opacity='0'; };
+      rec.onresult=async e=>{ stopRec(); await sendMsg(e.results[0][0].transcript,true); };
+      rec.onerror=()=>{ stopRec(); setState('error'); setTimeout(()=>setState('idle'),2000); };
+      rec.onend=stopRec;
+    }
+
+    function stopRec(){
+      isRecording=false; micBtn.classList.remove('recording'); micBtn.textContent='🎤';
+      if(csn==='listening')setState('idle');
+      if(!hasMessages){centreEl.style.opacity='1'; hintEl.style.opacity='1';}
+    }
+
+    micBtn.addEventListener('click',()=>{
+      if(!rec){addMsg('orion','Voice requires Chrome or Safari.','relay');return;}
+      if(isRecording)rec.stop();
+      else{if(currentAudio){currentAudio.pause();currentAudio=null;setSpeaking(false);}rec.start();}
+    });
+
+    function setSpeaking(v){speakingEl.style.display=v?'flex':'none'; setState(v?'speaking':'idle');}
+
+    async function speakReply(text){
+      try{
+        setSpeaking(true);
+        const res=await fetch(`${BACKEND}/speak`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text})});
+        if(!res.ok){setSpeaking(false);return;}
+        const blob=await res.blob();
+        const url=URL.createObjectURL(blob);
+        if(currentAudio)currentAudio.pause();
+        currentAudio=new Audio(url);
+        currentAudio.onended=()=>{setSpeaking(false);currentAudio=null;};
         await currentAudio.play();
-      } catch(e) { speakingBar.style.display = 'none'; }
+      }catch(e){setSpeaking(false);}
     }
 
-    async function sendMessage(text, isVoice = false) {
-      if (!text.trim()) return;
-      if (currentAudio) { currentAudio.pause(); currentAudio = null; speakingBar.style.display = 'none'; }
-      inputEl.value = '';
-      sendBtn.disabled = true;
-      addMessage('user', text);
-      history.push({ role: 'user', content: text });
-      typingRow.style.display = 'flex';
-      messagesEl.scrollTop = messagesEl.scrollHeight;
-      try {
-        const res = await fetch(`${BACKEND}/chat`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ history, voice: isVoice })
+    async function sendMsg(text,isVoice=false){
+      if(!text.trim())return;
+      if(currentAudio){currentAudio.pause();currentAudio=null;setSpeaking(false);}
+      inputEl.value=''; sendBtn.disabled=true;
+      addMsg('user',text);
+      history.push({role:'user',content:text});
+      setState('processing');
+      try{
+        const res=await fetch(`${BACKEND}/chat`,{
+          method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({history,voice:true}),
         });
-        const data = await res.json();
-        typingRow.style.display = 'none';
-        if (data.searched) addMessage('search', data.searched);
-        const reply = data.reply || 'No response received.';
-        const agent = detectAgent(reply);
-        history.push({ role: 'assistant', content: reply });
-        addMessage('orion', reply, agent);
-        if (isVoice || data.speak) await speakReply(reply);
-      } catch(e) {
-        typingRow.style.display = 'none';
-        addMessage('orion', 'Signal lost. Please retry.', 'CEO');
+        const data=await res.json();
+        if(data.searched)addMsg('search',data.searched);
+        const reply=data.reply||'No response.';
+        const agent=detectAgent(reply);
+        history.push({role:'assistant',content:reply});
+        addMsg('orion',reply,agent);
+        await speakReply(reply);
+      }catch(e){
+        setState('error');
+        addMsg('orion','Connection error. Please retry.','relay');
+        setTimeout(()=>setState('idle'),2000);
       }
-      sendBtn.disabled = false;
-      inputEl.focus();
+      sendBtn.disabled=false;
     }
 
-    sendBtn.addEventListener('click', () => sendMessage(inputEl.value));
-    inputEl.addEventListener('keydown', e => {
-      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(inputEl.value); }
-    });
+    sendBtn.addEventListener('click',()=>sendMsg(inputEl.value));
+    inputEl.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();sendMsg(inputEl.value);}});
+    setState('idle');
+  })();
   </script>
 </body>
 </html>"""
 
 
+# ── Search helper ─────────────────────────────────────────────────────────────
 def do_search(query: str) -> str:
     if not BRAVE_API_KEY:
         return "Search unavailable — no API key configured."
     try:
         resp = requests.get(
             "https://api.search.brave.com/res/v1/web/search",
-            headers={
-                "Accept": "application/json",
-                "Accept-Encoding": "gzip",
-                "X-Subscription-Token": BRAVE_API_KEY,
-            },
+            headers={"Accept": "application/json", "Accept-Encoding": "gzip", "X-Subscription-Token": BRAVE_API_KEY},
             params={"q": query, "count": 5},
             timeout=10,
         )
         results = resp.json().get("web", {}).get("results", [])
         if not results:
             return "No results found."
-        return "\n".join([
-            f"{r['title']}: {r.get('description', '')} ({r['url']})"
-            for r in results[:5]
-        ])
+        return "\n".join([f"{r['title']}: {r.get('description','')} ({r['url']})" for r in results[:5]])
     except Exception as e:
         logger.error("Search error: %s", e)
         return f"Search failed: {e}"
 
 
+# ── Signature verification ────────────────────────────────────────────────────
 def verify_signature(payload: bytes, header: str) -> bool:
     if not HMAC_SECRET:
         return True
     try:
-        parts = dict(p.split("=", 1) for p in header.split(","))
-        timestamp = parts.get("t", "")
-        v1 = parts.get("v1", "")
-        signed = f"{timestamp}.{payload.decode()}"
-        expected = hmac.new(
-            HMAC_SECRET.encode(),
-            signed.encode(),
-            hashlib.sha256
-        ).hexdigest()
-        if abs(time.time() - int(timestamp)) > 300:
+        parts   = dict(p.split("=", 1) for p in header.split(","))
+        ts_val  = parts.get("t", "")
+        v1      = parts.get("v1", "")
+        signed  = f"{ts_val}.{payload.decode()}"
+        expected= hmac.new(HMAC_SECRET.encode(), signed.encode(), hashlib.sha256).hexdigest()
+        if abs(time.time() - int(ts_val)) > 300:
             return False
         return hmac.compare_digest(expected, v1)
     except Exception as e:
@@ -584,11 +754,15 @@ def verify_signature(payload: bytes, header: str) -> bool:
         return False
 
 
+# ── Routes ────────────────────────────────────────────────────────────────────
 @app.route("/health", methods=["GET"])
 def health():
+    mem = load_memory()
     return jsonify({
-        "status": "Orion is online",
-        "time": datetime.utcnow().isoformat()
+        "status":        "Orion is online",
+        "time":          datetime.utcnow().isoformat(),
+        "session_count": mem.get("session_count", 0),
+        "facts_stored":  len(mem.get("facts", [])),
     })
 
 
@@ -602,48 +776,73 @@ def chat_api():
     if not ANTHROPIC_API_KEY:
         return jsonify({"reply": "Anthropic API key not set."})
     try:
-        data = request.get_json()
-        history = data.get("history", [])
-        is_voice = data.get("voice", False)
-        client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
-        searched_query = None
-        messages = history.copy()
+        data     = request.get_json()
+        browser_history = data.get("history", [])
 
+        # Load server-side memory
+        mem = load_memory()
+        mem["session_count"] = mem.get("session_count", 0) + 1
+
+        # Build system prompt with memory injected
+        memory_block = build_memory_block(mem)
+        system_prompt = BASE_SYSTEM_PROMPT
+        if memory_block:
+            system_prompt += f"\n\n--- MEMORY ---\n{memory_block}\n--- END MEMORY ---"
+
+        # Merge: server history (last 20) + new browser messages
+        server_history = mem.get("history", [])[-20:]
+        # Deduplicate — use browser history as source of truth for this session
+        messages = browser_history if browser_history else server_history
+
+        client         = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+        searched_query = None
+        remembered     = []
+
+        # Agentic loop
         while True:
             response = client.messages.create(
                 model="claude-sonnet-4-6",
                 max_tokens=1000,
-                system=SYSTEM_PROMPT,
+                system=system_prompt,
                 tools=TOOLS,
                 messages=messages,
             )
+
             tool_uses = [b for b in response.content if b.type == "tool_use"]
             if not tool_uses:
-                reply = next(
-                    (b.text for b in response.content if hasattr(b, "text")),
-                    "No response generated."
-                )
+                reply = next((b.text for b in response.content if hasattr(b, "text")), "No response generated.")
                 break
+
             tool_results = []
             for tool_use in tool_uses:
                 if tool_use.name == "search_web":
-                    query = tool_use.input.get("query", "")
+                    query          = tool_use.input.get("query", "")
                     searched_query = query
-                    logger.info("Orion searching: %s", query)
-                    result = do_search(query)
-                    tool_results.append({
-                        "type": "tool_result",
-                        "tool_use_id": tool_use.id,
-                        "content": result,
-                    })
-            messages.append({"role": "assistant", "content": response.content})
-            messages.append({"role": "user", "content": tool_results})
+                    logger.info("Searching: %s", query)
+                    result         = do_search(query)
+                    tool_results.append({"type": "tool_result", "tool_use_id": tool_use.id, "content": result})
 
-        return jsonify({
-            "reply": reply,
-            "speak": is_voice,
-            "searched": searched_query,
-        })
+                elif tool_use.name == "remember_fact":
+                    fact = tool_use.input.get("fact", "")
+                    if fact:
+                        mem["facts"].append({"fact": fact, "ts": datetime.utcnow().isoformat()})
+                        remembered.append(fact)
+                        logger.info("Remembered: %s", fact)
+                    tool_results.append({"type": "tool_result", "tool_use_id": tool_use.id, "content": "Fact stored."})
+
+            messages.append({"role": "assistant", "content": response.content})
+            messages.append({"role": "user",      "content": tool_results})
+
+        # Save conversation to memory
+        # Only save user + assistant turns (no tool noise)
+        clean = [m for m in messages if isinstance(m.get("content"), str)]
+        mem["history"] = clean
+        # Auto-extract facts from reply
+        extract_facts(reply, mem)
+        save_memory(mem)
+
+        return jsonify({"reply": reply, "speak": True, "searched": searched_query})
+
     except Exception as e:
         logger.error("Chat error: %s", e)
         return jsonify({"reply": f"Error: {str(e)}"})
@@ -658,18 +857,8 @@ def speak():
         text = data.get("text", "")[:2000]
         resp = requests.post(
             f"https://api.elevenlabs.io/v1/text-to-speech/{ELEVENLABS_VOICE_ID}",
-            headers={
-                "xi-api-key": ELEVENLABS_API_KEY,
-                "Content-Type": "application/json",
-            },
-            json={
-                "text": text,
-                "model_id": "eleven_turbo_v2",
-                "voice_settings": {
-                    "stability": 0.5,
-                    "similarity_boost": 0.75
-                }
-            },
+            headers={"xi-api-key": ELEVENLABS_API_KEY, "Content-Type": "application/json"},
+            json={"text": text, "model_id": "eleven_turbo_v2", "voice_settings": {"stability": 0.5, "similarity_boost": 0.75}},
             timeout=30,
         )
         return Response(resp.content, mimetype="audio/mpeg")
@@ -683,14 +872,24 @@ def directorder_webhook():
     signature = request.headers.get("X-Orion-Signature", "")
     if not verify_signature(request.data, signature):
         return jsonify({"error": "Invalid signature"}), 401
-    payload = request.get_json()
+    payload    = request.get_json()
     event_type = payload.get("type", "unknown")
     logger.info("Event received: %s", event_type)
-    return jsonify({
-        "status": "received",
-        "event": event_type,
-        "timestamp": datetime.utcnow().isoformat()
-    })
+    return jsonify({"status": "received", "event": event_type, "timestamp": datetime.utcnow().isoformat()})
+
+
+@app.route("/memory", methods=["GET"])
+def view_memory():
+    """Debug endpoint — view what Orion remembers."""
+    mem = load_memory()
+    return jsonify(mem)
+
+
+@app.route("/memory/clear", methods=["POST"])
+def clear_memory():
+    """Clear all memory."""
+    save_memory({"history": [], "facts": [], "session_count": 0})
+    return jsonify({"status": "Memory cleared."})
 
 
 if __name__ == "__main__":
