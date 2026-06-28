@@ -11,7 +11,7 @@ import time
 import requests
 from datetime import datetime
 from pathlib import Path
-from flask import Flask, request, jsonify, render_template_string, Response
+from flask import Flask, request, jsonify, Response
 import anthropic
 
 app = Flask(__name__)
@@ -1378,7 +1378,9 @@ def health():
 
 @app.route("/chat", methods=["GET"])
 def chat_page():
-    return render_template_string(CHAT_PAGE)
+    # Use Response directly — render_template_string processes Jinja2 {{ }}
+    # which corrupts JS template literals and inline JS containing }}
+    return Response(CHAT_PAGE, mimetype="text/html")
 
 @app.route("/chat", methods=["POST"])
 def chat_api():
