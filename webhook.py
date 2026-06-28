@@ -616,32 +616,102 @@ CHAT_PAGE = """<!DOCTYPE html>
       transcriptEl.appendChild(d);transcriptEl.scrollTop=transcriptEl.scrollHeight;
     }
 
+    // ── Deepgram streaming STT ──────────────────────────────────────────────
+    let dgSocket=null,mediaStream=null,audioCtxDG=null,processor=null,dgToken=null;
+    let usingFallback=false;
+
+    async function fetchDGToken(){
+      try{const r=await fetch(window.location.origin+'/stt/token');const d=await r.json();dgToken=d.key||null;}
+      catch(e){dgToken=null;}
+    }
+    fetchDGToken();
+
+    async function startDeepgram(){
+      await fetchDGToken();
+      if(!dgToken){startFallbackSTT();return;}
+      try{
+        mediaStream=await navigator.mediaDevices.getUserMedia({audio:{sampleRate:16000,channelCount:1,echoCancellation:true}});
+        const url='wss://api.deepgram.com/v1/listen?encoding=linear16&sample_rate=16000&channels=1&language=en-GB&model=nova-2&interim_results=true&endpointing=800&vad_events=true&smart_format=true';
+        dgSocket=new WebSocket(url,['token',dgToken]);
+        dgSocket.binaryType='arraybuffer';
+        dgSocket.onopen=()=>{
+          isRecording=true;accTx='';finalTx='';
+          micBtn.classList.add('recording');micBtn.textContent='&#9209;';
+          setState('listening');centreEl.style.opacity='.3';hintEl.style.opacity='0';
+          audioCtxDG=new(window.AudioContext||window.webkitAudioContext)({sampleRate:16000});
+          const src=audioCtxDG.createMediaStreamSource(mediaStream);
+          processor=audioCtxDG.createScriptProcessor(4096,1,1);
+          processor.onaudioprocess=e=>{
+            if(!dgSocket||dgSocket.readyState!==WebSocket.OPEN)return;
+            const f32=e.inputBuffer.getChannelData(0);
+            const i16=new Int16Array(f32.length);
+            for(let i=0;i<f32.length;i++)i16[i]=Math.max(-32768,Math.min(32767,f32[i]*32768));
+            dgSocket.send(i16.buffer);
+          };
+          src.connect(processor);processor.connect(audioCtxDG.destination);
+        };
+        dgSocket.onmessage=e=>{
+          try{
+            const msg=JSON.parse(e.data);
+            if(msg.type==='Results'){
+              const alt=msg.channel?.alternatives?.[0];
+              if(!alt)return;
+              const tx=alt.transcript||'';
+              if(!tx)return;
+              accTx=tx;
+              centreLabel.textContent=tx.length>45?'\u2026'+tx.slice(-45):tx;
+              if(msg.is_final&&tx.trim()){
+                finalTx=tx;
+                clearTimeout(silenceTimer);
+                silenceTimer=setTimeout(()=>{if(isRecording&&finalTx.trim()){const t=finalTx.trim();stopRec();sendMsg(t,true);}},600);
+              }
+            }
+            if(msg.type==='UtteranceEnd'&&isRecording&&finalTx.trim()){const t=finalTx.trim();stopRec();sendMsg(t,true);}
+          }catch(err){}
+        };
+        dgSocket.onerror=()=>{stopRec();startFallbackSTT();};
+        dgSocket.onclose=()=>{if(isRecording)stopRec();};
+      }catch(err){console.warn('DG:',err);stopRec();startFallbackSTT();}
+    }
+
+    function stopDeepgram(){
+      if(dgSocket){try{dgSocket.close();}catch(e){}dgSocket=null;}
+      if(processor){try{processor.disconnect();}catch(e){}processor=null;}
+      if(audioCtxDG){try{audioCtxDG.close();}catch(e){}audioCtxDG=null;}
+      if(mediaStream){mediaStream.getTracks().forEach(t=>t.stop());mediaStream=null;}
+    }
+
+    // Fallback: browser SpeechRecognition
     const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
     const rec=SR?new SR():null;
-    if(rec){
+
+    function startFallbackSTT(){
+      if(!rec){addMsg('orion','Voice requires Chrome or Safari.','relay');return;}
+      usingFallback=true;
       rec.lang='en-GB';rec.continuous=true;rec.interimResults=true;
-      rec.onstart=()=>{isRecording=true;accTx='';finalTx='';micBtn.classList.add('recording');micBtn.textContent='⏹️';setState('listening');centreEl.style.opacity='.3';hintEl.style.opacity='0';};
+      rec.onstart=()=>{isRecording=true;accTx='';finalTx='';micBtn.classList.add('recording');micBtn.textContent='&#9209;';setState('listening');centreEl.style.opacity='.3';hintEl.style.opacity='0';};
       rec.onresult=e=>{
         let interim='';finalTx='';
-        for(let i=0;i<e.results.length;i++){
-          if(e.results[i].isFinal)finalTx+=e.results[i][0].transcript+' ';
-          else interim+=e.results[i][0].transcript;
-        }
+        for(let i=0;i<e.results.length;i++){if(e.results[i].isFinal)finalTx+=e.results[i][0].transcript+' ';else interim+=e.results[i][0].transcript;}
         accTx=(finalTx+interim).trim();
-        if(accTx)centreLabel.textContent=accTx.length>40?'&#8230;'+accTx.slice(-40):accTx;
+        if(accTx)centreLabel.textContent=accTx.length>40?'\u2026'+accTx.slice(-40):accTx;
         clearTimeout(silenceTimer);
         if(finalTx.trim())silenceTimer=setTimeout(()=>{if(isRecording&&accTx.trim()){const t=accTx.trim();stopRec();sendMsg(t,true);}},2500);
       };
       rec.onerror=e=>{if(e.error==='no-speech')return;stopRec();setState('error');setTimeout(()=>setState('idle'),2000);};
-      rec.onend=()=>{if(isRecording)try{rec.start();}catch(e){stopRec();}};
+      rec.onend=()=>{if(isRecording&&usingFallback)try{rec.start();}catch(e){stopRec();}};
+      rec.start();
     }
 
     function stopRec(){
-      isRecording=false;clearTimeout(silenceTimer);
-      micBtn.classList.remove('recording');micBtn.textContent='🎙️';
-      centreLabel.textContent='Tap to speak';
+      isRecording=false;usingFallback=false;clearTimeout(silenceTimer);
+      stopDeepgram();
+      if(rec&&rec.abort)try{rec.abort();}catch(e){}
+      micBtn.classList.remove('recording');micBtn.textContent='&#127908;';
+      centreLabel.textContent='Say \u201cHey Orion\u201d';
       if(csn==='listening')setState('idle');
       if(!hasMessages){centreEl.style.opacity='1';hintEl.style.opacity='1';}
+      finalTx='';accTx='';
     }
 
     function setSpeaking(v,agentId){
@@ -652,9 +722,21 @@ CHAT_PAGE = """<!DOCTYPE html>
 
     micBtn.addEventListener('click',()=>{
       unlockAudio();
-      if(!rec){addMsg('orion','Voice requires Chrome or Safari.','relay');return;}
-      if(isRecording){const t=accTx.trim();rec.stop();stopRec();if(t)sendMsg(t,true);}
-      else{audioEl.pause();audioEl.src='';audioQueue=[];audioPlay=false;setSpeaking(false);accTx='';finalTx='';rec.start();}
+      if(isRecording){
+        // Stop — send whatever we have
+        const t=accTx.trim()||finalTx.trim();
+        stopRec();
+        if(t)sendMsg(t,true);
+      } else {
+        // Start — prefer Deepgram, fallback to browser STT
+        audioEl.pause();audioEl.src='';audioQueue=[];audioPlay=false;setSpeaking(false);
+        accTx='';finalTx='';
+        if(dgToken!==null){
+          startDeepgram();
+        } else {
+          startFallbackSTT();
+        }
+      }
     });
 
     // ── Streaming sendMsg — Trillion latency pattern ────────────────
