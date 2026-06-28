@@ -1572,9 +1572,14 @@ def speak_stream():
             headers={"xi-api-key": ELEVENLABS_API_KEY, "Content-Type": "application/json"},
             json={
                 "text": text,
-                "model_id": "eleven_turbo_v2",
-                "voice_settings": {"stability": 0.5, "similarity_boost": 0.75},
-                "optimize_streaming_latency": 3,  # max latency reduction
+                "model_id": "eleven_multilingual_v2",
+                "voice_settings": {
+                    "stability":         0.35,
+                    "similarity_boost":  0.85,
+                    "style":             0.50,
+                    "use_speaker_boost": True,
+                },
+                "optimize_streaming_latency": 2
             },
             stream=True,
             timeout=15,
@@ -1601,7 +1606,16 @@ def speak():
         r = requests.post(
             f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}",
             headers={"xi-api-key":ELEVENLABS_API_KEY,"Content-Type":"application/json"},
-            json={"text":text,"model_id":"eleven_turbo_v2","voice_settings":{"stability":.5,"similarity_boost":.75}},
+            json={
+            "text": text,
+            "model_id": "eleven_multilingual_v2",
+            "voice_settings": {
+                "stability":         0.35,
+                "similarity_boost":  0.85,
+                "style":             0.50,
+                "use_speaker_boost": True,
+            },
+        },
             timeout=30)
         return Response(r.content, mimetype="audio/mpeg")
     except Exception as e:
