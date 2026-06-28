@@ -221,7 +221,7 @@ CHAT_PAGE = """<!DOCTYPE html>
 
     /* Transcript */
     #transcript-wrap {
-      position: fixed; bottom: 122px; left: 0; right: 0; z-index: 8;
+      position: fixed; bottom: 140px; left: 0; right: 0; z-index: 8;
       max-height: 34vh; overflow: hidden; pointer-events: none;
     }
     #transcript {
@@ -413,11 +413,11 @@ CHAT_PAGE = """<!DOCTYPE html>
 
     // ── Agents ────────────────────────────────────────────────────────────
     const AGENTS = [
-      { id:'atlas', name:'Atlas', spec:'Onboarding',  color:'#00d4ff', hex:0x00d4ff, orbitR:1.45, speed:0.28, tilt:0.4,  angle:0           },
-      { id:'relay', name:'Relay', spec:'Support',     color:'#0ea5e9', hex:0x0ea5e9, orbitR:1.60, speed:0.22, tilt:1.1,  angle:Math.PI*0.4 },
-      { id:'flux',  name:'Flux',  spec:'Operations',  color:'#10b981', hex:0x10b981, orbitR:1.50, speed:0.31, tilt:0.8,  angle:Math.PI*0.8 },
-      { id:'prism', name:'Prism', spec:'Marketing',   color:'#f0a500', hex:0xf0a500, orbitR:1.55, speed:0.25, tilt:1.4,  angle:Math.PI*1.3 },
-      { id:'scout', name:'Scout', spec:'Intel',       color:'#ef4444', hex:0xef4444, orbitR:1.52, speed:0.27, tilt:0.6,  angle:Math.PI*1.8 },
+      { id:'atlas', name:'Atlas', spec:'Onboarding',  color:'#00d4ff', hex:0x00d4ff, orbitR:1.05, speed:0.28, tilt:0.4,  angle:0           },
+      { id:'relay', name:'Relay', spec:'Support',     color:'#0ea5e9', hex:0x0ea5e9, orbitR:1.18, speed:0.22, tilt:1.1,  angle:Math.PI*0.4 },
+      { id:'flux',  name:'Flux',  spec:'Operations',  color:'#10b981', hex:0x10b981, orbitR:1.10, speed:0.31, tilt:0.8,  angle:Math.PI*0.8 },
+      { id:'prism', name:'Prism', spec:'Marketing',   color:'#f0a500', hex:0xf0a500, orbitR:1.14, speed:0.25, tilt:1.4,  angle:Math.PI*1.3 },
+      { id:'scout', name:'Scout', spec:'Intel',       color:'#ef4444', hex:0xef4444, orbitR:1.12, speed:0.27, tilt:0.6,  angle:Math.PI*1.8 },
     ];
 
     // ── Renderer ─────────────────────────────────────────────────────────
@@ -433,7 +433,7 @@ CHAT_PAGE = """<!DOCTYPE html>
 
     // ── Orb ──────────────────────────────────────────────────────────────
     const simplex   = new SimplexNoise();
-    const orbGeo    = new THREE.IcosahedronGeometry(0.72, 7);
+    const orbGeo    = new THREE.IcosahedronGeometry(0.55, 7);
     const origPos   = new Float32Array(orbGeo.attributes.position.array);
     const vertCount = orbGeo.attributes.position.count;
 
@@ -453,9 +453,9 @@ CHAT_PAGE = """<!DOCTYPE html>
       );
       scene.add(m); return m;
     }
-    const halo1 = makeHalo(0.84, 0x00d4ff, 0.10);
-    const halo2 = makeHalo(1.02, 0x0088aa, 0.05);
-    const halo3 = makeHalo(1.22, 0x004466, 0.022);
+    const halo1 = makeHalo(0.65, 0x00d4ff, 0.10);
+    const halo2 = makeHalo(0.80, 0x0088aa, 0.05);
+    const halo3 = makeHalo(0.98, 0x004466, 0.022);
 
     scene.add(new THREE.AmbientLight(0x112233, 2));
     const ptLight = new THREE.PointLight(0x00d4ff, 2, 8);
@@ -704,11 +704,54 @@ CHAT_PAGE = """<!DOCTYPE html>
     let currentAudio   = null;
     let hasMessages    = false;
 
-    // Pre-create a single Audio element and reuse it — iOS requires this
-    const audioPlayer = new Audio();
-    audioPlayer.preload = 'none';
-    audioPlayer.onended = () => setSpeaking(false);
-    audioPlayer.onerror = () => setSpeaking(false);
+    // ── iOS-safe audio queue ─────────────────────────────────────────────
+    // iOS blocks play() after any await. Fix: fetch all audio blobs in
+    // parallel, queue them, then play back-to-back via onended callbacks.
+    // play() is only ever called from onended or a direct tap — never after await.
+    const audioEl = document.createElement('audio');
+    audioEl.setAttribute('playsinline', '');
+    audioEl.setAttribute('webkit-playsinline', '');
+    document.body.appendChild(audioEl);
+
+    let audioQueue   = [];
+    let audioPlaying = false;
+
+    function playNext() {
+      if (!audioQueue.length) {
+        audioPlaying = false;
+        setSpeaking(false);
+        return;
+      }
+      audioPlaying = true;
+      const item = audioQueue.shift();
+      setActiveAgent(item.agentId);
+      setSpeaking(true, item.agentId);
+      audioEl.src = item.url;
+      audioEl.load();
+      audioEl.onended = () => {
+        URL.revokeObjectURL(item.url);
+        setTimeout(playNext, 350);
+      };
+      audioEl.onerror = () => {
+        URL.revokeObjectURL(item.url);
+        setTimeout(playNext, 200);
+      };
+      const p = audioEl.play();
+      if (p) p.catch(e => { console.warn('play:', e); playNext(); });
+    }
+
+    async function fetchAndQueueTurn(text, agentId) {
+      try {
+        const res = await fetch(`${BACKEND}/speak`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text, agent_id: agentId || 'orion' }),
+        });
+        if (!res.ok) return;
+        const blob = await res.blob();
+        audioQueue.push({ url: URL.createObjectURL(blob), agentId, text });
+      } catch(e) { console.warn('fetchAudio:', e); }
+    }
 
     function showTranscript() {
       if (!hasMessages) return;
@@ -818,50 +861,33 @@ CHAT_PAGE = """<!DOCTYPE html>
       unlockAudio(); // ensure audio context unlocked on tap
       if (!rec) { addMsg('orion', 'Voice requires Chrome or Safari.', 'relay'); return; }
       if (isRecording) {
-        // User tapped stop — send whatever we have
         const text = accumulatedTranscript.trim();
         rec.stop();
         stopRec();
         if (text) sendMsg(text, true);
-      }
-      else {
-        audioPlayer.pause(); audioPlayer.src = ''; setSpeaking(false);
+      } else {
+        audioEl.pause(); audioEl.src = '';
+        audioQueue = []; audioPlaying = false;
+        setSpeaking(false);
         accumulatedTranscript = ''; finalTranscript = '';
         rec.start();
       }
     });
 
-    function setSpeaking(v) {
+    function setSpeaking(v, agentId) {
       speakingEl.style.display = v ? 'flex' : 'none';
       setState(v ? 'speaking' : 'idle');
+      if (v && agentId) setActiveAgent(agentId);
     }
 
-    async function speakReply(text, agentId) {
-      try {
-        setSpeaking(true);
-        const res = await fetch(`${BACKEND}/speak`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text, agent_id: agentId || 'orion' }),
-        });
-        if (!res.ok) { setSpeaking(false); return; }
-        const blob = await res.blob();
-        const url  = URL.createObjectURL(blob);
-        audioPlayer.src = url;
-        audioPlayer.load();
-        audioPlayer.play().catch(err => {
-          console.warn('Audio play error:', err);
-          setSpeaking(false);
-        });
-      } catch (e) {
-        console.error('speakReply error:', e);
-        setSpeaking(false);
-      }
-    }
+
 
     async function sendMsg(text, isVoice = false) {
       if (!text.trim()) return;
-      audioPlayer.pause(); audioPlayer.src = ''; setSpeaking(false);
+      // Stop any current audio
+      audioEl.pause(); audioEl.src = '';
+      audioQueue = []; audioPlaying = false;
+      setSpeaking(false);
       inputEl.value = ''; sendBtn.disabled = true;
       addMsg('user', text);
       history.push({ role: 'user', content: text });
@@ -876,24 +902,19 @@ CHAT_PAGE = """<!DOCTYPE html>
         if (data.searched) addMsg('search', data.searched);
 
         const turns = data.turns || [];
-        if (!turns.length) {
-          setState('idle'); sendBtn.disabled = false; return;
-        }
+        if (!turns.length) { setState('idle'); sendBtn.disabled = false; return; }
 
-        // Build combined text for history
         const fullReply = turns.map(t => t.text).join(' ');
         history.push({ role: 'assistant', content: fullReply });
 
-        // Play turns in sequence — each agent speaks one after another
-        for (let i = 0; i < turns.length; i++) {
-          const turn = turns[i];
-          addMsg('orion', turn.text, turn.agent);
-          await speakReply(turn.text, turn.agent);
-          // Small pause between agents
-          if (i < turns.length - 1) {
-            await new Promise(r => setTimeout(r, 400));
-          }
-        }
+        // Show all turns in transcript immediately
+        turns.forEach(t => addMsg('orion', t.text, t.agent));
+
+        // Fetch all audio in parallel, then play in sequence
+        await Promise.all(turns.map(t => fetchAndQueueTurn(t.text, t.agent)));
+
+        // Start playback — playNext() is synchronous from here, safe on iOS
+        if (audioQueue.length) playNext();
 
       } catch (e) {
         setState('error');
