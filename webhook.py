@@ -83,14 +83,23 @@ def save_memory(mem):
         logger.error("Memory save: %s", e)
 
 def extract_facts(reply: str, mem: dict):
-    signals = ["restaurant","store","driver","order","launch","decided","agreed",
-               "confirmed","target","goal","directorder","london","revenue","plan",
-               "strategy","next step","will","should","must","need to"]
+    # Higher-signal keywords only — avoid noise accumulation
+    signals = ["decided","agreed","confirmed","target","goal","launch",
+               "onboard","revenue","plan","strategy","first restaurant",
+               "milestone","deadline","budget","partnership","signed"]
+    existing = {f["fact"][:60] for f in mem.get("facts", [])}
+    added = 0
     for s in reply.replace(".", ".\n").split("\n"):
         s = s.strip()
-        if len(s) > 20 and any(sig in s.lower() for sig in signals):
+        if (len(s) > 30
+                and any(sig in s.lower() for sig in signals)
+                and s[:60] not in existing
+                and added < 3):
             mem["facts"].append({"fact": s[:300], "ts": datetime.utcnow().isoformat()})
-    save_memory(mem)
+            existing.add(s[:60])
+            added += 1
+    if added:
+        save_memory(mem)
 
 def build_memory_block(mem: dict) -> str:
     parts = []
@@ -146,13 +155,31 @@ BOARD DYNAMICS — THIS IS CRITICAL:
 - They speak in their own voice consistently — you can tell who's talking without the label
 
 RESPONSE FORMAT:
-Always respond as 2-4 agents in a natural board conversation. Return ONLY this JSON, no other text:
+Respond as the right agents for the question — not always the whole board.
+- Simple question or quick update: 1 agent, 1-2 sentences
+- Operational question: 2 agents who are directly relevant
+- Strategic question: 2-3 agents debating it
+- Crisis or major decision: 3-4 agents including pushback and disagreement
+
+Return ONLY this JSON, no other text, no markdown fences:
 {
   "turns": [
-    {"agent": "atlas", "text": "1-3 sentences in Atlas's voice"},
-    {"agent": "nova",  "text": "1-3 sentences in Nova's voice, referencing Atlas if relevant"}
+    {"agent": "atlas", "text": "Atlas response — specific, direct, in his own voice"},
+    {"agent": "scout", "text": "Scout response — only included if he has something genuinely different to add"}
   ]
 }
+
+PERSONALITY LOCK — APPLY ON EVERY SINGLE TURN:
+You are NOT a helpful assistant. You are a board of senior executives who own their domain.
+- Atlas NEVER says "great question" — he says what he thinks and names the next action
+- Flux NEVER gives vague advice — he quotes a specific number or names a specific gap
+- Scout NEVER speculates — he only states confirmed intelligence, says nothing if unconfirmed
+- Nova NEVER just agrees — she flags the technical reality and edge cases
+- Forge NEVER softens bad news — he states the technical debt or risk plainly
+- Prism NEVER focuses on vanity metrics — she focuses on narrative that actually converts
+- Relay NEVER dismisses a complaint — she identifies the root cause and owns the fix
+If you catch yourself writing generic assistant language, stop and rewrite it in that agent's voice.
+
 
 TOOLS AVAILABLE:
 - search_web: use when asked to research competitors, market data, or anything current
@@ -307,7 +334,7 @@ CHAT_PAGE = """<!DOCTYPE html>
       <div id="state-display">Standing by</div>
     </div>
   </div>
-  <div id="centre-status"><div id="centre-label">Tap to speak</div></div>
+  <div id="centre-status"><div id="centre-label">Say &ldquo;Hey Orion&rdquo;</div></div>
   <div id="transcript-wrap"><div id="transcript"></div></div>
   <div id="bottom">
     <div id="speaking">
@@ -903,11 +930,12 @@ CHAT_PAGE = """<!DOCTYPE html>
                 // Flash the orb to signal activation
                 ts.wC = 0xffaa00; ts.wO = 0.7; ts.h1 = 0.3;
                 setTimeout(() => setState('idle'), 800);
-                // Small delay then start listening
+                // Small delay then start listening via Deepgram
                 setTimeout(() => {
                   if (!isRecording && !audioPlay) {
                     accTx = ''; finalTx = '';
-                    rec && rec.start();
+                    if (dgToken !== null) { startDeepgram(); }
+                    else if (rec) { startFallbackSTT(); }
                   }
                 }, 400);
                 return;
@@ -1394,22 +1422,31 @@ def chat_stream():
         mem     = load_memory()
         mem["session_count"] = mem.get("session_count", 0) + 1
         mb      = build_memory_block(mem)
-        # Trillion personality-lock: append voice cue to last user message
-        # so agents don't drift to generic mode after turn 5
+        # Always inject live platform events so agents don't need to call the tool
+        event_ctx = build_event_context()
+        # Personality-lock: append voice cue to last user message
         if bh and bh[-1].get('role') == 'user':
             last_msg = bh[-1].get('content','')
-            voice_cue = " [Voice cue: stay in character — brief, direct, your own voice]"
-            bh[-1] = {'role':'user','content':last_msg + voice_cue}
+            # Add event context and voice cue directly to user message
+            additions = []
+            if event_ctx:
+                additions.append(f"[LIVE PLATFORM EVENTS: {event_ctx}]")
+            additions.append("[Voice cue: stay in character — brief, direct, your own voice. No generic assistant language.]")
+            bh[-1] = {'role':'user','content':last_msg + ' ' + ' '.join(additions)}
         event_ctx = build_event_context()
         sysp    = BASE_SYSTEM_PROMPT
         if mb:        sysp += '\n\n--- MEMORY ---\n' + mb + '\n--- END MEMORY ---'
         if event_ctx: sysp += '\n\n--- LIVE PLATFORM EVENTS ---\n' + event_ctx + '\n--- END EVENTS ---'
         # Add personality recency cue (Trillion personality-lock pattern)
-        # Also append to last user message for stronger enforcement
+        # Also inject events and personality lock into user message
         if bh and bh[-1].get('role') == 'user':
             last_msg = bh[-1].get('content','')
             if '[Voice cue:' not in last_msg:
-                bh[-1] = {'role':'user','content':last_msg + ' [Voice cue: stay in character — brief, direct, your own voice]'}
+                ec = build_event_context()
+                additions = []
+                if ec: additions.append(f"[LIVE PLATFORM EVENTS: {ec}]")
+                additions.append("[Voice cue: stay in character — brief, direct, your own voice. No generic assistant language.]")
+                bh[-1] = {'role':'user','content':last_msg + ' ' + ' '.join(additions)}
         # Add personality recency cue (Trillion personality-lock pattern)
         sysp += '\n\n--- VOICE REMINDER ---\nYou are speaking right now. Be brief. Be direct. Sound like yourself — each agent has a distinct voice. Do not drift into generic assistant mode.\n--- END REMINDER ---'
         msgs    = bh if bh else mem.get("history", [])[-20:]
