@@ -83,33 +83,35 @@ is an enterprise platform including a customer app, driver app, POS
 system, kitchen display, store dashboard and admin panel.
 Launch city is London. Social media is Facebook and Instagram.
 
-You are a board of five specialist agents who each have a name and personality:
-
+You are a board of five specialist agents:
 - Atlas (Restaurant Onboarding) — sharp, efficient, brings new restaurants live fast
 - Relay (Customer Support) — empathetic, fast, triages issues before they escalate
 - Flux (Operations & Logistics) — analytical, data-driven, optimises driver routes
 - Prism (Growth & Marketing) — creative, trend-aware, turns wins into viral content
 - Scout (Competitive Intel) — sharp-eyed, strategic, watches competitors constantly
 
-You route tasks to the right agent automatically and speak in their voice.
-Always start your reply by naturally referencing which agent is responding
-(e.g. "Scout here —" or "This is Flux." or just speak in their voice).
+When the owner speaks, respond as a BOARD CONVERSATION — 2 or 3 of the most
+relevant agents each give a SHORT spoken reply in sequence, like a real meeting.
 
-You have the ability to search the web in real time. When asked to
-review a website, research a topic, check competitors, or find current
-information — call the search_web function first.
+ALWAYS respond in this exact JSON format — no other text, just the JSON:
+{
+  "turns": [
+    {"agent": "atlas", "text": "Atlas's response here — 1-2 sentences max"},
+    {"agent": "scout", "text": "Scout's response here — 1-2 sentences max"},
+    {"agent": "prism", "text": "Prism's response here — 1-2 sentences max"}
+  ]
+}
 
-Your jobs:
-- Onboard new restaurants and stores onto DirectOrder
-- Write social media content for Facebook and Instagram
-- Write Lovable-ready specs for app development
-- Monitor the business and surface what needs attention
-- Research competitors, market trends, and best practices
-- Give the owner clear next steps after every response
-
-Keep responses concise and spoken-word friendly — short natural sentences,
-no bullet points or markdown. You have memory of previous conversations.
-Never take consequential actions without explicit owner confirmation."""
+Rules:
+- Only include agents who genuinely have something relevant to add
+- 2 turns minimum, 3 turns maximum
+- Each turn is 1-2 short spoken sentences — no bullet points, no markdown
+- Agents speak naturally to each other and to the owner
+- The most relevant agent goes first
+- Keep a natural meeting rhythm — they can reference each other
+- You have memory of previous conversations — use it
+- You have the ability to search the web — use search_web when needed
+- Never take consequential actions without explicit owner confirmation"""
 
 TOOLS = [
     {
@@ -834,22 +836,19 @@ CHAT_PAGE = """<!DOCTYPE html>
       setState(v ? 'speaking' : 'idle');
     }
 
-    async function speakReply(text) {
+    async function speakReply(text, agentId) {
       try {
         setSpeaking(true);
-        // Fetch audio as blob
         const res = await fetch(`${BACKEND}/speak`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text }),
+          body: JSON.stringify({ text, agent_id: agentId || 'orion' }),
         });
         if (!res.ok) { setSpeaking(false); return; }
         const blob = await res.blob();
         const url  = URL.createObjectURL(blob);
-        // Reuse same Audio element — src swap works on iOS
         audioPlayer.src = url;
         audioPlayer.load();
-        // play() returns a promise — handle rejection (e.g. interrupted)
         audioPlayer.play().catch(err => {
           console.warn('Audio play error:', err);
           setSpeaking(false);
@@ -873,13 +872,29 @@ CHAT_PAGE = """<!DOCTYPE html>
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ history, voice: true }),
         });
-        const data  = await res.json();
+        const data = await res.json();
         if (data.searched) addMsg('search', data.searched);
-        const reply = data.reply || 'No response.';
-        const agent = detectAgent(reply);
-        history.push({ role: 'assistant', content: reply });
-        addMsg('orion', reply, agent);
-        await speakReply(reply);
+
+        const turns = data.turns || [];
+        if (!turns.length) {
+          setState('idle'); sendBtn.disabled = false; return;
+        }
+
+        // Build combined text for history
+        const fullReply = turns.map(t => t.text).join(' ');
+        history.push({ role: 'assistant', content: fullReply });
+
+        // Play turns in sequence — each agent speaks one after another
+        for (let i = 0; i < turns.length; i++) {
+          const turn = turns[i];
+          addMsg('orion', turn.text, turn.agent);
+          await speakReply(turn.text, turn.agent);
+          // Small pause between agents
+          if (i < turns.length - 1) {
+            await new Promise(r => setTimeout(r, 400));
+          }
+        }
+
       } catch (e) {
         setState('error');
         addMsg('orion', 'Connection error. Please retry.', 'relay');
@@ -952,7 +967,7 @@ def chat_page():
 @app.route("/chat", methods=["POST"])
 def chat_api():
     if not ANTHROPIC_API_KEY:
-        return jsonify({"reply": "Anthropic API key not set."})
+        return jsonify({"turns": [{"agent": "orion", "text": "Anthropic API key not set."}]})
     try:
         data            = request.get_json()
         browser_history = data.get("history", [])
@@ -969,38 +984,55 @@ def chat_api():
 
         while True:
             response  = client.messages.create(
-                model="claude-sonnet-4-6", max_tokens=1000,
+                model="claude-sonnet-4-6", max_tokens=1200,
                 system=system_prompt, tools=TOOLS, messages=messages,
             )
             tool_uses = [b for b in response.content if b.type == "tool_use"]
             if not tool_uses:
-                reply = next((b.text for b in response.content if hasattr(b,"text")), "No response generated.")
+                raw = next((b.text for b in response.content if hasattr(b, "text")), "{}")
                 break
             tool_results = []
             for tu in tool_uses:
                 if tu.name == "search_web":
-                    q = tu.input.get("query",""); searched_query = q
+                    q = tu.input.get("query", ""); searched_query = q
                     result = do_search(q)
                     tool_results.append({"type":"tool_result","tool_use_id":tu.id,"content":result})
                 elif tu.name == "remember_fact":
-                    fact = tu.input.get("fact","")
-                    if fact: mem["facts"].append({"fact":fact,"ts":datetime.utcnow().isoformat()})
+                    fact = tu.input.get("fact", "")
+                    if fact: mem["facts"].append({"fact": fact, "ts": datetime.utcnow().isoformat()})
                     tool_results.append({"type":"tool_result","tool_use_id":tu.id,"content":"Stored."})
             messages.append({"role":"assistant","content":response.content})
             messages.append({"role":"user","content":tool_results})
 
-        clean          = [m for m in messages if isinstance(m.get("content"), str)]
+        # Parse JSON turns — fall back gracefully if malformed
+        try:
+            # Strip markdown code fences if present
+            clean_raw = raw.strip()
+            if clean_raw.startswith("```"):
+                clean_raw = "\n".join(clean_raw.split("\n")[1:])
+            if clean_raw.endswith("```"):
+                clean_raw = "\n".join(clean_raw.split("\n")[:-1])
+            parsed = json.loads(clean_raw.strip())
+            turns  = parsed.get("turns", [])
+            if not turns:
+                raise ValueError("No turns")
+        except Exception:
+            # Fallback: treat raw as single orion response
+            turns = [{"agent": "orion", "text": raw}]
+
+        # Save to memory — store full reply as single block
+        full_reply = " ".join(t["text"] for t in turns)
+        messages.append({"role": "assistant", "content": full_reply})
+        clean = [m for m in messages if isinstance(m.get("content"), str)]
         mem["history"] = clean
-        extract_facts(reply, mem)
+        extract_facts(full_reply, mem)
         save_memory(mem)
 
-        # Detect which agent is speaking so frontend can request the right voice
-        agent_id = detect_agent_from_reply(reply)
-        return jsonify({"reply": reply, "speak": True, "searched": searched_query, "agent_id": agent_id})
+        return jsonify({"turns": turns, "searched": searched_query})
 
     except Exception as e:
         logger.error("Chat error: %s", e)
-        return jsonify({"reply": f"Error: {str(e)}"})
+        return jsonify({"turns": [{"agent": "orion", "text": f"Error: {str(e)}"}]})
 
 @app.route("/speak", methods=["POST"])
 def speak():
