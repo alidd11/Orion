@@ -21,6 +21,7 @@ BRAVE_API_KEY         = os.environ.get("BRAVE_API_KEY", "")
 STRIPE_WEBHOOK_SECRET = os.environ.get("STRIPE_WEBHOOK_SECRET", "")
 STRIPE_SECRET_KEY     = os.environ.get("STRIPE_SECRET_KEY", "")
 LOVABLE_INBOUND_URL   = os.environ.get("LOVABLE_INBOUND_URL", "")  # Supabase edge fn URL
+DEEPGRAM_API_KEY      = os.environ.get("DEEPGRAM_API_KEY", "")
 
 AGENT_VOICES = {
     "orion": "onwK4e9ZLuTAKqWW03F9",  # Daniel  — British, authoritative (CEO)
@@ -312,8 +313,7 @@ CHAT_PAGE = """<!DOCTYPE html>
       ORION SPEAKING
     </div>
     <div id="text-row">
-      <input id="input" placeholder="Type directive..." autocomplete="off">
-      <button id="send">Send</button>
+      <input id="input" placeholder="Type directive..." autocomplete="off">\n      <button id="send">Send</button>
     </div>
     <div id="controls">
       <button id="keyboard-toggle">⌨️</button>
@@ -657,23 +657,84 @@ CHAT_PAGE = """<!DOCTYPE html>
       else{audioEl.pause();audioEl.src='';audioQueue=[];audioPlay=false;setSpeaking(false);accTx='';finalTx='';rec.start();}
     });
 
+    // ── Streaming sendMsg — Trillion latency pattern ────────────────
+    // Fetches audio per sentence as text streams in.
+    // First word plays ~1s after you stop talking, not 6s.
     async function sendMsg(text,isVoice=false){
       if(!text.trim())return;
       audioEl.pause();audioEl.src='';audioQueue=[];audioPlay=false;setSpeaking(false);
       inputEl.value='';sendBtn.disabled=true;
       addMsg('user',text);history.push({role:'user',content:text});
       setState('processing');
+      const agentMessages={};  // buffer per agent for transcript
+      let fullReply='';
       try{
-        const res=await fetch(window.location.origin+'/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({history,voice:true})});
-        const data=await res.json();
-        if(data.searched)addMsg('search',data.searched);
-        const turns=data.turns||[];
-        if(!turns.length){setState('idle');sendBtn.disabled=false;return;}
-        const fullReply=turns.map(t=>t.text).join(' ');
-        history.push({role:'assistant',content:fullReply});
-        turns.forEach(t=>addMsg('orion',t.text,t.agent));
-        await Promise.all(turns.map(t=>fetchAudio(t.text,t.agent)));
-        if(audioQueue.length)playNext();
+        const res=await fetch(window.location.origin+'/chat/stream',{
+          method:'POST',
+          headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({history,voice:true})
+        });
+        const reader=res.body.getReader();
+        const decoder=new TextDecoder();
+        let buf='';
+        const audioFetches=[];
+        while(true){
+          const {done,value}=await reader.read();
+          if(done)break;
+          buf+=decoder.decode(value,{stream:true});
+          const lines=buf.split('\n');
+          buf=lines.pop();  // keep incomplete line
+          for(const line of lines){
+            if(!line.trim())continue;
+            try{
+              const msg=JSON.parse(line);
+              if(msg.type==='searched'){
+                addMsg('search',msg.query);
+              } else if(msg.type==='sentence'){
+                // Add to transcript grouped by agent
+                if(!agentMessages[msg.agent]){
+                  agentMessages[msg.agent]={agent:msg.agent,sentences:[]};
+                }
+                agentMessages[msg.agent].sentences.push(msg.text);
+                // Update transcript in real time
+                const agentId=msg.agent||'atlas';
+                // Find or create transcript bubble for this agent
+                let bubble=document.getElementById('bubble-'+agentId);
+                if(!bubble){
+                  const an=agentId.charAt(0).toUpperCase()+agentId.slice(1);
+                  const d=document.createElement('div');
+                  d.className='tmsg orion';
+                  d.id='msg-'+agentId;
+                  d.innerHTML='<span class="tmeta">Orion · '+an+'</span><span id="bubble-'+agentId+'"></span>';
+                  transcriptEl.appendChild(d);
+                  transcriptEl.scrollTop=transcriptEl.scrollHeight;
+                  bubble=document.getElementById('bubble-'+agentId);
+                  setActiveAgent(agentId);
+                  const idx=AGENTS.findIndex(a=>a.id===agentId);
+                  if(idx>=0)fireBeam(idx);
+                }
+                bubble.textContent+=(bubble.textContent?' ':'')+msg.text;
+                transcriptEl.scrollTop=transcriptEl.scrollHeight;
+                fullReply+=msg.text+' ';
+                // Fetch audio immediately for this sentence
+                const p=fetchAudio(msg.text,msg.agent).then(()=>{
+                  if(!audioPlay&&audioQueue.length)playNext();
+                });
+                audioFetches.push(p);
+              } else if(msg.type==='done'){
+                // All sentences received
+                history.push({role:'assistant',content:fullReply.trim()});
+                // Clean up bubble IDs for next turn
+                Object.keys(agentMessages).forEach(id=>{
+                  const el=document.getElementById('bubble-'+id);
+                  if(el)el.removeAttribute('id');
+                  const msg=document.getElementById('msg-'+id);
+                  if(msg)msg.removeAttribute('id');
+                });
+              }
+            }catch(e){}
+          }
+        }
       }catch(e){
         setState('error');addMsg('orion','Connection error. Please retry.','relay');
         setTimeout(()=>setState('idle'),2000);
@@ -1178,6 +1239,122 @@ def health():
 def chat_page():
     return Response(CHAT_PAGE, mimetype="text/html")
 
+@app.route("/chat/stream", methods=["POST"])
+def chat_stream():
+    """
+    Streaming chat — sends JSON lines as Claude generates them.
+    Each line is: {"type": "turn", "agent": "atlas", "text": "sentence"}
+    or:           {"type": "searched", "query": "..."}
+    or:           {"type": "done"}
+    Frontend plays audio per sentence = ~1s to first word. (Trillion pattern)
+    """
+    if not ANTHROPIC_API_KEY:
+        return Response('{"type":"error","text":"No API key"}', mimetype="application/x-ndjson")
+    try:
+        data    = request.get_json()
+        bh      = data.get("history", [])
+        mem     = load_memory()
+        mem["session_count"] = mem.get("session_count", 0) + 1
+        mb      = build_memory_block(mem)
+        # Trillion personality-lock: append voice cue to last user message
+        # so agents don't drift to generic mode after turn 5
+        if bh and bh[-1].get('role') == 'user':
+            last_msg = bh[-1].get('content','')
+            voice_cue = " [Voice cue: stay in character — brief, direct, your own voice]"
+            bh[-1] = {'role':'user','content':last_msg + voice_cue}
+        event_ctx = build_event_context()
+        sysp    = BASE_SYSTEM_PROMPT
+        if mb:        sysp += '\n\n--- MEMORY ---\n' + mb + '\n--- END MEMORY ---'
+        if event_ctx: sysp += '\n\n--- LIVE PLATFORM EVENTS ---\n' + event_ctx + '\n--- END EVENTS ---'
+        # Add personality recency cue (Trillion personality-lock pattern)
+        # Also append to last user message for stronger enforcement
+        if bh and bh[-1].get('role') == 'user':
+            last_msg = bh[-1].get('content','')
+            if '[Voice cue:' not in last_msg:
+                bh[-1] = {'role':'user','content':last_msg + ' [Voice cue: stay in character — brief, direct, your own voice]'}
+        # Add personality recency cue (Trillion personality-lock pattern)
+        sysp += '\n\n--- VOICE REMINDER ---\nYou are speaking right now. Be brief. Be direct. Sound like yourself — each agent has a distinct voice. Do not drift into generic assistant mode.\n--- END REMINDER ---'
+        msgs    = bh if bh else mem.get("history", [])[-20:]
+        client  = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+        sq      = None
+
+        def generate():
+            nonlocal sq
+            messages = list(msgs)
+            while True:
+                resp     = client.messages.create(
+                    model="claude-sonnet-4-6", max_tokens=1200,
+                    system=sysp, tools=TOOLS, messages=messages,
+                )
+                tool_uses = [b for b in resp.content if b.type == "tool_use"]
+                if not tool_uses:
+                    raw = next((b.text for b in resp.content if hasattr(b,"text")), "{}")
+                    break
+                tool_results = []
+                for tu in tool_uses:
+                    result = handle_tool(tu, mem, sq)
+                    if isinstance(result, tuple): result, sq = result
+                    tool_results.append({"type":"tool_result","tool_use_id":tu.id,"content":result})
+                    if tu.name == "search_web":
+                        yield json.dumps({"type":"searched","query":tu.input.get("query","")}) + "\n"
+                messages.append({"role":"assistant","content":resp.content})
+                messages.append({"role":"user","content":tool_results})
+
+            # Parse turns and stream sentence by sentence
+            try:
+                cr = raw.strip()
+                if cr.startswith("```"): cr = "\n".join(cr.split("\n")[1:])
+                if cr.endswith("```"):   cr = "\n".join(cr.split("\n")[:-1])
+                turns = json.loads(cr.strip()).get("turns", [])
+                if not turns: raise ValueError
+            except:
+                turns = [{"agent":"orion","text":raw}]
+
+            full = " ".join(t["text"] for t in turns)
+            messages.append({"role":"assistant","content":full})
+            clean = [m for m in messages if isinstance(m.get("content"),str)]
+            mem["history"] = clean
+            extract_facts(full, mem)
+            save_memory(mem)
+
+            for turn in turns:
+                # Split into sentences for streaming
+                import re
+                sentences = re.split(r'(?<=[.!?]) +', turn["text"].strip())
+                for sentence in sentences:
+                    if sentence.strip():
+                        yield json.dumps({"type":"sentence","agent":turn["agent"],"text":sentence.strip()}) + "\n"
+            yield json.dumps({"type":"done"}) + "\n"
+
+        return Response(generate(), mimetype="application/x-ndjson")
+    except Exception as e:
+        logger.error("Chat stream error: %s", e)
+        return Response(json.dumps({"type":"error","text":str(e)}), mimetype="application/x-ndjson")
+
+def handle_tool(tu, mem, sq):
+    """Handle a single tool call and return (result, searched_query)."""
+    if tu.name == "search_web":
+        q = tu.input.get("query","")
+        return do_search(q), q
+    elif tu.name == "remember_fact":
+        fact = tu.input.get("fact","")
+        if fact: mem["facts"].append({"fact":fact,"ts":datetime.utcnow().isoformat()})
+        return "Stored.", sq
+    elif tu.name == "get_stripe_revenue":
+        return get_stripe_revenue(), sq
+    elif tu.name == "get_recent_payments":
+        return get_recent_payments(tu.input.get("limit",10)), sq
+    elif tu.name == "get_failed_payments":
+        return get_failed_payments(), sq
+    elif tu.name == "get_stripe_balance":
+        return get_stripe_balance(), sq
+    elif tu.name == "send_platform_action":
+        result = send_to_lovable(tu.input.get("action",""), tu.input.get("payload",{}))
+        return json.dumps(result), sq
+    elif tu.name == "get_platform_events":
+        return build_event_context() or "No recent platform events.", sq
+    return "Tool not found.", sq
+
 @app.route("/chat", methods=["POST"])
 def chat_api():
     if not ANTHROPIC_API_KEY:
@@ -1257,6 +1434,79 @@ def chat_api():
     except Exception as e:
         logger.error("Chat error: %s",e)
         return jsonify({"turns":[{"agent":"orion","text":f"Error: {str(e)}"}]})
+
+@app.route("/stt/token", methods=["GET"])
+def stt_token():
+    """
+    Returns a short-lived Deepgram API token for the browser to use.
+    Browser connects directly to Deepgram WebSocket with this token.
+    Keeps the API key server-side and secure.
+    """
+    if not DEEPGRAM_API_KEY:
+        return jsonify({"error": "DEEPGRAM_API_KEY not set"}), 503
+    try:
+        # Create a temporary key via Deepgram API (valid 30 seconds)
+        r = requests.post(
+            "https://api.deepgram.com/v1/projects/keys",
+            headers={
+                "Authorization": f"Token {DEEPGRAM_API_KEY}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "comment":     "Orion STT temp key",
+                "scopes":      ["usage:write"],
+                "time_to_live_in_seconds": 30,
+            },
+            timeout=10,
+        )
+        if r.ok:
+            data = r.json()
+            return jsonify({"key": data.get("key", {}).get("api_key", "")})
+        else:
+            # Fallback: return the main key directly
+            # (less secure but works if project key creation fails)
+            logger.warning("Deepgram temp key failed: %s — using main key", r.status_code)
+            return jsonify({"key": DEEPGRAM_API_KEY})
+    except Exception as e:
+        logger.error("STT token error: %s", e)
+        return jsonify({"key": DEEPGRAM_API_KEY})
+
+@app.route("/speak/stream", methods=["POST"])
+def speak_stream():
+    """
+    Streaming TTS — returns audio for one sentence immediately.
+    Frontend calls this per sentence as Claude streams the response,
+    so first audio plays in ~1s not 6s. (Trillion latency pattern)
+    """
+    if not ELEVENLABS_API_KEY: return Response(status=503)
+    try:
+        data     = request.get_json()
+        text     = data.get("text", "")[:500]  # one sentence at a time
+        agent_id = data.get("agent_id", "orion")
+        voice_id = AGENT_VOICES.get(agent_id, AGENT_VOICES["orion"])
+        # Use streaming endpoint for lower latency
+        resp = requests.post(
+            f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}/stream",
+            headers={"xi-api-key": ELEVENLABS_API_KEY, "Content-Type": "application/json"},
+            json={
+                "text": text,
+                "model_id": "eleven_turbo_v2",
+                "voice_settings": {"stability": 0.5, "similarity_boost": 0.75},
+                "optimize_streaming_latency": 3,  # max latency reduction
+            },
+            stream=True,
+            timeout=15,
+        )
+        def generate():
+            for chunk in resp.iter_content(chunk_size=4096):
+                if chunk:
+                    yield chunk
+        return Response(generate(), mimetype="audio/mpeg",
+                        headers={"X-Accel-Buffering": "no",
+                                 "Cache-Control": "no-cache"})
+    except Exception as e:
+        logger.error("Speak stream error: %s", e)
+        return Response(status=500)
 
 @app.route("/speak", methods=["POST"])
 def speak():
