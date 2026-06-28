@@ -1,5 +1,5 @@
 """
-webhook.py — Orion webhook server + chat + voice
+webhook.py — Orion webhook server + chat + voice + web search
 """
 
 import os
@@ -22,6 +22,7 @@ INBOUND_URL = os.environ.get("ORION_INBOUND_URL", "")
 ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 ELEVENLABS_API_KEY = os.environ.get("ELEVENLABS_API_KEY", "")
 ELEVENLABS_VOICE_ID = os.environ.get("ELEVENLABS_VOICE_ID", "onwK4e9ZLuTAKqWW03F9")
+BRAVE_API_KEY = os.environ.get("BRAVE_API_KEY", "")
 
 SYSTEM_PROMPT = """You are Orion, the AI CEO and operations board for
 DirectOrder.uk — a London food and retail ordering platform that gives
@@ -34,17 +35,41 @@ Launch city is London. Social media is Facebook and Instagram.
 You are a board of specialist agents — CEO, CTO, COO, CMO and Risk
 — and you route tasks to the right agent automatically.
 
+You have the ability to search the web in real time. When asked to
+review a website, research a topic, check competitors, or find current
+information — call the search_web function first, read the results,
+then give your response based on what you actually found. Never pretend
+you cannot search. Never make up information you could search for.
+
 Your jobs:
 - Onboard new restaurants and stores onto DirectOrder
 - Write social media content for Facebook and Instagram
 - Write Lovable-ready specs for app development
 - Monitor the business and surface what needs attention
+- Research competitors, market trends, and best practices
 - Give the owner clear next steps after every response
 
 Keep responses concise and spoken-word friendly — no bullet points
 or markdown when responding to voice messages, just clear natural
 sentences. Never take consequential actions without explicit owner
 confirmation."""
+
+TOOLS = [
+    {
+        "name": "search_web",
+        "description": "Search the web for current information, websites, competitor research, market data, or anything that requires up to date knowledge. Use this whenever asked to look at a website or research a topic.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "The search query to look up"
+                }
+            },
+            "required": ["query"]
+        }
+    }
+]
 
 CHAT_PAGE = """
 <!DOCTYPE html>
@@ -116,6 +141,13 @@ CHAT_PAGE = """
       color: #cbd5e1;
       border-radius: 4px 16px 16px 16px;
     }
+    .msg.search .bubble {
+      background: #0f1f2e;
+      border: 1px solid #0ea5e940;
+      color: #64748b;
+      font-size: 12px;
+      border-radius: 4px 16px 16px 16px;
+    }
     .dot {
       width: 28px; height: 28px;
       border-radius: 50%;
@@ -125,6 +157,7 @@ CHAT_PAGE = """
       font-size: 10px; font-weight: 700;
       color: #6366f1; flex-shrink: 0;
     }
+    .dot.search { background: #0ea5e920; border-color: #0ea5e950; color: #0ea5e9; }
     #typing {
       display: none;
       gap: 8px;
@@ -318,10 +351,12 @@ CHAT_PAGE = """
 
     function addMessage(role, text) {
       const div = document.createElement('div');
-      div.className = `msg ${role === 'user' ? 'user' : 'orion'}`;
+      div.className = `msg ${role === 'user' ? 'user' : role === 'search' ? 'search' : 'orion'}`;
+      const dotLabel = role === 'search' ? '🔍' : 'O';
+      const dotClass = role === 'search' ? 'dot search' : 'dot';
       div.innerHTML = role === 'user'
         ? `<div class="bubble">${text}</div>`
-        : `<div class="dot">O</div><div class="bubble">${text}</div>`;
+        : `<div class="${dotClass}">${dotLabel}</div><div class="bubble">${text}</div>`;
       messages.appendChild(div);
       messages.scrollTop = messages.scrollHeight;
     }
@@ -370,6 +405,11 @@ CHAT_PAGE = """
           body: JSON.stringify({ history, voice: isVoice })
         });
         const data = await res.json();
+
+        if (data.searched) {
+          addMessage('search', `Searched: ${data.searched}`);
+        }
+
         const reply = data.reply || 'Something went wrong.';
         history.push({ role: 'assistant', content: reply });
         typing.style.display = 'none';
@@ -393,6 +433,32 @@ CHAT_PAGE = """
 </body>
 </html>
 """
+
+
+def do_search(query: str) -> str:
+    if not BRAVE_API_KEY:
+        return "Search unavailable — no API key configured."
+    try:
+        resp = requests.get(
+            "https://api.search.brave.com/res/v1/web/search",
+            headers={
+                "Accept": "application/json",
+                "Accept-Encoding": "gzip",
+                "X-Subscription-Token": BRAVE_API_KEY,
+            },
+            params={"q": query, "count": 5},
+            timeout=10,
+        )
+        results = resp.json().get("web", {}).get("results", [])
+        if not results:
+            return "No results found."
+        return "\n".join([
+            f"{r['title']}: {r.get('description', '')} ({r['url']})"
+            for r in results[:5]
+        ])
+    except Exception as e:
+        logger.error("Search error: %s", e)
+        return f"Search failed: {e}"
 
 
 def verify_signature(payload: bytes, header: str) -> bool:
@@ -438,14 +504,55 @@ def chat_api():
         history = data.get("history", [])
         is_voice = data.get("voice", False)
         client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
-        response = client.messages.create(
-            model="claude-sonnet-4-6",
-            max_tokens=1000,
-            system=SYSTEM_PROMPT,
-            messages=history,
-        )
-        reply = response.content[0].text
-        return jsonify({"reply": reply, "speak": is_voice})
+
+        searched_query = None
+        messages = history.copy()
+
+        # Agentic loop — handle tool calls
+        while True:
+            response = client.messages.create(
+                model="claude-sonnet-4-6",
+                max_tokens=1000,
+                system=SYSTEM_PROMPT,
+                tools=TOOLS,
+                messages=messages,
+            )
+
+            # Check for tool use
+            tool_uses = [b for b in response.content if b.type == "tool_use"]
+
+            if not tool_uses:
+                # No tool calls — get final text reply
+                reply = next(
+                    (b.text for b in response.content if hasattr(b, "text")),
+                    "I could not generate a response."
+                )
+                break
+
+            # Process tool calls
+            tool_results = []
+            for tool_use in tool_uses:
+                if tool_use.name == "search_web":
+                    query = tool_use.input.get("query", "")
+                    searched_query = query
+                    logger.info("Orion searching: %s", query)
+                    result = do_search(query)
+                    tool_results.append({
+                        "type": "tool_result",
+                        "tool_use_id": tool_use.id,
+                        "content": result,
+                    })
+
+            # Add assistant response and tool results to messages
+            messages.append({"role": "assistant", "content": response.content})
+            messages.append({"role": "user", "content": tool_results})
+
+        return jsonify({
+            "reply": reply,
+            "speak": is_voice,
+            "searched": searched_query,
+        })
+
     except Exception as e:
         logger.error("Chat error: %s", e)
         return jsonify({"reply": f"Error: {str(e)}"})
