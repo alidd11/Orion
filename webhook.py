@@ -18,12 +18,21 @@ app = Flask(__name__)
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-HMAC_SECRET         = os.environ.get("ORION_HMAC_SECRET", "")
-INBOUND_URL         = os.environ.get("ORION_INBOUND_URL", "")
-ANTHROPIC_API_KEY   = os.environ.get("ANTHROPIC_API_KEY", "")
-ELEVENLABS_API_KEY  = os.environ.get("ELEVENLABS_API_KEY", "")
-ELEVENLABS_VOICE_ID = os.environ.get("ELEVENLABS_VOICE_ID", "onwK4e9ZLuTAKqWW03F9")
-BRAVE_API_KEY       = os.environ.get("BRAVE_API_KEY", "")
+HMAC_SECRET        = os.environ.get("ORION_HMAC_SECRET", "")
+INBOUND_URL        = os.environ.get("ORION_INBOUND_URL", "")
+ANTHROPIC_API_KEY  = os.environ.get("ANTHROPIC_API_KEY", "")
+ELEVENLABS_API_KEY = os.environ.get("ELEVENLABS_API_KEY", "")
+BRAVE_API_KEY      = os.environ.get("BRAVE_API_KEY", "")
+
+# Per-agent voice IDs — all ElevenLabs default voices (no plan restrictions)
+AGENT_VOICES = {
+    "orion": "onwK4e9ZLuTAKqWW03F9",   # Daniel  — British, authoritative (CEO/default)
+    "atlas": "JBFqnCBsd6RMkjVDRZzb",   # George  — British, warm (Onboarding)
+    "relay": "Xb7hH8MSUJpSbSDYk0k2",   # Alice   — British, confident female (Support)
+    "flux":  "nPczCjzI2devNBz1zQrb",   # Brian   — American, deep (Operations)
+    "prism": "9BWtsMINqrJLrRacOk9x",   # Aria    — American, expressive female (Marketing)
+    "scout": "N2lVS1w4EtoT3dr4eOWO",   # Callum  — Transatlantic, intense (Intel)
+}
 
 # ── Memory ────────────────────────────────────────────────────────────────────
 MEMORY_PATH = Path("/tmp/orion_memory.json")
@@ -892,6 +901,14 @@ CHAT_PAGE = """<!DOCTYPE html>
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
+def detect_agent_from_reply(text: str) -> str:
+    s = text.lower()
+    if any(w in s for w in ['onboard', 'restaurant', 'atlas']): return 'atlas'
+    if any(w in s for w in ['support', 'customer', 'relay']):   return 'relay'
+    if any(w in s for w in ['driver', 'route', 'order', 'flux']): return 'flux'
+    if any(w in s for w in ['social', 'market', 'content', 'prism']): return 'prism'
+    if any(w in s for w in ['compet', 'intel', 'scout']):        return 'scout'
+    return 'orion'
 def do_search(query: str) -> str:
     if not BRAVE_API_KEY:
         return "Search unavailable — no API key configured."
@@ -976,7 +993,10 @@ def chat_api():
         mem["history"] = clean
         extract_facts(reply, mem)
         save_memory(mem)
-        return jsonify({"reply": reply, "speak": True, "searched": searched_query})
+
+        # Detect which agent is speaking so frontend can request the right voice
+        agent_id = detect_agent_from_reply(reply)
+        return jsonify({"reply": reply, "speak": True, "searched": searched_query, "agent_id": agent_id})
 
     except Exception as e:
         logger.error("Chat error: %s", e)
@@ -986,12 +1006,18 @@ def chat_api():
 def speak():
     if not ELEVENLABS_API_KEY: return Response(status=503)
     try:
-        data = request.get_json()
-        text = data.get("text","")[:2000]
+        data     = request.get_json()
+        text     = data.get("text", "")[:2000]
+        agent_id = data.get("agent_id", "orion")
+        voice_id = AGENT_VOICES.get(agent_id, AGENT_VOICES["orion"])
         resp = requests.post(
-            f"https://api.elevenlabs.io/v1/text-to-speech/{ELEVENLABS_VOICE_ID}",
-            headers={"xi-api-key":ELEVENLABS_API_KEY,"Content-Type":"application/json"},
-            json={"text":text,"model_id":"eleven_turbo_v2","voice_settings":{"stability":0.5,"similarity_boost":0.75}},
+            f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}",
+            headers={"xi-api-key": ELEVENLABS_API_KEY, "Content-Type": "application/json"},
+            json={
+                "text": text,
+                "model_id": "eleven_turbo_v2",
+                "voice_settings": {"stability": 0.5, "similarity_boost": 0.75},
+            },
             timeout=30,
         )
         return Response(resp.content, mimetype="audio/mpeg")
