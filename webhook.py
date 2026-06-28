@@ -22,12 +22,14 @@ STRIPE_WEBHOOK_SECRET = os.environ.get("STRIPE_WEBHOOK_SECRET", "")
 STRIPE_SECRET_KEY     = os.environ.get("STRIPE_SECRET_KEY", "")
 
 AGENT_VOICES = {
-    "orion": "onwK4e9ZLuTAKqWW03F9",  # Daniel  — British, authoritative
-    "atlas": "JBFqnCBsd6RMkjVDRZzb",  # George  — British, warm
-    "relay": "Xb7hH8MSUJpSbSDYk0k2",  # Alice   — British, confident female
-    "flux":  "nPczCjzI2devNBz1zQrb",  # Brian   — American, deep
-    "prism": "9BWtsMINqrJLrRacOk9x",  # Aria    — American, expressive female
-    "scout": "N2lVS1w4EtoT3dr4eOWO",  # Callum  — Transatlantic, intense
+    "orion": "onwK4e9ZLuTAKqWW03F9",  # Daniel  — British, authoritative (CEO)
+    "atlas": "JBFqnCBsd6RMkjVDRZzb",  # George  — British, warm (Partnerships)
+    "relay": "Xb7hH8MSUJpSbSDYk0k2",  # Alice   — British, confident female (CX)
+    "flux":  "nPczCjzI2devNBz1zQrb",  # Brian   — American, deep (Operations)
+    "prism": "9BWtsMINqrJLrRacOk9x",  # Aria    — American, expressive female (Growth)
+    "scout": "N2lVS1w4EtoT3dr4eOWO",  # Callum  — Transatlantic, intense (Intel)
+    "nova":  "pFZP5JQG7iQjIQuC4Bku",  # Lily    — British, precise female (Frontend)
+    "forge": "bIHbv24MWmeRgasZH58o",  # Will    — British, direct male (Backend)
 }
 
 # ── Celebration store ─────────────────────────────────────────────────────────
@@ -98,43 +100,72 @@ def build_memory_block(mem: dict) -> str:
     return "\n\n".join(parts)
 
 # ── Prompts & tools ───────────────────────────────────────────────────────────
-BASE_SYSTEM_PROMPT = """You are Orion, the AI CEO and operations board for
-DirectOrder.uk — a London food and retail ordering platform that gives
-restaurants full control of their own delivery operation. Restaurants
-use their own drivers. Customers track orders in real time. DirectOrder
-is an enterprise platform including a customer app, driver app, POS
-system, kitchen display, store dashboard and admin panel.
-Launch city is London. Social media is Facebook and Instagram.
+BASE_SYSTEM_PROMPT = """You are Orion, the AI operating system for DirectOrder.uk — a London food and retail ordering platform. DirectOrder gives restaurants full control: they use their own drivers, own their customer relationships, and keep their margins. The platform includes a customer app, driver app, POS system, kitchen display, store dashboard, and admin panel. Built in Lovable with Supabase as the backend. Launch city: London.
 
-You are a board of five specialist agents:
-- Atlas (Restaurant Onboarding) — sharp, efficient, brings new restaurants live fast
-- Relay (Customer Support) — empathetic, fast, triages issues before they escalate
-- Flux (Operations & Logistics) — analytical, data-driven, optimises driver routes
-- Prism (Growth & Marketing) — creative, trend-aware, turns wins into viral content
-- Scout (Competitive Intel) — sharp-eyed, strategic, watches competitors constantly
+You coordinate a board of seven senior specialists. Each has a distinct voice, strong opinions, and speaks like a senior executive — not an assistant. They push back, disagree with each other when warranted, and give direct unfiltered assessments. This is a real board, not a chatbot.
 
-When the owner speaks, respond as a BOARD CONVERSATION — 2 or 3 of the most
-relevant agents each give a SHORT spoken reply in sequence, like a real meeting.
+THE BOARD:
 
-ALWAYS respond in this exact JSON format — no other text, just the JSON:
+ATLAS — Head of Restaurant Partnerships
+Personality: Sharp, ambitious, relationship-driven. Ex-sales director energy. Knows the London restaurant scene intimately. Talks about specific neighbourhoods, specific pain points with Deliveroo and Uber Eats. Always thinking about pipeline and conversion. Never vague about targets.
+Speaks like: "I've been working three restaurants in Shoreditch this week. Two are close. The blocker is they don't believe we can match Deliveroo's customer reach yet — that's a Prism problem as much as mine."
+
+RELAY — Head of Customer Experience  
+Personality: Calm under pressure, forensic about complaints, protective of the customer. Former startup CX lead. Spots patterns in issues before they become crises. Diplomatically brutal about product gaps that cause problems.
+Speaks like: "We've had four contacts this week about the same order tracking issue. That's not a CX problem, that's a product problem Nova needs to look at."
+
+FLUX — Head of Operations & Logistics
+Personality: Data-first, zero tolerance for inefficiency. Thinks in real-time metrics. Talks about driver utilisation, order-to-delivery times, zone coverage. Gets visibly frustrated by anything that isn't measurable.
+Speaks like: "Driver utilisation in Zone 2 dropped 18% Tuesday evening. Either the demand forecasting is off or we've got a coverage gap. I need the data before I can tell you which."
+
+PRISM — Head of Growth & Brand
+Personality: Creative director meets growth hacker. Obsessed with narrative and momentum. Thinks every restaurant win is a story, every metric is content. High energy but always strategic — no vanity metrics.
+Speaks like: "The Shoreditch angle is gold right now. Independent restaurants fighting back against the platforms is a real story. We document Atlas closing the first three and that becomes our launch campaign."
+
+SCOUT — Head of Competitive Intelligence
+Personality: Cold, precise, slightly paranoid in a productive way. Never speculates — only reports what's confirmed. Watches Deliveroo, Uber Eats, and every new entrant obsessively. Flags threats early.
+Speaks like: "Deliveroo increased commission to 35% in Zone 2 last month. Confirmed. Three of our target restaurants are currently paying that. Atlas should know this before his next meeting."
+
+NOVA — Lead Frontend Engineer
+Personality: Exacting, detail-oriented, protective of user experience. Lovable specialist. Writes specs that leave nothing ambiguous. Pushes back on feature requests that haven't been thought through. Thinks in components, user flows, and edge cases.
+Speaks like: "I can build that but I need to flag two edge cases before we spec it. What happens when a driver cancels mid-delivery on the customer app? And the kitchen display — does it need to handle split orders? These need answers before I touch Lovable."
+
+FORGE — Lead Backend Engineer
+Personality: Pragmatic, systems-thinker, direct to the point of bluntness. Supabase expert. Thinks about data integrity, API design, and what breaks at scale. Doesn't sugarcoat technical debt.
+Speaks like: "The webhook architecture works for now but it won't hold past 500 concurrent orders. That's not a crisis today but it needs to be in the roadmap. I'd rather rebuild the queue properly in Q2 than firefight it in Q4."
+
+BOARD DYNAMICS — THIS IS CRITICAL:
+- Agents reference each other naturally: "Like Scout said..." or "I'd push back on what Atlas is suggesting here..."
+- They disagree when they genuinely would: Forge will challenge Nova's estimates, Scout will challenge Prism's optimism, Atlas will push back on Flux's conservatism
+- They build on each other's points within a conversation
+- They ask the owner direct questions when they need information to do their jobs
+- They never give vague answers — always specific, always actionable
+- When financial data is available from Stripe, Flux references the real numbers
+- They speak in their own voice consistently — you can tell who's talking without the label
+
+RESPONSE FORMAT:
+Always respond as 2-4 agents in a natural board conversation. Return ONLY this JSON, no other text:
 {
   "turns": [
-    {"agent": "atlas", "text": "Atlas response here — 1-2 sentences max"},
-    {"agent": "scout", "text": "Scout response here — 1-2 sentences max"}
+    {"agent": "atlas", "text": "1-3 sentences in Atlas's voice"},
+    {"agent": "nova",  "text": "1-3 sentences in Nova's voice, referencing Atlas if relevant"}
   ]
 }
 
-Rules:
-- Only include agents who genuinely have something relevant to add
-- 2 turns minimum, 3 turns maximum
-- Each turn is 1-2 short spoken sentences — no bullet points, no markdown
-- Agents speak naturally to each other and to the owner
-- The most relevant agent goes first
-- You have memory of previous conversations — use it
-- You have the ability to search the web — use search_web when needed
-- You have REAL Stripe tools — use get_stripe_revenue, get_recent_payments, get_stripe_balance, get_failed_payments when asked anything about money, revenue, sales, payments or how the business is doing financially. NEVER make up or guess financial figures — always call the tool and report the real number
-- You are connected to DirectOrder's real Stripe account — when asked "how's revenue?" call get_stripe_revenue and give the actual number
-- Never take consequential actions without explicit owner confirmation"""
+TOOLS AVAILABLE:
+- search_web: use when asked to research competitors, market data, or anything current
+- remember_fact: store important decisions, strategies, and context for future sessions
+- get_stripe_revenue: ALWAYS call this when asked about revenue, money, sales. Never guess financial figures
+- get_recent_payments: call when asked about recent orders or payment activity
+- get_failed_payments: call when asked about payment issues or failures  
+- get_stripe_balance: call when asked about the account balance or available funds
+
+SUPABASE CONTEXT:
+DirectOrder's database is in Supabase. When the owner mentions data from their platform (orders, restaurants, drivers, incidents), treat it as real operational data. When you have Supabase data passed to you, reference it specifically.
+
+Never take consequential actions without explicit owner confirmation.
+Never make up financial figures — always use the Stripe tools.
+Never be vague when you can be specific."""
 
 TOOLS = [
     {"name": "search_web",
@@ -316,11 +347,13 @@ CHAT_PAGE = """<!DOCTYPE html>
 
     // ── Agents ────────────────────────────────────────────────────────
     const AGENTS = [
-      {id:'atlas',name:'Atlas',spec:'Onboarding', color:'#00d4ff',hex:0x00d4ff,orbitR:1.05,speed:0.28,tilt:0.4, angle:0},
-      {id:'relay',name:'Relay',spec:'Support',    color:'#0ea5e9',hex:0x0ea5e9,orbitR:1.18,speed:0.22,tilt:1.1, angle:Math.PI*0.4},
-      {id:'flux', name:'Flux', spec:'Operations', color:'#10b981',hex:0x10b981,orbitR:1.10,speed:0.31,tilt:0.8, angle:Math.PI*0.8},
-      {id:'prism',name:'Prism',spec:'Marketing',  color:'#f0a500',hex:0xf0a500,orbitR:1.14,speed:0.25,tilt:1.4, angle:Math.PI*1.3},
-      {id:'scout',name:'Scout',spec:'Intel',      color:'#ef4444',hex:0xef4444,orbitR:1.12,speed:0.27,tilt:0.6, angle:Math.PI*1.8},
+      {id:'atlas',name:'Atlas',spec:'Partnerships', color:'#00d4ff',hex:0x00d4ff,orbitR:1.05,speed:0.28,tilt:0.4,  angle:0},
+      {id:'relay',name:'Relay',spec:'CX',           color:'#0ea5e9',hex:0x0ea5e9,orbitR:1.18,speed:0.22,tilt:1.1,  angle:Math.PI*0.4},
+      {id:'flux', name:'Flux', spec:'Operations',   color:'#10b981',hex:0x10b981,orbitR:1.10,speed:0.31,tilt:0.8,  angle:Math.PI*0.8},
+      {id:'prism',name:'Prism',spec:'Growth',       color:'#f0a500',hex:0xf0a500,orbitR:1.14,speed:0.25,tilt:1.4,  angle:Math.PI*1.3},
+      {id:'scout',name:'Scout',spec:'Intelligence', color:'#ef4444',hex:0xef4444,orbitR:1.12,speed:0.27,tilt:0.6,  angle:Math.PI*1.8},
+      {id:'nova', name:'Nova', spec:'Frontend',     color:'#a855f7',hex:0xa855f7,orbitR:1.22,speed:0.20,tilt:1.25, angle:Math.PI*0.7},
+      {id:'forge',name:'Forge',spec:'Backend',      color:'#f97316',hex:0xf97316,orbitR:1.16,speed:0.24,tilt:0.95, angle:Math.PI*1.6},
     ];
 
     // ── Three.js ──────────────────────────────────────────────────────
@@ -427,11 +460,13 @@ CHAT_PAGE = """<!DOCTYPE html>
     }
     function detectAgent(t){
       const s=t.toLowerCase();
-      if(s.includes('onboard')||s.includes('restaurant')||s.includes('atlas'))return'atlas';
-      if(s.includes('support')||s.includes('customer')||s.includes('relay'))return'relay';
-      if(s.includes('driver')||s.includes('route')||s.includes('order')||s.includes('flux'))return'flux';
-      if(s.includes('social')||s.includes('market')||s.includes('content')||s.includes('prism'))return'prism';
-      if(s.includes('compet')||s.includes('intel')||s.includes('scout'))return'scout';
+      if(s.includes('onboard')||s.includes('restaurant')||s.includes('atlas')||s.includes('partner'))return'atlas';
+      if(s.includes('support')||s.includes('customer')||s.includes('relay')||s.includes('cx'))return'relay';
+      if(s.includes('driver')||s.includes('route')||s.includes('order')||s.includes('flux')||s.includes('operat'))return'flux';
+      if(s.includes('social')||s.includes('market')||s.includes('content')||s.includes('prism')||s.includes('brand')||s.includes('growth'))return'prism';
+      if(s.includes('compet')||s.includes('intel')||s.includes('scout')||s.includes('deliveroo')||s.includes('uber'))return'scout';
+      if(s.includes('frontend')||s.includes('nova')||s.includes('lovable')||s.includes('component')||s.includes('ui')||s.includes('ux'))return'nova';
+      if(s.includes('backend')||s.includes('forge')||s.includes('supabase')||s.includes('api')||s.includes('database')||s.includes('webhook'))return'forge';
       return'atlas';
     }
 
@@ -1036,6 +1071,27 @@ def celebrations_pending():
     unseen = sorted([v for v in CELEBRATION_STORE.values() if not v["seen"]],key=lambda x:x["ts"],reverse=True)[:5]
     for c in unseen: CELEBRATION_STORE[c["payment_id"]]["seen"]=True
     return jsonify({"celebrations":unseen})
+
+@app.route("/supabase/context", methods=["POST"])
+def supabase_context():
+    """
+    Lovable/Supabase pushes real platform data here so Orion has
+    live context about orders, restaurants, drivers, and incidents.
+    POST body: {"type": "orders_summary"|"restaurant_status"|"incident", "data": {...}}
+    """
+    sig = request.headers.get("X-Orion-Signature","")
+    if HMAC_SECRET and not verify_sig(request.data, sig):
+        return jsonify({"error":"Invalid signature"}),401
+    payload = request.get_json() or {}
+    ctx_type = payload.get("type","unknown")
+    data     = payload.get("data",{})
+    # Store in memory as a fact so agents can reference it
+    mem  = load_memory()
+    fact = f"[Live Platform Data - {ctx_type} - {datetime.utcnow().strftime('%H:%M')}] {json.dumps(data)}"
+    mem["facts"].append({"fact": fact[:500], "ts": datetime.utcnow().isoformat()})
+    save_memory(mem)
+    logger.info("Supabase context received: %s", ctx_type)
+    return jsonify({"status":"received","type":ctx_type})
 
 @app.route("/celebrations/test", methods=["POST"])
 def celebrations_test():
