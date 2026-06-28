@@ -18,18 +18,17 @@ app = Flask(__name__)
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# ── Env vars ──────────────────────────────────────────────────────────────────
-HMAC_SECRET        = os.environ.get("ORION_HMAC_SECRET", "")
-INBOUND_URL        = os.environ.get("ORION_INBOUND_URL", "")
-ANTHROPIC_API_KEY  = os.environ.get("ANTHROPIC_API_KEY", "")
-ELEVENLABS_API_KEY = os.environ.get("ELEVENLABS_API_KEY", "")
-ELEVENLABS_VOICE_ID= os.environ.get("ELEVENLABS_VOICE_ID", "onwK4e9ZLuTAKqWW03F9")
-BRAVE_API_KEY      = os.environ.get("BRAVE_API_KEY", "")
+HMAC_SECRET         = os.environ.get("ORION_HMAC_SECRET", "")
+INBOUND_URL         = os.environ.get("ORION_INBOUND_URL", "")
+ANTHROPIC_API_KEY   = os.environ.get("ANTHROPIC_API_KEY", "")
+ELEVENLABS_API_KEY  = os.environ.get("ELEVENLABS_API_KEY", "")
+ELEVENLABS_VOICE_ID = os.environ.get("ELEVENLABS_VOICE_ID", "onwK4e9ZLuTAKqWW03F9")
+BRAVE_API_KEY       = os.environ.get("BRAVE_API_KEY", "")
 
 # ── Memory ────────────────────────────────────────────────────────────────────
 MEMORY_PATH = Path("/tmp/orion_memory.json")
-MAX_HISTORY = 40   # messages kept in rolling conversation
-MAX_FACTS   = 60   # facts kept in long-term store
+MAX_HISTORY = 40
+MAX_FACTS   = 60
 
 def load_memory():
     try:
@@ -41,7 +40,6 @@ def load_memory():
 
 def save_memory(mem):
     try:
-        # Trim to limits
         mem["history"] = mem["history"][-MAX_HISTORY:]
         mem["facts"]   = mem["facts"][-MAX_FACTS:]
         MEMORY_PATH.write_text(json.dumps(mem, indent=2))
@@ -49,40 +47,23 @@ def save_memory(mem):
         logger.error("Memory save error: %s", e)
 
 def extract_facts(reply: str, mem: dict):
-    """Pull key facts from Orion's reply and store them."""
-    facts_to_store = []
-
-    # Simple heuristic: sentences with key business signals
-    signals = [
-        "restaurant", "store", "driver", "order", "launch",
-        "decided", "agreed", "confirmed", "target", "goal",
-        "directorder", "london", "revenue", "plan", "strategy",
-        "next step", "will", "should", "must", "need to",
-    ]
+    signals = ["restaurant","store","driver","order","launch","decided","agreed",
+               "confirmed","target","goal","directorder","london","revenue","plan",
+               "strategy","next step","will","should","must","need to"]
     for sentence in reply.replace(".", ".\n").split("\n"):
         s = sentence.strip()
         if len(s) > 20 and any(sig in s.lower() for sig in signals):
-            facts_to_store.append({
-                "fact": s[:300],
-                "ts":   datetime.utcnow().isoformat(),
-            })
-
-    if facts_to_store:
-        mem["facts"].extend(facts_to_store)
-        save_memory(mem)
+            mem["facts"].append({"fact": s[:300], "ts": datetime.utcnow().isoformat()})
+    save_memory(mem)
 
 def build_memory_block(mem: dict) -> str:
-    """Format memory as context for Orion's system prompt."""
     parts = []
-
     if mem.get("session_count", 0) > 0:
         parts.append(f"This is session #{mem['session_count']} with the owner.")
-
     if mem.get("facts"):
         recent = mem["facts"][-15:]
         facts_text = "\n".join(f"- {f['fact']}" for f in recent)
         parts.append(f"Key facts from previous conversations:\n{facts_text}")
-
     return "\n\n".join(parts) if parts else ""
 
 # ── System prompt ─────────────────────────────────────────────────────────────
@@ -124,33 +105,28 @@ no bullet points or markdown. You have memory of previous conversations —
 use it to be specific and avoid repeating yourself.
 Never take consequential actions without explicit owner confirmation."""
 
-# ── Tools ─────────────────────────────────────────────────────────────────────
 TOOLS = [
     {
         "name": "search_web",
-        "description": "Search the web for current information, websites, competitor research, market data, or anything that requires up to date knowledge.",
+        "description": "Search the web for current information, websites, competitor research, market data, or anything requiring up to date knowledge.",
         "input_schema": {
             "type": "object",
-            "properties": {
-                "query": {"type": "string", "description": "The search query"}
-            },
+            "properties": {"query": {"type": "string", "description": "The search query"}},
             "required": ["query"]
         }
     },
     {
         "name": "remember_fact",
-        "description": "Explicitly store an important fact, decision, or piece of context that should be remembered for future conversations.",
+        "description": "Explicitly store an important fact, decision, or context that should be remembered for future conversations.",
         "input_schema": {
             "type": "object",
-            "properties": {
-                "fact": {"type": "string", "description": "The fact to remember"}
-            },
+            "properties": {"fact": {"type": "string", "description": "The fact to remember"}},
             "required": ["fact"]
         }
     }
 ]
 
-# ── The cosmic UI ─────────────────────────────────────────────────────────────
+# ── Chat page ─────────────────────────────────────────────────────────────────
 CHAT_PAGE = """<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -163,77 +139,105 @@ CHAT_PAGE = """<!DOCTYPE html>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body { width: 100%; height: 100%; overflow: hidden; background: #030307; }
     body { font-family: 'Inter', system-ui, sans-serif; color: #8adde8; }
+
     #bg-canvas  { position: fixed; inset: 0; z-index: 0; }
     #orb-canvas { position: fixed; inset: 0; z-index: 1; pointer-events: none; }
     #agent-labels { position: fixed; inset: 0; z-index: 3; pointer-events: none; }
+
     .agent-label {
-      position: absolute; display: none; flex-direction: column;
-      align-items: center; gap: 3px; transform: translate(-50%, 0);
-      pointer-events: none; transition: opacity 0.4s;
+      position: absolute;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+      transform: translate(-50%, 0);
+      pointer-events: none;
+      transition: opacity 0.5s;
     }
     .agent-label.visible { display: flex; }
-    .agent-avatar {
-      width: 34px; height: 34px; border-radius: 50%;
-      display: flex; align-items: center; justify-content: center;
-      font-size: 11px; font-weight: 400; border: 1px solid; position: relative;
+    .agent-dot {
+      width: 8px; height: 8px; border-radius: 50%;
+      box-shadow: 0 0 8px currentColor;
+      animation: adot 2.5s ease-in-out infinite;
     }
-    .agent-avatar::after {
-      content: ''; position: absolute; inset: -5px; border-radius: 50%;
-      animation: apulse 2.5s ease-in-out infinite;
+    @keyframes adot { 0%,100%{transform:scale(1);opacity:0.7} 50%{transform:scale(1.4);opacity:1} }
+    .agent-name {
+      font-size: 8px; letter-spacing: 0.14em; text-transform: uppercase;
+      font-weight: 300; margin-top: 3px; white-space: nowrap;
     }
-    @keyframes apulse { 0%,100%{opacity:0.15;transform:scale(1)} 50%{opacity:0.6;transform:scale(1.2)} }
-    .agent-name { font-size: 9px; letter-spacing: 0.14em; text-transform: uppercase; font-weight: 300; }
-    .agent-spec { font-size: 7px; letter-spacing: 0.04em; opacity: 0.4; font-weight: 200; }
+    .agent-spec {
+      font-size: 7px; letter-spacing: 0.04em; opacity: 0.4;
+      font-weight: 200; white-space: nowrap;
+    }
+    .agent-label.active-agent .agent-dot {
+      animation: adot-active 0.8s ease-in-out infinite;
+      box-shadow: 0 0 16px currentColor;
+    }
+    @keyframes adot-active { 0%,100%{transform:scale(1)} 50%{transform:scale(1.8)} }
+
+    /* Header */
     #header {
       position: fixed; top: 0; left: 0; right: 0; z-index: 10;
       padding: 18px 22px 0;
       display: flex; align-items: flex-start; justify-content: space-between;
-      background: linear-gradient(180deg,rgba(3,3,7,0.92) 0%,transparent 100%);
+      background: linear-gradient(180deg, rgba(3,3,7,0.9) 0%, transparent 100%);
       pointer-events: none;
     }
     #logo { display: flex; align-items: center; gap: 10px; }
     #pulse {
-      width: 7px; height: 7px; border-radius: 50%;
-      background: #00d4ff; box-shadow: 0 0 10px #00d4ff;
-      animation: blink 2s ease-in-out infinite;
+      width: 6px; height: 6px; border-radius: 50%;
+      background: #00d4ff; box-shadow: 0 0 8px #00d4ff;
+      animation: blink 2s ease-in-out infinite; flex-shrink: 0;
     }
-    @keyframes blink { 0%,100%{opacity:1;transform:scale(1)} 50%{opacity:0.3;transform:scale(0.75)} }
-    #logo-text { font-size: 13px; font-weight: 300; letter-spacing: 0.3em; color: #fff; text-transform: uppercase; }
-    #logo-sub  { font-size: 8px; color: #223a42; letter-spacing: 0.14em; margin-top: 2px; text-transform: uppercase; }
+    @keyframes blink { 0%,100%{opacity:1} 50%{opacity:0.25} }
+    #logo-text { font-size: 12px; font-weight: 300; letter-spacing: 0.3em; color: #fff; text-transform: uppercase; }
+    #logo-sub  { font-size: 7px; color: #1a3040; letter-spacing: 0.14em; margin-top: 2px; text-transform: uppercase; }
     #header-right { text-align: right; }
-    #clock { font-size: 10px; color: #192e38; letter-spacing: 0.1em; font-weight: 300; }
+    #clock { font-size: 10px; color: #1a2e38; letter-spacing: 0.08em; }
     #state-display {
-      font-size: 9px; letter-spacing: 0.2em; text-transform: uppercase;
-      color: #00d4ff; margin-top: 3px; opacity: 0.55; transition: all 0.5s;
+      font-size: 8px; letter-spacing: 0.2em; text-transform: uppercase;
+      color: #00d4ff; margin-top: 3px; opacity: 0.5; transition: all 0.5s;
     }
+
+    /* Centre tap hint */
     #centre-status {
       position: fixed; top: 50%; left: 50%;
       transform: translate(-50%, -50%);
-      z-index: 5; text-align: center; pointer-events: none; transition: opacity 0.6s;
+      z-index: 5; text-align: center;
+      pointer-events: none; transition: opacity 0.6s;
     }
-    #centre-label { font-size: 11px; letter-spacing: 0.3em; color: #152830; text-transform: uppercase; font-weight: 300; }
+    #centre-label {
+      font-size: 10px; letter-spacing: 0.3em;
+      color: #0f2530; text-transform: uppercase; font-weight: 300;
+    }
+
+    /* Transcript */
     #transcript-wrap {
-      position: fixed; bottom: 118px; left: 0; right: 0; z-index: 8;
-      max-height: 34vh; overflow: hidden; pointer-events: none;
+      position: fixed; bottom: 120px; left: 0; right: 0; z-index: 8;
+      max-height: 36vh; overflow: hidden; pointer-events: none;
     }
     #transcript {
-      max-height: 34vh; overflow-y: auto;
-      padding: 0 26px 8px;
+      max-height: 36vh; overflow-y: auto;
+      padding: 0 24px 8px;
       display: flex; flex-direction: column; gap: 10px;
       scrollbar-width: none;
     }
     .tmsg { font-size: 13px; line-height: 1.6; font-weight: 300; }
-    .tmsg.orion { color: #6ecfdf; padding-left: 12px; border-left: 1px solid #00d4ff18; }
-    .tmsg.user  { color: #9a7830; text-align: right; padding-right: 12px; border-right: 1px solid #f0a50018; }
-    .tmsg.search{ color: #1a3a45; font-size: 10px; letter-spacing: 0.05em; font-style: italic; }
+    .tmsg.orion { color: #6ecfdf; padding-left: 10px; border-left: 1px solid #00d4ff18; }
+    .tmsg.user  { color: #9a7830; text-align: right; padding-right: 10px; border-right: 1px solid #f0a50018; }
+    .tmsg.search{ color: #1a3a45; font-size: 10px; font-style: italic; }
     .tmeta { font-size: 8px; letter-spacing: 0.12em; text-transform: uppercase; opacity: 0.28; margin-bottom: 3px; display: block; }
+
+    /* Bottom */
     #bottom {
       position: fixed; bottom: 0; left: 0; right: 0; z-index: 10;
-      background: linear-gradient(0deg,rgba(3,3,7,0.97) 55%,transparent 100%);
-      padding: 0 0 26px;
+      background: linear-gradient(0deg, rgba(3,3,7,0.97) 60%, transparent 100%);
+      padding: 0 0 24px;
     }
+
+    /* Speaking bar */
     #speaking {
-      display: none; padding: 0 26px 10px;
+      display: none; padding: 0 24px 10px;
       align-items: center; gap: 10px;
       font-size: 9px; letter-spacing: 0.2em; color: #00d4ff;
     }
@@ -243,33 +247,42 @@ CHAT_PAGE = """<!DOCTYPE html>
     .wv span:nth-child(3){height:18px;animation-delay:.2s}.wv span:nth-child(4){height:10px;animation-delay:.3s}
     .wv span:nth-child(5){height:4px;animation-delay:.4s}
     @keyframes wv{0%,100%{transform:scaleY(.3);opacity:.3}50%{transform:scaleY(1);opacity:1}}
+
+    /* Controls */
     #controls {
       display: flex; align-items: center; justify-content: center;
-      gap: 18px; padding: 8px 26px 0;
+      gap: 20px; padding: 8px 24px 0;
     }
     #mic {
-      width: 66px; height: 66px; border-radius: 50%;
-      border: 1px solid rgba(0,212,255,0.32);
+      width: 62px; height: 62px; border-radius: 50%;
+      border: 1px solid rgba(0,212,255,0.3);
       background: rgba(0,212,255,0.06);
-      color: #00d4ff; font-size: 26px; cursor: pointer;
+      color: #00d4ff; font-size: 24px; cursor: pointer;
       display: flex; align-items: center; justify-content: center;
       flex-shrink: 0; transition: all 0.3s;
-      box-shadow: 0 0 30px rgba(0,212,255,0.1), inset 0 0 20px rgba(0,212,255,0.03);
+      box-shadow: 0 0 25px rgba(0,212,255,0.08);
     }
-    #mic:hover { background: rgba(0,212,255,0.12); box-shadow: 0 0 40px rgba(0,212,255,0.2); }
+    #mic:hover { background: rgba(0,212,255,0.12); box-shadow: 0 0 35px rgba(0,212,255,0.18); }
     #mic.recording {
-      border-color: rgba(239,68,68,0.65); background: rgba(239,68,68,0.1); color: #ef4444;
+      border-color: rgba(239,68,68,0.65);
+      background: rgba(239,68,68,0.1); color: #ef4444;
       animation: mpulse 1s ease-in-out infinite;
     }
-    @keyframes mpulse { 0%{box-shadow:0 0 0 0 rgba(239,68,68,0.35)} 70%{box-shadow:0 0 0 18px rgba(239,68,68,0)} 100%{box-shadow:0 0 0 0 rgba(239,68,68,0)} }
+    @keyframes mpulse {
+      0%  { box-shadow: 0 0 0 0 rgba(239,68,68,0.35); }
+      70% { box-shadow: 0 0 0 16px rgba(239,68,68,0); }
+      100%{ box-shadow: 0 0 0 0 rgba(239,68,68,0); }
+    }
     #keyboard-toggle {
-      width: 36px; height: 36px; border-radius: 50%;
-      border: 1px solid rgba(0,212,255,0.12); background: transparent;
-      color: #1a3a45; font-size: 15px; cursor: pointer;
+      width: 34px; height: 34px; border-radius: 50%;
+      border: 1px solid rgba(0,212,255,0.1); background: transparent;
+      color: #1a3545; font-size: 14px; cursor: pointer;
       display: flex; align-items: center; justify-content: center; transition: all 0.3s;
     }
     #keyboard-toggle:hover { color: #00d4ff; border-color: rgba(0,212,255,0.28); }
     #keyboard-toggle.active { color: #00d4ff; border-color: rgba(0,212,255,0.38); background: rgba(0,212,255,0.05); }
+
+    /* Text input */
     #text-row {
       display: none; gap: 8px; align-items: center;
       padding: 10px 18px 0; animation: slideUp 0.3s ease;
@@ -279,14 +292,14 @@ CHAT_PAGE = """<!DOCTYPE html>
     #input {
       flex: 1; background: rgba(255,255,255,0.025);
       border: 1px solid rgba(0,212,255,0.1); border-radius: 22px;
-      color: #8adde8; padding: 10px 18px; font-size: 12px;
+      color: #8adde8; padding: 10px 16px; font-size: 12px;
       font-family: 'Inter', sans-serif; font-weight: 300; outline: none;
       letter-spacing: 0.03em; transition: border-color 0.3s;
     }
     #input:focus { border-color: rgba(0,212,255,0.26); }
     #input::placeholder { color: #192e38; }
     #send {
-      padding: 10px 20px; border-radius: 22px;
+      padding: 10px 18px; border-radius: 22px;
       border: 1px solid rgba(0,212,255,0.18);
       background: rgba(0,212,255,0.05);
       color: #00d4ff; font-size: 10px; letter-spacing: 0.12em;
@@ -295,8 +308,8 @@ CHAT_PAGE = """<!DOCTYPE html>
     #send:hover:not(:disabled) { background: rgba(0,212,255,0.12); }
     #send:disabled { opacity: 0.2; cursor: not-allowed; }
     #mic-hint {
-      text-align: center; font-size: 9px; letter-spacing: 0.15em;
-      color: #0e2028; text-transform: uppercase; margin-top: 8px; transition: opacity 0.5s;
+      text-align: center; font-size: 8px; letter-spacing: 0.15em;
+      color: #0d1e26; text-transform: uppercase; margin-top: 8px;
     }
   </style>
 </head>
@@ -304,6 +317,7 @@ CHAT_PAGE = """<!DOCTYPE html>
   <canvas id="bg-canvas"></canvas>
   <canvas id="orb-canvas"></canvas>
   <div id="agent-labels"></div>
+
   <div id="header">
     <div id="logo">
       <div id="pulse"></div>
@@ -317,8 +331,11 @@ CHAT_PAGE = """<!DOCTYPE html>
       <div id="state-display">Standing by</div>
     </div>
   </div>
+
   <div id="centre-status"><div id="centre-label">Tap to speak</div></div>
+
   <div id="transcript-wrap"><div id="transcript"></div></div>
+
   <div id="bottom">
     <div id="speaking">
       <div class="wv"><span></span><span></span><span></span><span></span><span></span></div>
@@ -331,7 +348,7 @@ CHAT_PAGE = """<!DOCTYPE html>
     <div id="controls">
       <button id="keyboard-toggle" title="Toggle keyboard">⌨️</button>
       <button id="mic">🎤</button>
-      <div style="width:36px"></div>
+      <div style="width:34px"></div>
     </div>
     <div id="mic-hint">Tap mic to speak to Orion</div>
   </div>
@@ -342,15 +359,17 @@ CHAT_PAGE = """<!DOCTYPE html>
   (() => {
     'use strict';
 
-    // Clock
+    // ── Clock ────────────────────────────────────────────────────────────
     const clockEl  = document.getElementById('clock');
     const stateEl  = document.getElementById('state-display');
     const hintEl   = document.getElementById('mic-hint');
     const centreEl = document.getElementById('centre-status');
-    setInterval(() => { clockEl.textContent = new Date().toLocaleTimeString('en-GB',{hour12:false}); }, 1000);
-    clockEl.textContent = new Date().toLocaleTimeString('en-GB',{hour12:false});
+    setInterval(() => {
+      clockEl.textContent = new Date().toLocaleTimeString('en-GB', { hour12: false });
+    }, 1000);
+    clockEl.textContent = new Date().toLocaleTimeString('en-GB', { hour12: false });
 
-    // Keyboard toggle
+    // ── Keyboard toggle ───────────────────────────────────────────────────
     const kbBtn   = document.getElementById('keyboard-toggle');
     const textRow = document.getElementById('text-row');
     let kbVisible = false;
@@ -361,254 +380,346 @@ CHAT_PAGE = """<!DOCTYPE html>
       if (kbVisible) document.getElementById('input').focus();
     });
 
-    // Agents
+    // ── Agents ────────────────────────────────────────────────────────────
     const AGENTS = [
-      { id:'atlas', name:'Atlas', spec:'Onboarding',   color:'#00d4ff', hex:0x00d4ff, orbitR:1.9,  speed:0.28, tilt:0.4,  angle:0 },
-      { id:'relay', name:'Relay', spec:'Support',       color:'#0ea5e9', hex:0x0ea5e9, orbitR:2.1,  speed:0.22, tilt:1.1,  angle:Math.PI*0.4 },
-      { id:'flux',  name:'Flux',  spec:'Operations',    color:'#10b981', hex:0x10b981, orbitR:1.85, speed:0.31, tilt:0.8,  angle:Math.PI*0.8 },
-      { id:'prism', name:'Prism', spec:'Marketing',     color:'#f0a500', hex:0xf0a500, orbitR:2.0,  speed:0.25, tilt:1.4,  angle:Math.PI*1.3 },
-      { id:'scout', name:'Scout', spec:'Intel',         color:'#ef4444', hex:0xef4444, orbitR:1.95, speed:0.27, tilt:0.6,  angle:Math.PI*1.8 },
+      { id:'atlas', name:'Atlas', spec:'Onboarding',   color:'#00d4ff', hex:0x00d4ff, orbitR:1.5, speed:0.28, tilt:0.4,  angle:0              },
+      { id:'relay', name:'Relay', spec:'Support',      color:'#0ea5e9', hex:0x0ea5e9, orbitR:1.65,speed:0.22, tilt:1.1,  angle:Math.PI*0.4    },
+      { id:'flux',  name:'Flux',  spec:'Operations',   color:'#10b981', hex:0x10b981, orbitR:1.55,speed:0.31, tilt:0.8,  angle:Math.PI*0.8    },
+      { id:'prism', name:'Prism', spec:'Marketing',    color:'#f0a500', hex:0xf0a500, orbitR:1.6, speed:0.25, tilt:1.4,  angle:Math.PI*1.3    },
+      { id:'scout', name:'Scout', spec:'Intel',        color:'#ef4444', hex:0xef4444, orbitR:1.58,speed:0.27, tilt:0.6,  angle:Math.PI*1.8    },
     ];
 
-    // Renderer
+    // ── Renderer ─────────────────────────────────────────────────────────
     const orbCanvas = document.getElementById('orb-canvas');
     const renderer  = new THREE.WebGLRenderer({ canvas: orbCanvas, antialias: true, alpha: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.setClearColor(0x000000, 0);
     renderer.setSize(window.innerWidth, window.innerHeight);
-    const scene  = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(52, window.innerWidth/window.innerHeight, 0.1, 100);
-    camera.position.z = 4.2;
 
-    // Orb — high-poly icosahedron
+    const scene  = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 100);
+    camera.position.z = 4.5;
+
+    // ── Orb — smaller radius 0.75, high subdivision ───────────────────────
     const simplex  = new SimplexNoise();
-    const orbGeo   = new THREE.IcosahedronGeometry(1, 8);
+    const orbGeo   = new THREE.IcosahedronGeometry(0.75, 7);
     const origPos  = new Float32Array(orbGeo.attributes.position.array);
     const vertCount= orbGeo.attributes.position.count;
 
     // Wireframe
     const wireGeo = new THREE.WireframeGeometry(orbGeo);
-    const wireMat = new THREE.LineBasicMaterial({ color:0x00d4ff, transparent:true, opacity:0.28 });
+    const wireMat = new THREE.LineBasicMaterial({ color: 0x00d4ff, transparent: true, opacity: 0.30 });
     const wireObj = new THREE.LineSegments(wireGeo, wireMat);
     scene.add(wireObj);
 
-    // Fill
-    const fillMat  = new THREE.MeshBasicMaterial({ color:0x003344, transparent:true, opacity:0.14 });
+    // Soft fill
+    const fillMat  = new THREE.MeshBasicMaterial({ color: 0x003344, transparent: true, opacity: 0.14 });
     const fillMesh = new THREE.Mesh(orbGeo, fillMat);
     scene.add(fillMesh);
 
-    // Halos
+    // Halos — scaled to match smaller orb
     function makeHalo(r, col, op) {
       const m = new THREE.Mesh(
         new THREE.SphereGeometry(r, 32, 32),
-        new THREE.MeshBasicMaterial({ color:col, transparent:true, opacity:op, side:THREE.BackSide })
+        new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: op, side: THREE.BackSide })
       );
       scene.add(m); return m;
     }
-    const halo1 = makeHalo(1.16, 0x00d4ff, 0.10);
-    const halo2 = makeHalo(1.34, 0x0088aa, 0.05);
-    const halo3 = makeHalo(1.56, 0x004466, 0.022);
+    const halo1 = makeHalo(0.88, 0x00d4ff, 0.10);
+    const halo2 = makeHalo(1.05, 0x0088aa, 0.05);
+    const halo3 = makeHalo(1.25, 0x004466, 0.022);
 
     scene.add(new THREE.AmbientLight(0x112233, 2));
     const ptLight = new THREE.PointLight(0x00d4ff, 2, 8);
-    ptLight.position.set(2,2,2); scene.add(ptLight);
+    ptLight.position.set(2, 2, 2);
+    scene.add(ptLight);
 
-    // Agent meshes
+    // ── Agent meshes — small dots ─────────────────────────────────────────
     const agentMeshes = AGENTS.map(ag => {
-      const mat     = new THREE.MeshBasicMaterial({ color: ag.hex });
-      const mesh    = new THREE.Mesh(new THREE.SphereGeometry(0.075,16,16), mat);
-      const glowMat = new THREE.MeshBasicMaterial({ color:ag.hex, transparent:true, opacity:0.2 });
-      const glow    = new THREE.Mesh(new THREE.SphereGeometry(0.13,16,16), glowMat);
-      mesh.add(glow); scene.add(mesh);
+      // Small glowing dot only — no big sphere
+      const mat  = new THREE.MeshBasicMaterial({ color: ag.hex });
+      const mesh = new THREE.Mesh(new THREE.SphereGeometry(0.04, 12, 12), mat);
+      const glowMat = new THREE.MeshBasicMaterial({ color: ag.hex, transparent: true, opacity: 0.25 });
+      const glow = new THREE.Mesh(new THREE.SphereGeometry(0.07, 12, 12), glowMat);
+      mesh.add(glow);
+      scene.add(mesh);
       return { mesh, glow, glowMat, ...ag };
     });
 
-    const lineGroup = new THREE.Group(); scene.add(lineGroup);
+    const lineGroup = new THREE.Group();
+    scene.add(lineGroup);
 
     // Beam
-    const beamMat = new THREE.LineBasicMaterial({ color:0x00d4ff, transparent:true, opacity:0 });
-    const beamGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(1,0,0)]);
+    const beamMat = new THREE.LineBasicMaterial({ color: 0x00d4ff, transparent: true, opacity: 0 });
+    const beamGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(1, 0, 0)]);
     const beam    = new THREE.Line(beamGeo, beamMat);
     scene.add(beam);
     let beamProg = 0, beamActive = false, beamIdx = 0;
-    function fireBeam(idx) { beamIdx=idx; beamProg=0; beamActive=true; beamMat.color.setHex(agentMeshes[idx].hex); }
+    function fireBeam(idx) {
+      beamIdx = idx; beamProg = 0; beamActive = true;
+      beamMat.color.setHex(agentMeshes[idx].hex);
+    }
 
-    // DOM labels
+    // ── DOM agent labels ──────────────────────────────────────────────────
     const labelsDiv = document.getElementById('agent-labels');
     const labelEls  = AGENTS.map(ag => {
       const div = document.createElement('div');
       div.className = 'agent-label';
       div.innerHTML = `
-        <div class="agent-avatar" style="background:${ag.color}12;border-color:${ag.color}40;color:${ag.color}">${ag.name[0]}</div>
-        <span class="agent-name" style="color:${ag.color}">${ag.name}</span>
+        <div class="agent-dot" style="background:${ag.color};color:${ag.color}"></div>
+        <span class="agent-name" style="color:${ag.color}80">${ag.name}</span>
         <span class="agent-spec">${ag.spec}</span>`;
-      labelsDiv.appendChild(div); return div;
+      labelsDiv.appendChild(div);
+      return div;
     });
 
-    // Background
+    // ── Background ────────────────────────────────────────────────────────
     const bgCanvas = document.getElementById('bg-canvas');
     const bgCtx    = bgCanvas.getContext('2d');
-    let stars=[], dust=[];
+    let stars = [], dust = [];
+
     function initBg() {
-      bgCanvas.width=window.innerWidth; bgCanvas.height=window.innerHeight;
-      stars = Array.from({length:280},()=>({
-        x:Math.random()*bgCanvas.width, y:Math.random()*bgCanvas.height,
-        r:Math.random()<0.65?0.45:Math.random()*1.1+0.4,
-        ph:Math.random()*Math.PI*2, sp:0.003+Math.random()*0.007, base:0.15+Math.random()*0.5,
+      bgCanvas.width  = window.innerWidth;
+      bgCanvas.height = window.innerHeight;
+      stars = Array.from({ length: 300 }, () => ({
+        x: Math.random() * bgCanvas.width,
+        y: Math.random() * bgCanvas.height,
+        r: Math.random() < 0.65 ? 0.4 : Math.random() * 1.0 + 0.35,
+        ph: Math.random() * Math.PI * 2,
+        sp: 0.003 + Math.random() * 0.007,
+        base: 0.12 + Math.random() * 0.45,
       }));
-      dust = Array.from({length:55},()=>({
-        x:Math.random()*bgCanvas.width, y:Math.random()*bgCanvas.height,
-        r:Math.random()*1.5+0.5, vx:(Math.random()-0.5)*0.07, vy:(Math.random()-0.5)*0.07,
-        o:Math.random()*0.12+0.03,
+      dust = Array.from({ length: 50 }, () => ({
+        x: Math.random() * bgCanvas.width,
+        y: Math.random() * bgCanvas.height,
+        r: Math.random() * 1.2 + 0.4,
+        vx: (Math.random() - 0.5) * 0.06,
+        vy: (Math.random() - 0.5) * 0.06,
+        o: Math.random() * 0.10 + 0.02,
       }));
     }
     initBg();
-    let bgTime=0, nebulaH=190, nebulaL=22, nebulaHT=190, nebulaLT=22;
+
+    let bgTime = 0;
+    let nebulaH = 190, nebulaL = 22, nebulaHT = 190, nebulaLT = 22;
+
     function drawBg() {
-      bgTime+=0.007;
-      const W=bgCanvas.width, H=bgCanvas.height;
-      bgCtx.fillStyle='#030307'; bgCtx.fillRect(0,0,W,H);
-      nebulaH+=(nebulaHT-nebulaH)*0.025; nebulaL+=(nebulaLT-nebulaL)*0.025;
-      const cx=W/2, cy=H/2;
-      const g1=bgCtx.createRadialGradient(cx,cy,0,cx,cy,W*0.42);
-      g1.addColorStop(0,`hsla(${nebulaH},60%,${nebulaL}%,0.22)`);
-      g1.addColorStop(0.5,`hsla(${nebulaH+20},40%,14%,0.09)`);
-      g1.addColorStop(1,'transparent');
-      bgCtx.fillStyle=g1; bgCtx.fillRect(0,0,W,H);
-      const g2=bgCtx.createRadialGradient(cx*0.6,cy*1.3,0,cx*0.6,cy*1.3,W*0.28);
-      g2.addColorStop(0,'hsla(270,35%,18%,0.07)'); g2.addColorStop(1,'transparent');
-      bgCtx.fillStyle=g2; bgCtx.fillRect(0,0,W,H);
-      stars.forEach(s=>{
-        const o=s.base+Math.sin(bgTime*s.sp*60+s.ph)*0.28;
-        bgCtx.beginPath(); bgCtx.arc(s.x,s.y,s.r,0,Math.PI*2);
-        bgCtx.fillStyle=`rgba(175,215,240,${Math.max(0,Math.min(1,o))})`; bgCtx.fill();
+      bgTime += 0.007;
+      const W = bgCanvas.width, H = bgCanvas.height;
+      bgCtx.fillStyle = '#030307';
+      bgCtx.fillRect(0, 0, W, H);
+
+      nebulaH += (nebulaHT - nebulaH) * 0.025;
+      nebulaL += (nebulaLT - nebulaL) * 0.025;
+
+      const cx = W / 2, cy = H / 2;
+      const g1 = bgCtx.createRadialGradient(cx, cy, 0, cx, cy, W * 0.42);
+      g1.addColorStop(0, `hsla(${nebulaH},60%,${nebulaL}%,0.20)`);
+      g1.addColorStop(0.5, `hsla(${nebulaH + 20},40%,12%,0.08)`);
+      g1.addColorStop(1, 'transparent');
+      bgCtx.fillStyle = g1;
+      bgCtx.fillRect(0, 0, W, H);
+
+      const g2 = bgCtx.createRadialGradient(cx * 0.6, cy * 1.3, 0, cx * 0.6, cy * 1.3, W * 0.28);
+      g2.addColorStop(0, 'hsla(270,35%,16%,0.06)');
+      g2.addColorStop(1, 'transparent');
+      bgCtx.fillStyle = g2;
+      bgCtx.fillRect(0, 0, W, H);
+
+      stars.forEach(s => {
+        const o = s.base + Math.sin(bgTime * s.sp * 60 + s.ph) * 0.25;
+        bgCtx.beginPath();
+        bgCtx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+        bgCtx.fillStyle = `rgba(170,210,240,${Math.max(0, Math.min(1, o))})`;
+        bgCtx.fill();
       });
-      dust.forEach(d=>{
-        d.x+=d.vx; d.y+=d.vy;
-        if(d.x<0)d.x=W; if(d.x>W)d.x=0; if(d.y<0)d.y=H; if(d.y>H)d.y=0;
-        bgCtx.beginPath(); bgCtx.arc(d.x,d.y,d.r,0,Math.PI*2);
-        bgCtx.fillStyle=`rgba(0,175,215,${d.o})`; bgCtx.fill();
+
+      dust.forEach(d => {
+        d.x += d.vx; d.y += d.vy;
+        if (d.x < 0) d.x = W; if (d.x > W) d.x = 0;
+        if (d.y < 0) d.y = H; if (d.y > H) d.y = 0;
+        bgCtx.beginPath();
+        bgCtx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
+        bgCtx.fillStyle = `rgba(0,170,210,${d.o})`;
+        bgCtx.fill();
       });
-      const vig=bgCtx.createRadialGradient(cx,cy,W*0.28,cx,cy,W*0.82);
-      vig.addColorStop(0,'transparent'); vig.addColorStop(1,'rgba(3,3,7,0.65)');
-      bgCtx.fillStyle=vig; bgCtx.fillRect(0,0,W,H);
+
+      const vig = bgCtx.createRadialGradient(cx, cy, W * 0.25, cx, cy, W * 0.8);
+      vig.addColorStop(0, 'transparent');
+      vig.addColorStop(1, 'rgba(3,3,7,0.7)');
+      bgCtx.fillStyle = vig;
+      bgCtx.fillRect(0, 0, W, H);
     }
 
-    // States
+    // ── States ────────────────────────────────────────────────────────────
     const STATES = {
-      idle:       { wC:0x00d4ff, wO:0.22, fO:0.12, h1:0.09,  h2:0.044, h3:0.02,  amp:0.14, sp:0.5,  ry:0.0006, rx:0.00014, nh:190, nl:22 },
-      listening:  { wC:0xffaa00, wO:0.55, fO:0.20, h1:0.22,  h2:0.11,  h3:0.054, amp:0.28, sp:1.2,  ry:0.0020, rx:0.00065, nh:42,  nl:28 },
-      processing: { wC:0x4488ff, wO:0.44, fO:0.16, h1:0.17,  h2:0.088, h3:0.038, amp:0.35, sp:2.2,  ry:0.0042, rx:0.00150, nh:220, nl:24 },
-      speaking:   { wC:0x00ffcc, wO:0.60, fO:0.22, h1:0.27,  h2:0.135, h3:0.062, amp:0.45, sp:3.0,  ry:0.0030, rx:0.00100, nh:172, nl:30 },
-      error:      { wC:0xff4444, wO:0.28, fO:0.08, h1:0.065, h2:0.032, h3:0.014, amp:0.08, sp:0.22, ry:0.0001, rx:0.00003, nh:0,   nl:18 },
+      idle:       { wC:0x00d4ff, wO:0.28, fO:0.13, h1:0.10,  h2:0.048, h3:0.022, amp:0.18, sp:0.45, ry:0.0005, rx:0.00012, nh:190, nl:22 },
+      listening:  { wC:0xffaa00, wO:0.55, fO:0.20, h1:0.24,  h2:0.12,  h3:0.055, amp:0.32, sp:1.2,  ry:0.0018, rx:0.00060, nh:42,  nl:28 },
+      processing: { wC:0x4488ff, wO:0.45, fO:0.16, h1:0.18,  h2:0.09,  h3:0.040, amp:0.40, sp:2.2,  ry:0.0040, rx:0.00140, nh:220, nl:24 },
+      speaking:   { wC:0x00ffcc, wO:0.62, fO:0.22, h1:0.28,  h2:0.14,  h3:0.065, amp:0.50, sp:3.0,  ry:0.0028, rx:0.00095, nh:172, nl:30 },
+      error:      { wC:0xff4444, wO:0.28, fO:0.08, h1:0.065, h2:0.032, h3:0.014, amp:0.08, sp:0.20, ry:0.0001, rx:0.00003, nh:0,   nl:18 },
     };
-    let csn='idle', cs={...STATES.idle}, ts={...STATES.idle};
-    const wColObj=new THREE.Color(0x00d4ff), wColTgt=new THREE.Color(0x00d4ff);
-    function ease(c,t,s=0.05){return c+(t-c)*s;}
+
+    let csn = 'idle';
+    let cs  = { ...STATES.idle };
+    let ts  = { ...STATES.idle };
+    const wColObj = new THREE.Color(0x00d4ff);
+    const wColTgt = new THREE.Color(0x00d4ff);
+    function ease(c, t, s = 0.05) { return c + (t - c) * s; }
+
     function setState(name) {
-      if(!STATES[name])return; csn=name; ts={...STATES[name]};
-      wColTgt.setHex(ts.wC); nebulaHT=ts.nh; nebulaLT=ts.nl;
-      stateEl.textContent={idle:'Standing by',listening:'Listening…',processing:'Processing…',speaking:'Speaking',error:'Error'}[name]||name;
+      if (!STATES[name]) return;
+      csn = name; ts = { ...STATES[name] };
+      wColTgt.setHex(ts.wC);
+      nebulaHT = ts.nh; nebulaLT = ts.nl;
+      stateEl.textContent = {
+        idle:'Standing by', listening:'Listening…',
+        processing:'Processing…', speaking:'Speaking', error:'Error',
+      }[name] || name;
     }
 
-    let activeId='atlas';
-    function setActiveAgent(id){activeId=id;}
-    function detectAgent(t){
-      const s=t.toLowerCase();
-      if(s.includes('onboard')||s.includes('restaurant')||s.includes('atlas'))return'atlas';
-      if(s.includes('support')||s.includes('customer')||s.includes('relay'))return'relay';
-      if(s.includes('driver')||s.includes('route')||s.includes('order')||s.includes('flux'))return'flux';
-      if(s.includes('social')||s.includes('market')||s.includes('content')||s.includes('prism'))return'prism';
-      if(s.includes('compet')||s.includes('intel')||s.includes('scout'))return'scout';
-      return'atlas';
+    let activeId = 'atlas';
+    function setActiveAgent(id) {
+      activeId = id;
+      labelEls.forEach((el, i) => {
+        el.classList.toggle('active-agent', AGENTS[i].id === id);
+      });
     }
 
-    // Animate
-    let time=0;
-    const posData=orbGeo.attributes.position;
-    function animate(){
-      requestAnimationFrame(animate); time+=0.016; drawBg();
-      cs.wO=ease(cs.wO,ts.wO,0.04); cs.fO=ease(cs.fO,ts.fO,0.04);
-      cs.h1=ease(cs.h1,ts.h1,0.04); cs.h2=ease(cs.h2,ts.h2,0.04); cs.h3=ease(cs.h3,ts.h3,0.04);
-      cs.amp=ease(cs.amp,ts.amp,0.04); cs.sp=ease(cs.sp,ts.sp,0.04);
-      cs.ry=ease(cs.ry,ts.ry,0.04); cs.rx=ease(cs.rx,ts.rx,0.04);
-      wColObj.lerp(wColTgt,0.05);
-      wireMat.opacity=cs.wO; wireMat.color.copy(wColObj);
-      fillMat.opacity=cs.fO;
-      halo1.material.opacity=cs.h1; halo1.material.color.copy(wColObj);
-      halo2.material.opacity=cs.h2; halo3.material.opacity=cs.h3;
-      ptLight.color.copy(wColObj); ptLight.intensity=cs.h1*22;
+    function detectAgent(t) {
+      const s = t.toLowerCase();
+      if (s.includes('onboard') || s.includes('restaurant') || s.includes('atlas')) return 'atlas';
+      if (s.includes('support') || s.includes('customer')   || s.includes('relay'))  return 'relay';
+      if (s.includes('driver')  || s.includes('route')      || s.includes('order') || s.includes('flux')) return 'flux';
+      if (s.includes('social')  || s.includes('market')     || s.includes('content') || s.includes('prism')) return 'prism';
+      if (s.includes('compet')  || s.includes('intel')      || s.includes('scout'))  return 'scout';
+      return 'atlas';
+    }
 
-      // Simplex noise deformation — organic, fluid
-      const pa=posData.array;
-      const t2=time*cs.sp;
-      for(let i=0;i<vertCount;i++){
-        const ox=origPos[i*3], oy=origPos[i*3+1], oz=origPos[i*3+2];
-        // Layer multiple noise octaves for richness
-        const n1=simplex.noise3D(ox*1.5+t2*0.3, oy*1.5+t2*0.2, oz*1.5+t2*0.4);
-        const n2=simplex.noise3D(ox*3.0+t2*0.5, oy*3.0+t2*0.4, oz*3.0+t2*0.6)*0.5;
-        const n3=simplex.noise3D(ox*6.0+t2*0.8, oy*6.0+t2*0.7, oz*6.0+t2*0.9)*0.25;
-        const n=(n1+n2+n3)/1.75;
-        const r=1+n*cs.amp;
-        pa[i*3]=ox*r; pa[i*3+1]=oy*r; pa[i*3+2]=oz*r;
+    // ── Animation ─────────────────────────────────────────────────────────
+    let time = 0;
+    const posData = orbGeo.attributes.position;
+
+    function animate() {
+      requestAnimationFrame(animate);
+      time += 0.016;
+      drawBg();
+
+      // Ease state
+      cs.wO  = ease(cs.wO,  ts.wO,  0.04);
+      cs.fO  = ease(cs.fO,  ts.fO,  0.04);
+      cs.h1  = ease(cs.h1,  ts.h1,  0.04);
+      cs.h2  = ease(cs.h2,  ts.h2,  0.04);
+      cs.h3  = ease(cs.h3,  ts.h3,  0.04);
+      cs.amp = ease(cs.amp, ts.amp, 0.04);
+      cs.sp  = ease(cs.sp,  ts.sp,  0.04);
+      cs.ry  = ease(cs.ry,  ts.ry,  0.04);
+      cs.rx  = ease(cs.rx,  ts.rx,  0.04);
+      wColObj.lerp(wColTgt, 0.05);
+
+      wireMat.opacity = cs.wO;
+      wireMat.color.copy(wColObj);
+      fillMat.opacity = cs.fO;
+      halo1.material.opacity = cs.h1;
+      halo1.material.color.copy(wColObj);
+      halo2.material.opacity = cs.h2;
+      halo3.material.opacity = cs.h3;
+      ptLight.color.copy(wColObj);
+      ptLight.intensity = cs.h1 * 20;
+
+      // Simplex noise deformation — 3 octaves for organic fluid look
+      const pa = posData.array;
+      const t2 = time * cs.sp;
+      for (let i = 0; i < vertCount; i++) {
+        const ox = origPos[i * 3], oy = origPos[i * 3 + 1], oz = origPos[i * 3 + 2];
+        const n1 = simplex.noise3D(ox * 1.4 + t2 * 0.3, oy * 1.4 + t2 * 0.2, oz * 1.4 + t2 * 0.4);
+        const n2 = simplex.noise3D(ox * 2.8 + t2 * 0.5, oy * 2.8 + t2 * 0.4, oz * 2.8 + t2 * 0.6) * 0.5;
+        const n3 = simplex.noise3D(ox * 5.5 + t2 * 0.8, oy * 5.5 + t2 * 0.7, oz * 5.5 + t2 * 0.9) * 0.25;
+        const n  = (n1 + n2 + n3) / 1.75;
+        const r  = 1 + n * cs.amp;
+        pa[i * 3] = ox * r; pa[i * 3 + 1] = oy * r; pa[i * 3 + 2] = oz * r;
       }
-      posData.needsUpdate=true;
+      posData.needsUpdate = true;
       orbGeo.computeVertexNormals();
-      wireGeo.attributes.position.needsUpdate=true;
+      wireGeo.attributes.position.needsUpdate = true;
 
-      fillMesh.rotation.y+=cs.ry; fillMesh.rotation.x+=cs.rx;
-      wireObj.rotation.y=fillMesh.rotation.y; wireObj.rotation.x=fillMesh.rotation.x;
-      halo1.rotation.y=-time*0.001; halo2.rotation.y=time*0.0008;
+      fillMesh.rotation.y += cs.ry;
+      fillMesh.rotation.x += cs.rx;
+      wireObj.rotation.y   = fillMesh.rotation.y;
+      wireObj.rotation.x   = fillMesh.rotation.x;
+      halo1.rotation.y = -time * 0.001;
+      halo2.rotation.y =  time * 0.0008;
 
-      // Agent orbits
+      // Agent orbits + labels
       lineGroup.clear();
-      const lm=new THREE.LineBasicMaterial({color:wColObj.getHex(),transparent:true,opacity:0.07});
-      agentMeshes.forEach((ag,i)=>{
-        ag.angle+=ag.speed*0.003;
-        const cosT=Math.cos(ag.tilt), sinT=Math.sin(ag.tilt);
-        const x=Math.cos(ag.angle)*ag.orbitR;
-        const z=Math.sin(ag.angle)*ag.orbitR*cosT;
-        const y=Math.sin(ag.angle)*ag.orbitR*sinT*0.4;
-        ag.mesh.position.set(x,y,z);
-        const isActive=ag.id===activeId;
-        const pulse=isActive?1+Math.sin(time*4)*0.4:1+Math.sin(time*2+i)*0.14;
-        ag.mesh.scale.setScalar(pulse);
-        ag.glowMat.opacity=isActive?0.45+Math.sin(time*4)*0.2:0.17;
-        const lg=new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0,0,0),new THREE.Vector3(x,y,z)]);
-        lineGroup.add(new THREE.Line(lg,lm));
-        // Label
-        const v=new THREE.Vector3(x,y,z).project(camera);
-        const sx=(v.x*0.5+0.5)*window.innerWidth;
-        const sy=(-v.y*0.5+0.5)*window.innerHeight;
-        const lel=labelEls[i];
-        if(v.z<1){
-          const alpha=Math.max(0,Math.min(1,1-Math.max(0,v.z)*2));
-          lel.style.left=`${sx}px`; lel.style.top=`${sy+30}px`;
-          lel.style.opacity=alpha.toFixed(3); lel.classList.add('visible');
-        } else { lel.style.opacity='0'; }
+      const lm = new THREE.LineBasicMaterial({
+        color: wColObj.getHex(), transparent: true, opacity: 0.07,
       });
 
-      // Beam
-      if(beamActive){
-        beamProg+=0.025;
-        const ag=agentMeshes[beamIdx];
-        const end=ag.mesh.position.clone().multiplyScalar(Math.min(beamProg,1));
-        beam.geometry.setFromPoints([new THREE.Vector3(0,0,0),end]);
-        beam.geometry.attributes.position.needsUpdate=true;
-        beamMat.opacity=beamProg<0.5?beamProg*2*0.8:(1-beamProg)*2*0.8;
-        if(beamProg>=1){beamActive=false;beamMat.opacity=0;}
+      agentMeshes.forEach((ag, i) => {
+        ag.angle += ag.speed * 0.003;
+        const cosT = Math.cos(ag.tilt), sinT = Math.sin(ag.tilt);
+        const x = Math.cos(ag.angle) * ag.orbitR;
+        const z = Math.sin(ag.angle) * ag.orbitR * cosT;
+        const y = Math.sin(ag.angle) * ag.orbitR * sinT * 0.4;
+        ag.mesh.position.set(x, y, z);
+
+        const isActive = ag.id === activeId;
+        const pulse = isActive
+          ? 1 + Math.sin(time * 5) * 0.5
+          : 1 + Math.sin(time * 2 + i) * 0.15;
+        ag.mesh.scale.setScalar(pulse);
+        ag.glowMat.opacity = isActive ? 0.5 + Math.sin(time * 5) * 0.2 : 0.2;
+
+        // Line from orb to agent
+        const lg = new THREE.BufferGeometry().setFromPoints([
+          new THREE.Vector3(0, 0, 0),
+          new THREE.Vector3(x, y, z),
+        ]);
+        lineGroup.add(new THREE.Line(lg, lm));
+
+        // DOM label positioning
+        const v  = new THREE.Vector3(x, y, z).project(camera);
+        const sx = ( v.x * 0.5 + 0.5) * window.innerWidth;
+        const sy = (-v.y * 0.5 + 0.5) * window.innerHeight;
+        const lel = labelEls[i];
+
+        if (v.z < 1) {
+          const alpha = Math.max(0, Math.min(1, 1 - Math.max(0, v.z) * 2));
+          lel.style.left    = `${sx}px`;
+          lel.style.top     = `${sy + 14}px`;
+          lel.style.opacity = alpha.toFixed(3);
+          lel.classList.add('visible');
+        } else {
+          lel.style.opacity = '0';
+        }
+      });
+
+      // Beam animation
+      if (beamActive) {
+        beamProg += 0.025;
+        const ag  = agentMeshes[beamIdx];
+        const end = ag.mesh.position.clone().multiplyScalar(Math.min(beamProg, 1));
+        beam.geometry.setFromPoints([new THREE.Vector3(0, 0, 0), end]);
+        beam.geometry.attributes.position.needsUpdate = true;
+        beamMat.opacity = beamProg < 0.5
+          ? beamProg * 2 * 0.7
+          : (1 - beamProg) * 2 * 0.7;
+        if (beamProg >= 1) { beamActive = false; beamMat.opacity = 0; }
       }
-      renderer.render(scene,camera);
+
+      renderer.render(scene, camera);
     }
     animate();
 
-    window.addEventListener('resize',()=>{
-      renderer.setSize(window.innerWidth,window.innerHeight);
-      camera.aspect=window.innerWidth/window.innerHeight;
-      camera.updateProjectionMatrix(); initBg();
+    window.addEventListener('resize', () => {
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      initBg();
     });
 
-    // Chat / Voice
+    // ── Chat / Voice ──────────────────────────────────────────────────────
     const BACKEND      = window.location.origin;
     const transcriptEl = document.getElementById('transcript');
     const speakingEl   = document.getElementById('speaking');
@@ -616,99 +727,143 @@ CHAT_PAGE = """<!DOCTYPE html>
     const inputEl      = document.getElementById('input');
     const sendBtn      = document.getElementById('send');
     const history      = [];
-    let isRecording=false, currentAudio=null, hasMessages=false;
+    let isRecording    = false;
+    let currentAudio   = null;
+    let hasMessages    = false;
 
-    function showTranscript(){
-      if(!hasMessages)return;
-      centreEl.style.opacity='0'; hintEl.style.opacity='0';
+    function showTranscript() {
+      if (!hasMessages) return;
+      centreEl.style.opacity = '0';
+      hintEl.style.opacity   = '0';
     }
 
-    function addMsg(role,text,agent){
-      hasMessages=true; showTranscript();
-      const d=document.createElement('div');
-      d.className=`tmsg ${role}`;
-      if(role==='orion'){
-        const an=agent?agent.charAt(0).toUpperCase()+agent.slice(1):'Atlas';
-        d.innerHTML=`<span class="tmeta">Orion · ${an}</span>${text}`;
-        setActiveAgent(agent||'atlas');
-        const idx=AGENTS.findIndex(a=>a.id===(agent||'atlas'));
-        if(idx>=0)fireBeam(idx);
-      } else if(role==='search'){
-        d.innerHTML=`<span class="tmeta">Searching</span>${text}`;
+    function addMsg(role, text, agent) {
+      hasMessages = true;
+      showTranscript();
+      const d = document.createElement('div');
+      d.className = `tmsg ${role}`;
+      if (role === 'orion') {
+        const an = agent ? agent.charAt(0).toUpperCase() + agent.slice(1) : 'Atlas';
+        d.innerHTML = `<span class="tmeta">Orion · ${an}</span>${text}`;
+        setActiveAgent(agent || 'atlas');
+        const idx = AGENTS.findIndex(a => a.id === (agent || 'atlas'));
+        if (idx >= 0) fireBeam(idx);
+      } else if (role === 'search') {
+        d.innerHTML = `<span class="tmeta">Searching</span>${text}`;
       } else {
-        d.innerHTML=`<span class="tmeta">You</span>${text}`;
+        d.innerHTML = `<span class="tmeta">You</span>${text}`;
       }
       transcriptEl.appendChild(d);
-      transcriptEl.scrollTop=transcriptEl.scrollHeight;
+      transcriptEl.scrollTop = transcriptEl.scrollHeight;
     }
 
-    const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
-    const rec=SR?new SR():null;
-    if(rec){
-      rec.lang='en-GB'; rec.continuous=false; rec.interimResults=false;
-      rec.onstart=()=>{ isRecording=true; micBtn.classList.add('recording'); micBtn.textContent='⏹'; setState('listening'); centreEl.style.opacity='0.3'; hintEl.style.opacity='0'; };
-      rec.onresult=async e=>{ stopRec(); await sendMsg(e.results[0][0].transcript,true); };
-      rec.onerror=()=>{ stopRec(); setState('error'); setTimeout(()=>setState('idle'),2000); };
-      rec.onend=stopRec;
+    // Speech recognition
+    const SR  = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const rec = SR ? new SR() : null;
+
+    if (rec) {
+      rec.lang = 'en-GB'; rec.continuous = false; rec.interimResults = false;
+      rec.onstart = () => {
+        isRecording = true;
+        micBtn.classList.add('recording');
+        micBtn.textContent = '⏹';
+        setState('listening');
+        centreEl.style.opacity = '0.3';
+        hintEl.style.opacity = '0';
+      };
+      rec.onresult = async e => { stopRec(); await sendMsg(e.results[0][0].transcript, true); };
+      rec.onerror  = () => { stopRec(); setState('error'); setTimeout(() => setState('idle'), 2000); };
+      rec.onend    = stopRec;
     }
 
-    function stopRec(){
-      isRecording=false; micBtn.classList.remove('recording'); micBtn.textContent='🎤';
-      if(csn==='listening')setState('idle');
-      if(!hasMessages){centreEl.style.opacity='1'; hintEl.style.opacity='1';}
+    function stopRec() {
+      isRecording = false;
+      micBtn.classList.remove('recording');
+      micBtn.textContent = '🎤';
+      if (csn === 'listening') setState('idle');
+      if (!hasMessages) {
+        centreEl.style.opacity = '1';
+        hintEl.style.opacity   = '1';
+      }
     }
 
-    micBtn.addEventListener('click',()=>{
-      if(!rec){addMsg('orion','Voice requires Chrome or Safari.','relay');return;}
-      if(isRecording)rec.stop();
-      else{if(currentAudio){currentAudio.pause();currentAudio=null;setSpeaking(false);}rec.start();}
+    micBtn.addEventListener('click', () => {
+      if (!rec) { addMsg('orion', 'Voice requires Chrome or Safari.', 'relay'); return; }
+      if (isRecording) { rec.stop(); }
+      else {
+        if (currentAudio) { currentAudio.pause(); currentAudio = null; setSpeaking(false); }
+        rec.start();
+      }
     });
 
-    function setSpeaking(v){speakingEl.style.display=v?'flex':'none'; setState(v?'speaking':'idle');}
+    function setSpeaking(v) {
+      speakingEl.style.display = v ? 'flex' : 'none';
+      setState(v ? 'speaking' : 'idle');
+    }
 
-    async function speakReply(text){
-      try{
+    // Always speak reply via ElevenLabs
+    async function speakReply(text) {
+      try {
         setSpeaking(true);
-        const res=await fetch(`${BACKEND}/speak`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text})});
-        if(!res.ok){setSpeaking(false);return;}
-        const blob=await res.blob();
-        const url=URL.createObjectURL(blob);
-        if(currentAudio)currentAudio.pause();
-        currentAudio=new Audio(url);
-        currentAudio.onended=()=>{setSpeaking(false);currentAudio=null;};
-        await currentAudio.play();
-      }catch(e){setSpeaking(false);}
-    }
-
-    async function sendMsg(text,isVoice=false){
-      if(!text.trim())return;
-      if(currentAudio){currentAudio.pause();currentAudio=null;setSpeaking(false);}
-      inputEl.value=''; sendBtn.disabled=true;
-      addMsg('user',text);
-      history.push({role:'user',content:text});
-      setState('processing');
-      try{
-        const res=await fetch(`${BACKEND}/chat`,{
-          method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({history,voice:true}),
+        const res = await fetch(`${BACKEND}/speak`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text }),
         });
-        const data=await res.json();
-        if(data.searched)addMsg('search',data.searched);
-        const reply=data.reply||'No response.';
-        const agent=detectAgent(reply);
-        history.push({role:'assistant',content:reply});
-        addMsg('orion',reply,agent);
-        await speakReply(reply);
-      }catch(e){
-        setState('error');
-        addMsg('orion','Connection error. Please retry.','relay');
-        setTimeout(()=>setState('idle'),2000);
+        if (!res.ok) { setSpeaking(false); return; }
+        const blob = await res.blob();
+        const url  = URL.createObjectURL(blob);
+        if (currentAudio) currentAudio.pause();
+        currentAudio = new Audio(url);
+        currentAudio.onended = () => { setSpeaking(false); currentAudio = null; };
+        // Must play inside user gesture context on iOS
+        await currentAudio.play();
+      } catch (e) {
+        console.error('Speak error:', e);
+        setSpeaking(false);
       }
-      sendBtn.disabled=false;
     }
 
-    sendBtn.addEventListener('click',()=>sendMsg(inputEl.value));
-    inputEl.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();sendMsg(inputEl.value);}});
+    async function sendMsg(text, isVoice = false) {
+      if (!text.trim()) return;
+      if (currentAudio) { currentAudio.pause(); currentAudio = null; setSpeaking(false); }
+      inputEl.value = '';
+      sendBtn.disabled = true;
+      addMsg('user', text);
+      history.push({ role: 'user', content: text });
+      setState('processing');
+
+      try {
+        const res = await fetch(`${BACKEND}/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ history, voice: true }),
+        });
+        const data = await res.json();
+
+        if (data.searched) addMsg('search', data.searched);
+
+        const reply = data.reply || 'No response.';
+        const agent = detectAgent(reply);
+        history.push({ role: 'assistant', content: reply });
+
+        // Show in transcript AND speak aloud — both every time
+        addMsg('orion', reply, agent);
+        await speakReply(reply);
+
+      } catch (e) {
+        setState('error');
+        addMsg('orion', 'Connection error. Please retry.', 'relay');
+        setTimeout(() => setState('idle'), 2000);
+      }
+      sendBtn.disabled = false;
+    }
+
+    sendBtn.addEventListener('click', () => sendMsg(inputEl.value));
+    inputEl.addEventListener('keydown', e => {
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMsg(inputEl.value); }
+    });
+
     setState('idle');
   })();
   </script>
@@ -716,36 +871,42 @@ CHAT_PAGE = """<!DOCTYPE html>
 </html>"""
 
 
-# ── Search helper ─────────────────────────────────────────────────────────────
+# ── Helpers ───────────────────────────────────────────────────────────────────
 def do_search(query: str) -> str:
     if not BRAVE_API_KEY:
         return "Search unavailable — no API key configured."
     try:
         resp = requests.get(
             "https://api.search.brave.com/res/v1/web/search",
-            headers={"Accept": "application/json", "Accept-Encoding": "gzip", "X-Subscription-Token": BRAVE_API_KEY},
+            headers={
+                "Accept": "application/json",
+                "Accept-Encoding": "gzip",
+                "X-Subscription-Token": BRAVE_API_KEY,
+            },
             params={"q": query, "count": 5},
             timeout=10,
         )
         results = resp.json().get("web", {}).get("results", [])
         if not results:
             return "No results found."
-        return "\n".join([f"{r['title']}: {r.get('description','')} ({r['url']})" for r in results[:5]])
+        return "\n".join([
+            f"{r['title']}: {r.get('description', '')} ({r['url']})"
+            for r in results[:5]
+        ])
     except Exception as e:
         logger.error("Search error: %s", e)
         return f"Search failed: {e}"
 
 
-# ── Signature verification ────────────────────────────────────────────────────
 def verify_signature(payload: bytes, header: str) -> bool:
     if not HMAC_SECRET:
         return True
     try:
-        parts   = dict(p.split("=", 1) for p in header.split(","))
-        ts_val  = parts.get("t", "")
-        v1      = parts.get("v1", "")
-        signed  = f"{ts_val}.{payload.decode()}"
-        expected= hmac.new(HMAC_SECRET.encode(), signed.encode(), hashlib.sha256).hexdigest()
+        parts    = dict(p.split("=", 1) for p in header.split(","))
+        ts_val   = parts.get("t", "")
+        v1       = parts.get("v1", "")
+        signed   = f"{ts_val}.{payload.decode()}"
+        expected = hmac.new(HMAC_SECRET.encode(), signed.encode(), hashlib.sha256).hexdigest()
         if abs(time.time() - int(ts_val)) > 300:
             return False
         return hmac.compare_digest(expected, v1)
@@ -776,29 +937,23 @@ def chat_api():
     if not ANTHROPIC_API_KEY:
         return jsonify({"reply": "Anthropic API key not set."})
     try:
-        data     = request.get_json()
+        data            = request.get_json()
         browser_history = data.get("history", [])
 
-        # Load server-side memory
         mem = load_memory()
         mem["session_count"] = mem.get("session_count", 0) + 1
 
-        # Build system prompt with memory injected
-        memory_block = build_memory_block(mem)
+        memory_block  = build_memory_block(mem)
         system_prompt = BASE_SYSTEM_PROMPT
         if memory_block:
             system_prompt += f"\n\n--- MEMORY ---\n{memory_block}\n--- END MEMORY ---"
 
-        # Merge: server history (last 20) + new browser messages
         server_history = mem.get("history", [])[-20:]
-        # Deduplicate — use browser history as source of truth for this session
-        messages = browser_history if browser_history else server_history
+        messages       = browser_history if browser_history else server_history
 
         client         = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
         searched_query = None
-        remembered     = []
 
-        # Agentic loop
         while True:
             response = client.messages.create(
                 model="claude-sonnet-4-6",
@@ -810,7 +965,10 @@ def chat_api():
 
             tool_uses = [b for b in response.content if b.type == "tool_use"]
             if not tool_uses:
-                reply = next((b.text for b in response.content if hasattr(b, "text")), "No response generated.")
+                reply = next(
+                    (b.text for b in response.content if hasattr(b, "text")),
+                    "No response generated."
+                )
                 break
 
             tool_results = []
@@ -820,28 +978,39 @@ def chat_api():
                     searched_query = query
                     logger.info("Searching: %s", query)
                     result         = do_search(query)
-                    tool_results.append({"type": "tool_result", "tool_use_id": tool_use.id, "content": result})
-
+                    tool_results.append({
+                        "type": "tool_result",
+                        "tool_use_id": tool_use.id,
+                        "content": result,
+                    })
                 elif tool_use.name == "remember_fact":
                     fact = tool_use.input.get("fact", "")
                     if fact:
-                        mem["facts"].append({"fact": fact, "ts": datetime.utcnow().isoformat()})
-                        remembered.append(fact)
+                        mem["facts"].append({
+                            "fact": fact,
+                            "ts": datetime.utcnow().isoformat(),
+                        })
                         logger.info("Remembered: %s", fact)
-                    tool_results.append({"type": "tool_result", "tool_use_id": tool_use.id, "content": "Fact stored."})
+                    tool_results.append({
+                        "type": "tool_result",
+                        "tool_use_id": tool_use.id,
+                        "content": "Fact stored.",
+                    })
 
             messages.append({"role": "assistant", "content": response.content})
             messages.append({"role": "user",      "content": tool_results})
 
-        # Save conversation to memory
-        # Only save user + assistant turns (no tool noise)
-        clean = [m for m in messages if isinstance(m.get("content"), str)]
+        # Save clean turns to memory
+        clean        = [m for m in messages if isinstance(m.get("content"), str)]
         mem["history"] = clean
-        # Auto-extract facts from reply
         extract_facts(reply, mem)
         save_memory(mem)
 
-        return jsonify({"reply": reply, "speak": True, "searched": searched_query})
+        return jsonify({
+            "reply":    reply,
+            "speak":    True,   # always speak
+            "searched": searched_query,
+        })
 
     except Exception as e:
         logger.error("Chat error: %s", e)
@@ -857,8 +1026,15 @@ def speak():
         text = data.get("text", "")[:2000]
         resp = requests.post(
             f"https://api.elevenlabs.io/v1/text-to-speech/{ELEVENLABS_VOICE_ID}",
-            headers={"xi-api-key": ELEVENLABS_API_KEY, "Content-Type": "application/json"},
-            json={"text": text, "model_id": "eleven_turbo_v2", "voice_settings": {"stability": 0.5, "similarity_boost": 0.75}},
+            headers={
+                "xi-api-key": ELEVENLABS_API_KEY,
+                "Content-Type": "application/json",
+            },
+            json={
+                "text": text,
+                "model_id": "eleven_turbo_v2",
+                "voice_settings": {"stability": 0.5, "similarity_boost": 0.75},
+            },
             timeout=30,
         )
         return Response(resp.content, mimetype="audio/mpeg")
@@ -875,19 +1051,20 @@ def directorder_webhook():
     payload    = request.get_json()
     event_type = payload.get("type", "unknown")
     logger.info("Event received: %s", event_type)
-    return jsonify({"status": "received", "event": event_type, "timestamp": datetime.utcnow().isoformat()})
+    return jsonify({
+        "status":    "received",
+        "event":     event_type,
+        "timestamp": datetime.utcnow().isoformat(),
+    })
 
 
 @app.route("/memory", methods=["GET"])
 def view_memory():
-    """Debug endpoint — view what Orion remembers."""
-    mem = load_memory()
-    return jsonify(mem)
+    return jsonify(load_memory())
 
 
 @app.route("/memory/clear", methods=["POST"])
 def clear_memory():
-    """Clear all memory."""
     save_memory({"history": [], "facts": [], "session_count": 0})
     return jsonify({"status": "Memory cleared."})
 
