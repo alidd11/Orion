@@ -739,83 +739,25 @@ CHAT_PAGE = """<!DOCTYPE html>
       }
     });
 
-    // ── Streaming sendMsg — Trillion latency pattern ────────────────
-    // Fetches audio per sentence as text streams in.
-    // First word plays ~1s after you stop talking, not 6s.
+    // ── sendMsg — streaming on capable browsers, fallback on iOS ─────
+    // ReadableStream from fetch() not supported on all iOS Safari versions.
+    // Detect support and use appropriate path automatically.
+    const supportsReadableStream = !!(window.ReadableStream && window.TextDecoder &&
+      typeof fetch === 'function' &&
+      typeof (new Response()).body !== 'undefined' &&
+      typeof (new Response()).body?.getReader === 'function');
+
     async function sendMsg(text,isVoice=false){
       if(!text.trim())return;
       audioEl.pause();audioEl.src='';audioQueue=[];audioPlay=false;setSpeaking(false);
       inputEl.value='';sendBtn.disabled=true;
       addMsg('user',text);history.push({role:'user',content:text});
       setState('processing');
-      const agentMessages={};  // buffer per agent for transcript
-      let fullReply='';
       try{
-        const res=await fetch(window.location.origin+'/chat/stream',{
-          method:'POST',
-          headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({history,voice:true})
-        });
-        const reader=res.body.getReader();
-        const decoder=new TextDecoder();
-        let buf='';
-        const audioFetches=[];
-        while(true){
-          const {done,value}=await reader.read();
-          if(done)break;
-          buf+=decoder.decode(value,{stream:true});
-          const lines=buf.split('\n');
-          buf=lines.pop();  // keep incomplete line
-          for(const line of lines){
-            if(!line.trim())continue;
-            try{
-              const msg=JSON.parse(line);
-              if(msg.type==='searched'){
-                addMsg('search',msg.query);
-              } else if(msg.type==='sentence'){
-                // Add to transcript grouped by agent
-                if(!agentMessages[msg.agent]){
-                  agentMessages[msg.agent]={agent:msg.agent,sentences:[]};
-                }
-                agentMessages[msg.agent].sentences.push(msg.text);
-                // Update transcript in real time
-                const agentId=msg.agent||'atlas';
-                // Find or create transcript bubble for this agent
-                let bubble=document.getElementById('bubble-'+agentId);
-                if(!bubble){
-                  const an=agentId.charAt(0).toUpperCase()+agentId.slice(1);
-                  const d=document.createElement('div');
-                  d.className='tmsg orion';
-                  d.id='msg-'+agentId;
-                  d.innerHTML='<span class="tmeta">Orion · '+an+'</span><span id="bubble-'+agentId+'"></span>';
-                  transcriptEl.appendChild(d);
-                  transcriptEl.scrollTop=transcriptEl.scrollHeight;
-                  bubble=document.getElementById('bubble-'+agentId);
-                  setActiveAgent(agentId);
-                  const idx=AGENTS.findIndex(a=>a.id===agentId);
-                  if(idx>=0)fireBeam(idx);
-                }
-                bubble.textContent+=(bubble.textContent?' ':'')+msg.text;
-                transcriptEl.scrollTop=transcriptEl.scrollHeight;
-                fullReply+=msg.text+' ';
-                // Fetch audio immediately for this sentence
-                const p=fetchAudio(msg.text,msg.agent).then(()=>{
-                  if(!audioPlay&&audioQueue.length)playNext();
-                });
-                audioFetches.push(p);
-              } else if(msg.type==='done'){
-                // All sentences received
-                history.push({role:'assistant',content:fullReply.trim()});
-                // Clean up bubble IDs for next turn
-                Object.keys(agentMessages).forEach(id=>{
-                  const el=document.getElementById('bubble-'+id);
-                  if(el)el.removeAttribute('id');
-                  const msg=document.getElementById('msg-'+id);
-                  if(msg)msg.removeAttribute('id');
-                });
-              }
-            }catch(e){}
-          }
+        if(supportsReadableStream){
+          await sendMsgStreaming(text);
+        } else {
+          await sendMsgFallback(text);
         }
       }catch(e){
         setState('error');addMsg('orion','Connection error. Please retry.','relay');
@@ -824,10 +766,81 @@ CHAT_PAGE = """<!DOCTYPE html>
       sendBtn.disabled=false;
     }
 
+    // Streaming path — sentence by sentence, first word in ~1s
+    async function sendMsgStreaming(text){
+      const agentMessages={};let fullReply='';
+      const res=await fetch(window.location.origin+'/chat/stream',{
+        method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({history,voice:true})
+      });
+      const reader=res.body.getReader();
+      const decoder=new TextDecoder();
+      let buf='';
+      while(true){
+        const {done,value}=await reader.read();
+        if(done)break;
+        buf+=decoder.decode(value,{stream:true});
+        const lines=buf.split('\n');
+        buf=lines.pop();
+        for(const line of lines){
+          if(!line.trim())continue;
+          try{
+            const msg=JSON.parse(line);
+            if(msg.type==='searched'){
+              addMsg('search',msg.query);
+            } else if(msg.type==='sentence'){
+              const agentId=msg.agent||'atlas';
+              if(!agentMessages[agentId]){
+                agentMessages[agentId]=true;
+                const an=agentId.charAt(0).toUpperCase()+agentId.slice(1);
+                const d=document.createElement('div');
+                d.className='tmsg orion';d.id='msg-'+agentId;
+                d.innerHTML='<span class="tmeta">Orion \u00b7 '+an+'</span><span id="bubble-'+agentId+'"></span>';
+                transcriptEl.appendChild(d);
+                transcriptEl.scrollTop=transcriptEl.scrollHeight;
+                setActiveAgent(agentId);
+                const idx=AGENTS.findIndex(a=>a.id===agentId);
+                if(idx>=0)fireBeam(idx);
+              }
+              const bubble=document.getElementById('bubble-'+agentId);
+              if(bubble)bubble.textContent+=(bubble.textContent?' ':'')+msg.text;
+              transcriptEl.scrollTop=transcriptEl.scrollHeight;
+              fullReply+=msg.text+' ';
+              fetchAudio(msg.text,msg.agent).then(()=>{if(!audioPlay&&audioQueue.length)playNext();});
+            } else if(msg.type==='done'){
+              history.push({role:'assistant',content:fullReply.trim()});
+              Object.keys(agentMessages).forEach(id=>{
+                const el=document.getElementById('bubble-'+id);
+                if(el)el.removeAttribute('id');
+                const m=document.getElementById('msg-'+id);
+                if(m)m.removeAttribute('id');
+              });
+            }
+          }catch(e){}
+        }
+      }
+    }
+
+    // Fallback path — waits for full response then plays all audio
+    async function sendMsgFallback(text){
+      const res=await fetch(window.location.origin+'/chat',{
+        method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({history,voice:true})
+      });
+      const data=await res.json();
+      if(data.searched)addMsg('search',data.searched);
+      const turns=data.turns||[];
+      if(!turns.length){setState('idle');return;}
+      const fullReply=turns.map(t=>t.text).join(' ');
+      history.push({role:'assistant',content:fullReply});
+      turns.forEach(t=>addMsg('orion',t.text,t.agent));
+      await Promise.all(turns.map(t=>fetchAudio(t.text,t.agent)));
+      if(audioQueue.length)playNext();
+    }
+
     sendBtn.addEventListener('click',()=>{unlockAudio();sendMsg(inputEl.value);});
     inputEl.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();sendMsg(inputEl.value);}});
 
-    setState('idle');
 
     // ── Wake word detection — "Hey Orion" ────────────────────────────
     // Uses a separate continuous SpeechRecognition instance running silently
