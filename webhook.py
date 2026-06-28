@@ -19,6 +19,7 @@ ANTHROPIC_API_KEY     = os.environ.get("ANTHROPIC_API_KEY", "")
 ELEVENLABS_API_KEY    = os.environ.get("ELEVENLABS_API_KEY", "")
 BRAVE_API_KEY         = os.environ.get("BRAVE_API_KEY", "")
 STRIPE_WEBHOOK_SECRET = os.environ.get("STRIPE_WEBHOOK_SECRET", "")
+STRIPE_SECRET_KEY     = os.environ.get("STRIPE_SECRET_KEY", "")
 
 AGENT_VOICES = {
     "orion": "onwK4e9ZLuTAKqWW03F9",  # Daniel  — British, authoritative
@@ -131,6 +132,8 @@ Rules:
 - The most relevant agent goes first
 - You have memory of previous conversations — use it
 - You have the ability to search the web — use search_web when needed
+- You have REAL Stripe tools — use get_stripe_revenue, get_recent_payments, get_stripe_balance, get_failed_payments when asked anything about money, revenue, sales, payments or how the business is doing financially. NEVER make up or guess financial figures — always call the tool and report the real number
+- You are connected to DirectOrder's real Stripe account — when asked "how's revenue?" call get_stripe_revenue and give the actual number
 - Never take consequential actions without explicit owner confirmation"""
 
 TOOLS = [
@@ -140,6 +143,18 @@ TOOLS = [
     {"name": "remember_fact",
      "description": "Store an important fact or decision to remember for future conversations.",
      "input_schema": {"type": "object", "properties": {"fact": {"type": "string"}}, "required": ["fact"]}},
+    {"name": "get_stripe_revenue",
+     "description": "Get REAL revenue figures from DirectOrder's Stripe account — today, this week, this month. Always call this when asked about revenue, sales, money, income, or how the business is doing financially. Never guess revenue numbers.",
+     "input_schema": {"type": "object", "properties": {}}},
+    {"name": "get_recent_payments",
+     "description": "Get the most recent payments from DirectOrder's Stripe account with amounts, status and descriptions. Call this when asked about recent orders, recent payments, or what's been coming in.",
+     "input_schema": {"type": "object", "properties": {"limit": {"type": "integer", "description": "Number of payments to return, default 10"}}}},
+    {"name": "get_failed_payments",
+     "description": "Get recent failed payment attempts from Stripe. Call this when asked about failed payments, payment issues, or problems with revenue.",
+     "input_schema": {"type": "object", "properties": {}}},
+    {"name": "get_stripe_balance",
+     "description": "Get the current real Stripe account balance — available and pending funds. Call this when asked about the balance, funds available, or what's in the account.",
+     "input_schema": {"type": "object", "properties": {}}},
 ]
 
 # ── Chat page HTML ─────────────────────────────────────────────────────────────
@@ -729,6 +744,119 @@ CHAT_PAGE = """<!DOCTYPE html>
 </html>"""
 
 
+# ── Real Stripe data tools ───────────────────────────────────────────────────
+def stripe_request(path: str, params: dict = None) -> dict:
+    """Make an authenticated request to the Stripe API."""
+    if not STRIPE_SECRET_KEY:
+        return {"error": "STRIPE_SECRET_KEY not set"}
+    try:
+        r = requests.get(
+            f"https://api.stripe.com/v1/{path}",
+            auth=(STRIPE_SECRET_KEY, ""),
+            params=params or {},
+            timeout=10,
+        )
+        return r.json()
+    except Exception as e:
+        return {"error": str(e)}
+
+def get_stripe_revenue() -> str:
+    """Get real revenue figures from Stripe for today, this week, this month."""
+    import calendar
+    now   = datetime.utcnow()
+    # Timestamps
+    today_start = int(datetime(now.year, now.month, now.day).timestamp())
+    week_start  = today_start - (now.weekday() * 86400)
+    month_start = int(datetime(now.year, now.month, 1).timestamp())
+
+    def sum_charges(since: int) -> tuple:
+        total = 0; count = 0
+        has_more = True; last_id = None
+        while has_more:
+            params = {"limit": 100, "created[gte]": since, "expand[]": "data.payment_intent"}
+            if last_id:
+                params["starting_after"] = last_id
+            data = stripe_request("charges", params)
+            if "error" in data:
+                return 0, 0, data["error"]
+            charges = data.get("data", [])
+            for c in charges:
+                if c.get("status") == "succeeded" and not c.get("refunded"):
+                    total += c.get("amount", 0)
+                    count += 1
+            has_more = data.get("has_more", False)
+            if charges:
+                last_id = charges[-1]["id"]
+            else:
+                break
+        return total, count, None
+
+    today_amt,  today_cnt,  e1 = sum_charges(today_start)
+    week_amt,   week_cnt,   e2 = sum_charges(week_start)
+    month_amt,  month_cnt,  e3 = sum_charges(month_start)
+
+    if e1:
+        return f"Stripe error: {e1}"
+
+    sym = "£"  # DirectOrder is London-based
+    return (
+        f"Today: {sym}{today_amt/100:.2f} from {today_cnt} payment{'s' if today_cnt != 1 else ''}. "
+        f"This week: {sym}{week_amt/100:.2f} from {week_cnt} payments. "
+        f"This month: {sym}{month_amt/100:.2f} from {month_cnt} payments."
+    )
+
+def get_recent_payments(limit: int = 10) -> str:
+    """Get the most recent successful payments from Stripe."""
+    data = stripe_request("charges", {"limit": limit, "expand[]": "data.payment_intent"})
+    if "error" in data:
+        return f"Stripe error: {data['error']}"
+    charges = data.get("data", [])
+    if not charges:
+        return "No recent payments found."
+    lines = []
+    for c in charges:
+        amt    = c.get("amount", 0) / 100
+        status = c.get("status", "unknown")
+        ts     = datetime.utcfromtimestamp(c.get("created", 0)).strftime("%d %b %H:%M")
+        desc   = c.get("description") or c.get("metadata", {}).get("restaurant_name") or "Payment"
+        cur    = c.get("currency", "gbp").upper()
+        sym    = {"GBP":"£","USD":"$","EUR":"€"}.get(cur, cur+" ")
+        lines.append(f"{ts} — {sym}{amt:.2f} — {status} — {desc}")
+    return "\n".join(lines)
+
+def get_failed_payments() -> str:
+    """Get recent failed payment attempts from Stripe."""
+    data = stripe_request("charges", {"limit": 25})
+    if "error" in data:
+        return f"Stripe error: {data['error']}"
+    charges  = data.get("data", [])
+    failed   = [c for c in charges if c.get("status") in ("failed",)]
+    if not failed:
+        return "No failed payments in recent history. All good."
+    lines = []
+    for c in failed:
+        amt    = c.get("amount", 0) / 100
+        ts     = datetime.utcfromtimestamp(c.get("created", 0)).strftime("%d %b %H:%M")
+        reason = c.get("failure_message") or c.get("outcome", {}).get("seller_message") or "Unknown reason"
+        lines.append(f"{ts} — £{amt:.2f} failed — {reason}")
+    return "\n".join(lines)
+
+def get_stripe_balance() -> str:
+    """Get current Stripe account balance."""
+    data = stripe_request("balance")
+    if "error" in data:
+        return f"Stripe error: {data['error']}"
+    available = data.get("available", [])
+    pending   = data.get("pending", [])
+    parts = []
+    for a in available:
+        sym = {"gbp":"£","usd":"$","eur":"€"}.get(a["currency"], a["currency"].upper()+" ")
+        parts.append(f"Available: {sym}{a['amount']/100:.2f}")
+    for p in pending:
+        sym = {"gbp":"£","usd":"$","eur":"€"}.get(p["currency"], p["currency"].upper()+" ")
+        parts.append(f"Pending: {sym}{p['amount']/100:.2f}")
+    return " | ".join(parts) if parts else "Balance unavailable"
+
 # ── Helpers ───────────────────────────────────────────────────────────────────
 def do_search(query):
     if not BRAVE_API_KEY: return "Search unavailable."
@@ -794,6 +922,23 @@ def chat_api():
                     fact=tu.input.get("fact","")
                     if fact: mem["facts"].append({"fact":fact,"ts":datetime.utcnow().isoformat()})
                     tool_results.append({"type":"tool_result","tool_use_id":tu.id,"content":"Stored."})
+                elif tu.name=="get_stripe_revenue":
+                    result=get_stripe_revenue()
+                    logger.info("Stripe revenue: %s", result)
+                    tool_results.append({"type":"tool_result","tool_use_id":tu.id,"content":result})
+                elif tu.name=="get_recent_payments":
+                    lim=tu.input.get("limit",10)
+                    result=get_recent_payments(lim)
+                    logger.info("Recent payments fetched")
+                    tool_results.append({"type":"tool_result","tool_use_id":tu.id,"content":result})
+                elif tu.name=="get_failed_payments":
+                    result=get_failed_payments()
+                    logger.info("Failed payments: %s", result)
+                    tool_results.append({"type":"tool_result","tool_use_id":tu.id,"content":result})
+                elif tu.name=="get_stripe_balance":
+                    result=get_stripe_balance()
+                    logger.info("Stripe balance: %s", result)
+                    tool_results.append({"type":"tool_result","tool_use_id":tu.id,"content":result})
             msgs.append({"role":"assistant","content":resp.content})
             msgs.append({"role":"user","content":tool_results})
 
