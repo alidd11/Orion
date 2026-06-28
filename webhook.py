@@ -20,6 +20,7 @@ ELEVENLABS_API_KEY    = os.environ.get("ELEVENLABS_API_KEY", "")
 BRAVE_API_KEY         = os.environ.get("BRAVE_API_KEY", "")
 STRIPE_WEBHOOK_SECRET = os.environ.get("STRIPE_WEBHOOK_SECRET", "")
 STRIPE_SECRET_KEY     = os.environ.get("STRIPE_SECRET_KEY", "")
+LOVABLE_INBOUND_URL   = os.environ.get("LOVABLE_INBOUND_URL", "")  # Supabase edge fn URL
 
 AGENT_VOICES = {
     "orion": "onwK4e9ZLuTAKqWW03F9",  # Daniel  — British, authoritative (CEO)
@@ -157,8 +158,18 @@ TOOLS AVAILABLE:
 - remember_fact: store important decisions, strategies, and context for future sessions
 - get_stripe_revenue: ALWAYS call this when asked about revenue, money, sales. Never guess financial figures
 - get_recent_payments: call when asked about recent orders or payment activity
-- get_failed_payments: call when asked about payment issues or failures  
+- get_failed_payments: call when asked about payment issues or failures
 - get_stripe_balance: call when asked about the account balance or available funds
+- get_platform_events: call at the start of any conversation to know what is happening on the platform right now — new orders, restaurant issues, driver problems, complaints
+- send_platform_action: take a real action in the DirectOrder platform. Action types:
+  * flag_complaint — Relay flags a customer complaint {order_id, complaint, priority}
+  * create_support_ticket — Relay creates a ticket {order_id, issue, priority}
+  * update_restaurant_status — Atlas updates a restaurant {restaurant_id, status, reason}
+  * push_lovable_spec — Nova pushes a dev spec to the platform {spec, component, feature}
+  * send_notification — any agent sends a message to restaurant or driver {target_type, target_id, message}
+  * reassign_driver — Flux triggers driver reassignment {order_id, reason}
+  * mark_incident_resolved — any agent resolves an incident {incident_id, resolution}
+  Always confirm with the owner before taking irreversible actions
 
 SUPABASE CONTEXT:
 DirectOrder's database is in Supabase. When the owner mentions data from their platform (orders, restaurants, drivers, incidents), treat it as real operational data. When you have Supabase data passed to you, reference it specifically.
@@ -945,7 +956,80 @@ CHAT_PAGE = """<!DOCTYPE html>
 </html>"""
 
 
-# ── Real Stripe data tools ───────────────────────────────────────────────────
+# ── Lovable / Supabase action tools ─────────────────────────────────────────
+# These let Orion's agents trigger real actions back in the DirectOrder platform
+
+PENDING_EVENTS = []   # stores recent platform events for agents to reference
+MAX_EVENTS     = 50   # keep last 50 events in memory
+
+def store_platform_event(event_type: str, data: dict):
+    """Store incoming platform event so agents can reference it."""
+    PENDING_EVENTS.append({
+        "type":  event_type,
+        "data":  data,
+        "ts":    datetime.utcnow().isoformat(),
+        "seen":  False,
+    })
+    if len(PENDING_EVENTS) > MAX_EVENTS:
+        PENDING_EVENTS.pop(0)
+    # Also store key facts in memory
+    mem = load_memory()
+    summary = format_event_for_memory(event_type, data)
+    if summary:
+        mem["facts"].append({"fact": summary, "ts": datetime.utcnow().isoformat()})
+        save_memory(mem)
+
+def format_event_for_memory(event_type: str, data: dict) -> str:
+    """Format a platform event as a human-readable fact for agent memory."""
+    ts = datetime.utcnow().strftime("%H:%M %d %b")
+    if event_type == "order.created":
+        return f"[{ts}] New order #{data.get('order_id','?')} placed at {data.get('restaurant_name','unknown restaurant')} — £{data.get('amount',0)/100:.2f}"
+    elif event_type == "order.status_changed":
+        return f"[{ts}] Order #{data.get('order_id','?')} status → {data.get('status','unknown')} (restaurant: {data.get('restaurant_name','?')})"
+    elif event_type == "restaurant.offline":
+        return f"[{ts}] ALERT: {data.get('restaurant_name','A restaurant')} went offline — {data.get('reason','no reason given')}"
+    elif event_type == "restaurant.onboarded":
+        return f"[{ts}] New restaurant onboarded: {data.get('restaurant_name','?')} in {data.get('location','?')}"
+    elif event_type == "driver.rejected":
+        return f"[{ts}] Driver {data.get('driver_name','?')} rejected delivery for order #{data.get('order_id','?')} — {data.get('reason','no reason')}"
+    elif event_type == "complaint.raised":
+        return f"[{ts}] Customer complaint: {data.get('complaint','?')} — order #{data.get('order_id','?')} at {data.get('restaurant_name','?')}"
+    elif event_type == "incident.opened":
+        return f"[{ts}] INCIDENT: {data.get('title','?')} — severity: {data.get('severity','unknown')}"
+    return f"[{ts}] Platform event: {event_type} — {str(data)[:200]}"
+
+def build_event_context() -> str:
+    """Build a context string of recent unseen events for agent awareness."""
+    unseen = [e for e in PENDING_EVENTS if not e["seen"]]
+    if not unseen:
+        return ""
+    lines = ["Recent platform events:"]
+    for e in unseen[-10:]:  # last 10 unseen
+        lines.append(f"  • {format_event_for_memory(e['type'], e['data'])}")
+        e["seen"] = True
+    return "\n".join(lines)
+
+def send_to_lovable(action: str, payload: dict) -> dict:
+    """Send an action command to the DirectOrder platform via Supabase edge function."""
+    if not LOVABLE_INBOUND_URL:
+        return {"error": "LOVABLE_INBOUND_URL not configured"}
+    try:
+        body     = json.dumps({"action": action, "payload": payload, "ts": datetime.utcnow().isoformat()})
+        ts_val   = str(int(time.time()))
+        signed   = f"{ts_val}.{body}"
+        sig      = hmac.new(HMAC_SECRET.encode(), signed.encode(), hashlib.sha256).hexdigest() if HMAC_SECRET else ""
+        headers  = {
+            "Content-Type":      "application/json",
+            "X-Orion-Signature": f"t={ts_val},v1={sig}",
+        }
+        r = requests.post(LOVABLE_INBOUND_URL, data=body, headers=headers, timeout=15)
+        logger.info("Lovable action sent: %s → %s", action, r.status_code)
+        return r.json() if r.ok else {"error": f"HTTP {r.status_code}"}
+    except Exception as e:
+        logger.error("Lovable send error: %s", e)
+        return {"error": str(e)}
+
+# ── Real Stripe data tools ─────────────────────────────────────────────────────
 def stripe_request(path: str, params: dict = None) -> dict:
     """Make an authenticated request to the Stripe API."""
     if not STRIPE_SECRET_KEY:
@@ -1104,7 +1188,11 @@ def chat_api():
         mem     = load_memory()
         mem["session_count"] = mem.get("session_count",0)+1
         mb      = build_memory_block(mem)
+        # Inject recent platform events so agents always know what's happening
+        event_ctx = build_event_context()
         sysp    = BASE_SYSTEM_PROMPT + (f"\n\n--- MEMORY ---\n{mb}\n--- END MEMORY ---" if mb else "")
+        if event_ctx:
+            sysp += f"\n\n--- LIVE PLATFORM EVENTS ---\n{event_ctx}\n--- END EVENTS ---"
         msgs    = bh if bh else mem.get("history",[])[-20:]
         client  = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
         sq      = None
@@ -1139,6 +1227,15 @@ def chat_api():
                 elif tu.name=="get_stripe_balance":
                     result=get_stripe_balance()
                     logger.info("Stripe balance: %s", result)
+                    tool_results.append({"type":"tool_result","tool_use_id":tu.id,"content":result})
+                elif tu.name=="send_platform_action":
+                    action  = tu.input.get("action","")
+                    payload = tu.input.get("payload",{})
+                    result  = send_to_lovable(action, payload)
+                    logger.info("Platform action %s: %s", action, result)
+                    tool_results.append({"type":"tool_result","tool_use_id":tu.id,"content":json.dumps(result)})
+                elif tu.name=="get_platform_events":
+                    result = build_event_context() or "No recent platform events."
                     tool_results.append({"type":"tool_result","tool_use_id":tu.id,"content":result})
             msgs.append({"role":"assistant","content":resp.content})
             msgs.append({"role":"user","content":tool_results})
@@ -1186,6 +1283,11 @@ def directorder_webhook():
     event_type = payload.get("type","unknown")
     logger.info("Event: %s",event_type)
     return jsonify({"status":"received","event":event_type,"timestamp":datetime.utcnow().isoformat()})
+
+@app.route("/platform/events")
+def platform_events():
+    """See recent platform events — useful for debugging the Lovable connection."""
+    return jsonify({"events": PENDING_EVENTS[-20:]})
 
 @app.route("/memory")
 def view_memory(): return jsonify(load_memory())
