@@ -1,1 +1,1 @@
-web: python webhook.py
+web: gunicorn webhook:app --bind 0.0.0.0:$PORT --workers 1 --timeout 120
