@@ -34,7 +34,53 @@ AGENT_VOICES = {
     "scout": "N2lVS1w4EtoT3dr4eOWO",   # Callum  — Transatlantic, intense (Intel)
 }
 
-# ── Memory ────────────────────────────────────────────────────────────────────
+# ── Celebration store ─────────────────────────────────────────────────────────
+# Stores pending payment celebrations so the frontend can collect them
+# even if it was closed when the payment arrived (catch-up on connect)
+import uuid as _uuid
+from collections import OrderedDict
+
+CELEBRATION_STORE = OrderedDict()   # payment_id → celebration dict
+CELEBRATED_IDS   = set()            # already-seen payment IDs (dedup)
+CELEBRATION_TTL  = 86400            # 24 hours
+
+def _prune_celebrations():
+    """Remove celebrations older than TTL."""
+    now = time.time()
+    expired = [k for k, v in CELEBRATION_STORE.items() if now - v["ts"] > CELEBRATION_TTL]
+    for k in expired:
+        del CELEBRATION_STORE[k]
+
+def tier_payment(amount_pence: int) -> str:
+    """Return small / medium / large based on amount in pence."""
+    if amount_pence >= 50000:   return "large"   # £500+
+    if amount_pence >= 5000:    return "medium"  # £50–£499
+    return "small"                               # under £50
+
+def make_celebration(payment_id: str, amount_pence: int, currency: str, label: str) -> dict:
+    symbol   = {"gbp": "£", "usd": "$", "eur": "€"}.get(currency.lower(), currency.upper() + " ")
+    amount_f = f"{amount_pence / 100:.2f}"
+    tier     = tier_payment(amount_pence)
+    messages = {
+        "small":  f"Revenue in. {symbol}{amount_f} just landed — DirectOrder is moving.",
+        "medium": f"Nice. {symbol}{amount_f} just hit the account. That's DirectOrder working exactly as it should.",
+        "large":  f"Big one. {symbol}{amount_f} — that's a serious order. DirectOrder is delivering.",
+    }
+    return {
+        "id":         str(_uuid.uuid4()),
+        "payment_id": payment_id,
+        "amount":     amount_pence,
+        "currency":   currency,
+        "symbol":     symbol,
+        "amount_f":   amount_f,
+        "label":      label,
+        "tier":       tier,
+        "message":    messages[tier],
+        "ts":         time.time(),
+        "seen":       False,
+    }
+
+# ── Memory ────────────────────────────────────────────────────────────────────────────────────────────────────
 MEMORY_PATH = Path("/tmp/orion_memory.json")
 MAX_HISTORY = 40
 MAX_FACTS   = 60
@@ -336,6 +382,97 @@ CHAT_PAGE = """<!DOCTYPE html>
       text-align: center; font-size: 8px; letter-spacing: 0.15em;
       color: #0d1e26; text-transform: uppercase; margin-top: 8px;
     }
+
+    /* ── Revenue celebration overlay ── */
+    #cel-overlay {
+      position: fixed; inset: 0; z-index: 100;
+      pointer-events: none; overflow: hidden;
+      display: none;
+    }
+    #cel-overlay.active { display: block; }
+
+    /* Radial flash behind orb */
+    #cel-flash {
+      position: absolute; top: 50%; left: 50%;
+      transform: translate(-50%, -50%) scale(0);
+      width: 200vw; height: 200vw;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(255,200,0,0.18) 0%, rgba(255,160,0,0.08) 40%, transparent 70%);
+      transition: none;
+    }
+    #cel-flash.pop {
+      animation: flash-pop 1.2s ease-out forwards;
+    }
+    @keyframes flash-pop {
+      0%   { transform: translate(-50%,-50%) scale(0); opacity: 1; }
+      30%  { transform: translate(-50%,-50%) scale(0.6); opacity: 0.9; }
+      100% { transform: translate(-50%,-50%) scale(1.4); opacity: 0; }
+    }
+
+    /* Amount hero text */
+    #cel-amount {
+      position: absolute; top: 38%; left: 50%;
+      transform: translate(-50%, 0) scale(0.6);
+      font-family: 'Inter', system-ui, sans-serif;
+      font-weight: 200;
+      letter-spacing: 0.05em;
+      color: #fff;
+      text-shadow: 0 0 40px rgba(255,200,0,0.8), 0 0 80px rgba(255,160,0,0.4);
+      opacity: 0;
+      white-space: nowrap;
+      pointer-events: none;
+    }
+    #cel-amount.show {
+      animation: amount-rise 2.8s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+    @keyframes amount-rise {
+      0%   { opacity: 0; transform: translate(-50%, 20px) scale(0.7); }
+      15%  { opacity: 1; transform: translate(-50%, 0)    scale(1.05); }
+      70%  { opacity: 1; transform: translate(-50%, -10px) scale(1); }
+      100% { opacity: 0; transform: translate(-50%, -40px) scale(0.9); }
+    }
+
+    /* Tier badge below amount */
+    #cel-badge {
+      position: absolute; top: 52%; left: 50%;
+      transform: translateX(-50%);
+      font-size: 11px; letter-spacing: 0.25em; text-transform: uppercase;
+      color: rgba(255,200,80,0.7); font-weight: 300;
+      opacity: 0; pointer-events: none;
+    }
+    #cel-badge.show {
+      animation: badge-fade 2.8s ease forwards;
+    }
+    @keyframes badge-fade {
+      0%,10% { opacity: 0; } 20%,65% { opacity: 1; } 100% { opacity: 0; }
+    }
+
+    /* Particle canvas */
+    #cel-canvas {
+      position: absolute; inset: 0;
+      width: 100%; height: 100%;
+      pointer-events: none;
+    }
+
+    /* Shockwave rings */
+    .shock-ring {
+      position: absolute; top: 50%; left: 50%;
+      border-radius: 50%;
+      border: 1px solid rgba(255,200,0,0.6);
+      transform: translate(-50%, -50%) scale(0);
+      animation: shock 1.4s ease-out forwards;
+    }
+    @keyframes shock {
+      0%   { transform: translate(-50%,-50%) scale(0);   opacity: 0.8; }
+      100% { transform: translate(-50%,-50%) scale(3.5); opacity: 0; }
+    }
+
+    /* Reduced motion */
+    @media (prefers-reduced-motion: reduce) {
+      #cel-flash.pop, #cel-amount.show, #cel-badge.show, .shock-ring {
+        animation-duration: 0.1s !important;
+      }
+    }
   </style>
 </head>
 <body>
@@ -380,6 +517,14 @@ CHAT_PAGE = """<!DOCTYPE html>
       <div style="width:34px"></div>
     </div>
     <div id="mic-hint">Tap mic to speak to Orion</div>
+  </div>
+
+  <!-- Revenue celebration overlay -->
+  <div id="cel-overlay">
+    <canvas id="cel-canvas"></canvas>
+    <div id="cel-flash"></div>
+    <div id="cel-amount"></div>
+    <div id="cel-badge"></div>
   </div>
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
@@ -983,6 +1128,203 @@ CHAT_PAGE = """<!DOCTYPE html>
     });
 
     setState('idle');
+
+    // ── Revenue celebration system ─────────────────────────────────────────
+    const celOverlay  = document.getElementById('cel-overlay');
+    const celFlash    = document.getElementById('cel-flash');
+    const celAmount   = document.getElementById('cel-amount');
+    const celBadge    = document.getElementById('cel-badge');
+    const celCanvas   = document.getElementById('cel-canvas');
+    const celCtx      = celCanvas ? celCanvas.getContext('2d') : null;
+    let   celActive   = false;
+    let   celQueue    = [];
+    let   seenCelIds  = new Set(JSON.parse(localStorage.getItem('orion_cel_seen') || '[]'));
+
+    function saveSeen() {
+      // Keep only last 200 IDs
+      const arr = [...seenCelIds].slice(-200);
+      try { localStorage.setItem('orion_cel_seen', JSON.stringify(arr)); } catch(e) {}
+    }
+
+    // Tier config
+    const TIERS = {
+      small:  { particles: 35,  size: [3,6],   dur: 1800, fontSize: '42px', badge: 'Payment received' },
+      medium: { particles: 80,  size: [4,9],   dur: 2600, fontSize: '58px', badge: 'Revenue in'       },
+      large:  { particles: 160, size: [5,13],  dur: 3400, fontSize: '72px', badge: '🔥 Big sale'      },
+    };
+
+    // Particle system
+    let particles = [];
+
+    function spawnParticles(tier) {
+      const cfg = TIERS[tier];
+      const W = celCanvas.width, H = celCanvas.height;
+      const cx = W / 2, cy = H / 2;
+      particles = [];
+      for (let i = 0; i < cfg.particles; i++) {
+        const angle = Math.random() * Math.PI * 2;
+        const speed = 2 + Math.random() * (tier === 'large' ? 8 : tier === 'medium' ? 6 : 4);
+        const size  = cfg.size[0] + Math.random() * (cfg.size[1] - cfg.size[0]);
+        const hue   = 35 + Math.random() * 30; // gold to orange
+        particles.push({
+          x: cx, y: cy,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed - 2,
+          size, hue,
+          alpha: 1,
+          decay: 0.012 + Math.random() * 0.015,
+          gravity: 0.12 + Math.random() * 0.08,
+        });
+      }
+    }
+
+    function animateParticles() {
+      if (!celCtx || particles.length === 0) return;
+      celCtx.clearRect(0, 0, celCanvas.width, celCanvas.height);
+      let alive = false;
+      particles.forEach(p => {
+        if (p.alpha <= 0) return;
+        alive = true;
+        p.x  += p.vx;
+        p.y  += p.vy;
+        p.vy += p.gravity;
+        p.alpha -= p.decay;
+        celCtx.save();
+        celCtx.globalAlpha = Math.max(0, p.alpha);
+        celCtx.fillStyle   = `hsl(${p.hue}, 95%, 65%)`;
+        celCtx.shadowColor = `hsl(${p.hue}, 95%, 65%)`;
+        celCtx.shadowBlur  = p.size * 2;
+        celCtx.beginPath();
+        celCtx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        celCtx.fill();
+        celCtx.restore();
+      });
+      if (alive) requestAnimationFrame(animateParticles);
+      else celCtx.clearRect(0, 0, celCanvas.width, celCanvas.height);
+    }
+
+    function addShockRings(tier) {
+      const count = tier === 'large' ? 3 : tier === 'medium' ? 2 : 1;
+      const size  = tier === 'large' ? '80vw' : '60vw';
+      for (let i = 0; i < count; i++) {
+        setTimeout(() => {
+          const ring = document.createElement('div');
+          ring.className = 'shock-ring';
+          ring.style.width  = size;
+          ring.style.height = size;
+          ring.style.animationDelay = '0s';
+          celOverlay.appendChild(ring);
+          setTimeout(() => ring.remove(), 1500);
+        }, i * 220);
+      }
+    }
+
+    function orbCelebrate(tier) {
+      // Cosmetic only — flare the orb gold without entering real speaking state
+      const saved = { wC: ts.wC, wO: ts.wO, h1: ts.h1, h2: ts.h2, h3: ts.h3 };
+      const intensity = { small: 1, medium: 1.4, large: 2 }[tier];
+      ts.wC  = 0xffcc00;
+      ts.wO  = Math.min(0.95, 0.65 * intensity);
+      ts.h1  = Math.min(0.6,  0.35 * intensity);
+      ts.h2  = Math.min(0.4,  0.20 * intensity);
+      ts.h3  = Math.min(0.25, 0.12 * intensity);
+      cs.amp = 0.55 * intensity;
+      cs.sp  = 3.5;
+      const dur = TIERS[tier].dur;
+      // Restore after animation
+      setTimeout(() => {
+        ts.wC = saved.wC; ts.wO = saved.wO;
+        ts.h1 = saved.h1; ts.h2 = saved.h2; ts.h3 = saved.h3;
+      }, dur);
+    }
+
+    async function runCelebration(cel) {
+      if (celActive) { celQueue.push(cel); return; }
+      celActive = true;
+      const tier = cel.tier || 'small';
+      const cfg  = TIERS[tier];
+
+      // Resize particle canvas
+      celCanvas.width  = window.innerWidth;
+      celCanvas.height = window.innerHeight;
+
+      // Show overlay
+      celOverlay.classList.add('active');
+
+      // Flash
+      celFlash.className = '';
+      void celFlash.offsetWidth;
+      celFlash.className = 'pop';
+
+      // Shock rings
+      addShockRings(tier);
+
+      // Amount text
+      celAmount.style.fontSize = cfg.fontSize;
+      celAmount.textContent = `+${cel.symbol}${cel.amount_f}`;
+      celAmount.className = '';
+      void celAmount.offsetWidth;
+      celAmount.className = 'show';
+
+      // Badge
+      celBadge.textContent = cfg.badge;
+      celBadge.className = '';
+      void celBadge.offsetWidth;
+      celBadge.className = 'show';
+
+      // Particles
+      spawnParticles(tier);
+      animateParticles();
+
+      // Orb flare (cosmetic only)
+      orbCelebrate(tier);
+
+      // Prism speaks the celebration
+      await fetchAndQueueTurn(cel.message, 'prism');
+      if (audioQueue.length && !audioPlaying) playNext();
+
+      // Clean up after animation
+      setTimeout(() => {
+        celOverlay.classList.remove('active');
+        celFlash.className = '';
+        celAmount.className = '';
+        celBadge.className = '';
+        particles = [];
+        celActive = false;
+        // Play next queued celebration if any
+        if (celQueue.length) {
+          setTimeout(() => runCelebration(celQueue.shift()), 600);
+        }
+      }, cfg.dur + 400);
+    }
+
+    // Poll for pending celebrations (catch-up on connect)
+    async function pollCelebrations() {
+      try {
+        const res  = await fetch(`${BACKEND}/celebrations/pending`);
+        const data = await res.json();
+        const cels = (data.celebrations || []).filter(c => !seenCelIds.has(c.id));
+        if (cels.length === 0) return;
+        // Mark all as seen immediately to prevent double-celebration
+        cels.forEach(c => seenCelIds.add(c.id));
+        saveSeen();
+        // Play sound only once for a burst — queue visuals for all
+        if (cels.length > 1) {
+          // Play most recent fully, show amount-only for rest
+          runCelebration(cels[0]);
+          cels.slice(1).forEach(c => {
+            celQueue.push({ ...c, message: null }); // skip voice for burst
+          });
+        } else {
+          runCelebration(cels[0]);
+        }
+      } catch(e) { /* silent */ }
+    }
+
+    // Poll on load (catch-up) and every 30s (live delivery fallback)
+    pollCelebrations();
+    setInterval(pollCelebrations, 30000);
+
   })();
   </script>
 </body>
@@ -1147,6 +1489,114 @@ def view_memory(): return jsonify(load_memory())
 def clear_memory():
     save_memory({"history":[],"facts":[],"session_count":0})
     return jsonify({"status":"Memory cleared."})
+
+@app.route("/stripe/webhook", methods=["POST"])
+def stripe_webhook():
+    """
+    Receive Stripe payment_intent.succeeded events.
+    Add this URL in Stripe Dashboard → Webhooks:
+      https://orion-production-21df.up.railway.app/stripe/webhook
+    Events to send: payment_intent.succeeded
+    """
+    payload   = request.data
+    sig_header= request.headers.get("Stripe-Signature", "")
+
+    # Verify Stripe signature if secret is set
+    if STRIPE_WEBHOOK_SECRET:
+        try:
+            import hmac as _hmac, hashlib as _hl
+            parts     = {}
+            for item in sig_header.split(","):
+                k, v  = item.split("=", 1)
+                parts.setdefault(k, []).append(v)
+            ts    = parts.get("t", ["0"])[0]
+            sigs  = parts.get("v1", [])
+            signed= f"{ts}.{payload.decode()}"
+            exp   = _hmac.new(
+                STRIPE_WEBHOOK_SECRET.encode(),
+                signed.encode(), _hl.sha256
+            ).hexdigest()
+            if not any(_hmac.compare_digest(exp, s) for s in sigs):
+                logger.warning("Stripe signature mismatch")
+                return jsonify({"error": "Invalid signature"}), 400
+            if abs(time.time() - int(ts)) > 300:
+                return jsonify({"error": "Timestamp too old"}), 400
+        except Exception as e:
+            logger.error("Stripe sig error: %s", e)
+            return jsonify({"error": "Signature error"}), 400
+
+    try:
+        event = request.get_json(force=True)
+    except Exception:
+        return jsonify({"error": "Bad JSON"}), 400
+
+    event_type = event.get("type", "")
+    logger.info("Stripe event: %s", event_type)
+
+    if event_type == "payment_intent.succeeded":
+        pi = event.get("data", {}).get("object", {})
+        payment_id = pi.get("id", "")
+        amount     = pi.get("amount_received", pi.get("amount", 0))
+        currency   = pi.get("currency", "gbp")
+        status     = pi.get("status", "")
+        # Only real captured payments
+        if status == "succeeded" and amount > 0 and payment_id:
+            if payment_id not in CELEBRATED_IDS:
+                CELEBRATED_IDS.add(payment_id)
+                _prune_celebrations()
+                # Try to get customer label from metadata or description
+                meta  = pi.get("metadata", {})
+                label = (
+                    meta.get("customer_name") or
+                    meta.get("restaurant_name") or
+                    pi.get("description") or
+                    "Customer"
+                )
+                cel = make_celebration(payment_id, amount, currency, label)
+                CELEBRATION_STORE[payment_id] = cel
+                logger.info("Celebration queued: %s %s%.2f tier=%s",
+                            payment_id, cel["symbol"], amount/100, cel["tier"])
+
+    return jsonify({"received": True})
+
+
+@app.route("/celebrations/pending", methods=["GET"])
+def celebrations_pending():
+    """
+    Frontend polls this on load and after reconnect to catch any
+    celebrations it missed while the screen was closed.
+    Returns unseen celebrations (max 5 most recent).
+    """
+    _prune_celebrations()
+    unseen = [
+        v for v in CELEBRATION_STORE.values()
+        if not v["seen"]
+    ]
+    # Most recent first, cap at 5
+    unseen.sort(key=lambda x: x["ts"], reverse=True)
+    unseen = unseen[:5]
+    # Mark as seen
+    for c in unseen:
+        CELEBRATION_STORE[c["payment_id"]]["seen"] = True
+    return jsonify({"celebrations": unseen})
+
+
+@app.route("/celebrations/test", methods=["POST"])
+def celebrations_test():
+    """
+    Fire a test celebration — useful for verifying the UI without
+    needing a real Stripe payment.
+    POST body: {"amount": 12500, "tier": "medium"}  (amount in pence)
+    """
+    data   = request.get_json() or {}
+    amount = data.get("amount", 9999)
+    label  = data.get("label", "Test Customer")
+    test_id = f"test_{int(time.time())}"
+    cel = make_celebration(test_id, amount, "gbp", label)
+    cel["seen"] = False
+    CELEBRATION_STORE[test_id] = cel
+    return jsonify({"queued": cel})
+
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 8080))
