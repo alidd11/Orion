@@ -138,8 +138,11 @@ CHAT_PAGE = """<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
   <meta name="theme-color" content="#030307">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Orion">
   <title>Orion</title>
   <style>
     @import url('https://fonts.googleapis.com/css2?family=Inter:wght@200;300;400&display=swap');
@@ -147,8 +150,16 @@ CHAT_PAGE = """<!DOCTYPE html>
     html, body { width: 100%; height: 100%; overflow: hidden; background: #030307; }
     body { font-family: 'Inter', system-ui, sans-serif; color: #8adde8; }
 
-    #bg-canvas  { position: fixed; inset: 0; z-index: 0; }
-    #orb-canvas { position: fixed; inset: 0; z-index: 1; pointer-events: none; }
+    #bg-canvas  {
+      position: fixed; top: 0; left: 0;
+      width: 100vw; height: 100vh; height: 100dvh;
+      z-index: 0;
+    }
+    #orb-canvas {
+      position: fixed; top: 0; left: 0;
+      width: 100vw; height: 100vh; height: 100dvh;
+      z-index: 1; pointer-events: none;
+    }
     #agent-labels { position: fixed; inset: 0; z-index: 3; pointer-events: none; }
 
     /* Agent labels — tiny dot + text */
@@ -328,6 +339,11 @@ CHAT_PAGE = """<!DOCTYPE html>
   </style>
 </head>
 <body>
+  <!-- Silent WAV primes iOS audio gesture on page load -->
+  <audio id="tts-player" playsinline webkit-playsinline preload="auto"
+    src="data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAAAA==">
+  </audio>
+
   <canvas id="bg-canvas"></canvas>
   <canvas id="orb-canvas"></canvas>
   <div id="agent-labels"></div>
@@ -425,7 +441,7 @@ CHAT_PAGE = """<!DOCTYPE html>
     const renderer  = new THREE.WebGLRenderer({ canvas: orbCanvas, antialias: true, alpha: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.setClearColor(0x000000, 0);
-    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setSize(window.innerWidth, window.innerHeight, false);
 
     const scene  = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 100);
@@ -685,7 +701,7 @@ CHAT_PAGE = """<!DOCTYPE html>
     animate();
 
     window.addEventListener('resize', () => {
-      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.setSize(window.innerWidth, window.innerHeight, false);
       camera.aspect = window.innerWidth / window.innerHeight;
       camera.updateProjectionMatrix(); initBg();
     });
@@ -704,17 +720,32 @@ CHAT_PAGE = """<!DOCTYPE html>
     let currentAudio   = null;
     let hasMessages    = false;
 
-    // ── iOS-safe audio queue ─────────────────────────────────────────────
-    // iOS blocks play() after any await. Fix: fetch all audio blobs in
-    // parallel, queue them, then play back-to-back via onended callbacks.
-    // play() is only ever called from onended or a direct tap — never after await.
-    const audioEl = document.createElement('audio');
-    audioEl.setAttribute('playsinline', '');
-    audioEl.setAttribute('webkit-playsinline', '');
-    document.body.appendChild(audioEl);
-
+    // ── iOS-safe audio system (Trillion pattern) ─────────────────────────
+    // Lesson 1: prime <audio> with silent WAV synchronously in first tap
+    //           so iOS grants permanent play() permission for page lifetime
+    // Lesson 2: play() after await = NotAllowedError on iOS
+    //           Fix: fetch all blobs first, THEN call play() synchronously
+    // Lesson 3: use <audio> not AudioContext for audible output —
+    //           respects silent switch correctly
+    const audioEl = document.getElementById('tts-player');
+    let audioCtx  = null;
+    let analyser  = null;
     let audioQueue   = [];
     let audioPlaying = false;
+    let audioUnlocked = false;
+
+    function unlockAudio() {
+      if (audioUnlocked) return;
+      // Synchronous play() inside tap handler = permanent iOS unlock
+      audioEl.play().then(() => { audioEl.pause(); audioUnlocked = true; }).catch(() => {});
+      // Create AudioContext for orb reactivity (resume if suspended)
+      if (!audioCtx) {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 256;
+      }
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+    }
 
     function playNext() {
       if (!audioQueue.length) {
@@ -726,18 +757,34 @@ CHAT_PAGE = """<!DOCTYPE html>
       const item = audioQueue.shift();
       setActiveAgent(item.agentId);
       setSpeaking(true, item.agentId);
-      audioEl.src = item.url;
-      audioEl.load();
+
+      // Audible path: <audio> element (respects silent switch correctly)
+      const blob = new Blob([item.bytes], { type: 'audio/mpeg' });
+      const url  = URL.createObjectURL(blob);
+      audioEl.src = url;
       audioEl.onended = () => {
-        URL.revokeObjectURL(item.url);
-        setTimeout(playNext, 350);
+        URL.revokeObjectURL(url);
+        setTimeout(playNext, 380);
       };
       audioEl.onerror = () => {
-        URL.revokeObjectURL(item.url);
+        URL.revokeObjectURL(url);
         setTimeout(playNext, 200);
       };
+      // Synchronous play() — safe because we fetched bytes BEFORE this call
       const p = audioEl.play();
       if (p) p.catch(e => { console.warn('play:', e); playNext(); });
+
+      // Analysis path: decode clone for orb reactivity (no audible output)
+      if (audioCtx && analyser) {
+        try {
+          audioCtx.decodeAudioData(item.bytes.slice(0), buf => {
+            const src = audioCtx.createBufferSource();
+            src.buffer = buf;
+            src.connect(analyser); // NOT connected to destination — silent
+            src.start();
+          });
+        } catch(e) {}
+      }
     }
 
     async function fetchAndQueueTurn(text, agentId) {
@@ -748,8 +795,9 @@ CHAT_PAGE = """<!DOCTYPE html>
           body: JSON.stringify({ text, agent_id: agentId || 'orion' }),
         });
         if (!res.ok) return;
-        const blob = await res.blob();
-        audioQueue.push({ url: URL.createObjectURL(blob), agentId, text });
+        // Store raw ArrayBuffer — we need it for both audio paths
+        const bytes = await res.arrayBuffer();
+        audioQueue.push({ bytes, agentId, text });
       } catch(e) { console.warn('fetchAudio:', e); }
     }
 
@@ -858,7 +906,7 @@ CHAT_PAGE = """<!DOCTYPE html>
     }
 
     micBtn.addEventListener('click', () => {
-      unlockAudio(); // ensure audio context unlocked on tap
+      unlockAudio(); // prime iOS audio — must be synchronous in tap handler
       if (!rec) { addMsg('orion', 'Voice requires Chrome or Safari.', 'relay'); return; }
       if (isRecording) {
         const text = accumulatedTranscript.trim();
@@ -925,6 +973,8 @@ CHAT_PAGE = """<!DOCTYPE html>
     }
 
     sendBtn.addEventListener('click', () => { unlockAudio(); sendMsg(inputEl.value); });
+    // Also unlock on any body touch — belt and braces for iOS
+    document.addEventListener('touchstart', unlockAudio, { once: true });
     inputEl.addEventListener('keydown', e => {
       if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMsg(inputEl.value); }
     });
