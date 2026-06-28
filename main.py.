@@ -68,4 +68,3 @@ def run_text_loop() -> None:
             tools=get_schemas() or None,
             model=model,
             max_tokens=max_tokens,
-        
