@@ -228,7 +228,7 @@ CHAT_PAGE = """
   <div id="messages">
     <div class="msg orion">
       <div class="dot">O</div>
-      <div class="bubble">Good to have you. I'm Orion — running point on DirectOrder.uk.\n\nWhat do you need?</div>
+      <div class="bubble">Good to have you. I am Orion, running point on DirectOrder.uk. What do you need?</div>
     </div>
   </div>
 
@@ -244,7 +244,7 @@ CHAT_PAGE = """
   </div>
 
   <div id="inputbar">
-    <button id="micbtn" title="Hold to speak">🎤</button>
+    <button id="micbtn" title="Tap to speak">🎤</button>
     <input id="input" placeholder="Talk to Orion..." />
     <button id="send">Send</button>
   </div>
@@ -257,8 +257,64 @@ CHAT_PAGE = """
     const speaking = document.getElementById('speaking');
     const micbtn = document.getElementById('micbtn');
     const history = [];
-    let mediaRecorder, audioChunks = [], isRecording = false;
+    let isRecording = false;
     let currentAudio = null;
+
+    const recognition = ('webkitSpeechRecognition' in window || 'SpeechRecognition' in window)
+      ? new (window.SpeechRecognition || window.webkitSpeechRecognition)()
+      : null;
+
+    if (recognition) {
+      recognition.lang = 'en-GB';
+      recognition.continuous = false;
+      recognition.interimResults = false;
+
+      recognition.onresult = async (e) => {
+        const text = e.results[0][0].transcript;
+        micbtn.classList.remove('recording');
+        micbtn.textContent = '🎤';
+        isRecording = false;
+        await sendMessage(text, true);
+      };
+
+      recognition.onerror = () => {
+        micbtn.classList.remove('recording');
+        micbtn.textContent = '🎤';
+        isRecording = false;
+        addMessage('orion', 'Could not hear that clearly. Please try again.');
+      };
+
+      recognition.onend = () => {
+        if (isRecording) {
+          micbtn.classList.remove('recording');
+          micbtn.textContent = '🎤';
+          isRecording = false;
+        }
+      };
+    }
+
+    micbtn.addEventListener('click', () => {
+      if (!recognition) {
+        addMessage('orion', 'Voice not supported in this browser. Please use Chrome or Safari.');
+        return;
+      }
+      if (isRecording) {
+        recognition.stop();
+        isRecording = false;
+        micbtn.classList.remove('recording');
+        micbtn.textContent = '🎤';
+      } else {
+        if (currentAudio) {
+          currentAudio.pause();
+          currentAudio = null;
+          speaking.style.display = 'none';
+        }
+        recognition.start();
+        isRecording = true;
+        micbtn.classList.add('recording');
+        micbtn.textContent = '⏹';
+      }
+    });
 
     function addMessage(role, text) {
       const div = document.createElement('div');
@@ -268,7 +324,6 @@ CHAT_PAGE = """
         : `<div class="dot">O</div><div class="bubble">${text}</div>`;
       messages.appendChild(div);
       messages.scrollTop = messages.scrollHeight;
-      return div;
     }
 
     async function speakReply(text) {
@@ -291,13 +346,16 @@ CHAT_PAGE = """
         currentAudio.play();
       } catch(e) {
         speaking.style.display = 'none';
-        console.error('Speech error:', e);
       }
     }
 
     async function sendMessage(text, isVoice = false) {
       if (!text.trim()) return;
-      if (currentAudio) { currentAudio.pause(); currentAudio = null; speaking.style.display = 'none'; }
+      if (currentAudio) {
+        currentAudio.pause();
+        currentAudio = null;
+        speaking.style.display = 'none';
+      }
       input.value = '';
       sendBtn.disabled = true;
       addMessage('user', text);
@@ -319,55 +377,17 @@ CHAT_PAGE = """
         if (isVoice || data.speak) await speakReply(reply);
       } catch(e) {
         typing.style.display = 'none';
-        addMessage('orion', 'Connection error. Try again.');
+        addMessage('orion', 'Connection error. Please try again.');
       }
       sendBtn.disabled = false;
     }
 
-    // Voice recording
-    micbtn.addEventListener('click', async () => {
-      if (isRecording) {
-        mediaRecorder.stop();
-        isRecording = false;
-        micbtn.classList.remove('recording');
-        micbtn.textContent = '🎤';
-        return;
-      }
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        mediaRecorder = new MediaRecorder(stream);
-        audioChunks = [];
-        mediaRecorder.ondataavailable = e => audioChunks.push(e.data);
-        mediaRecorder.onstop = async () => {
-          stream.getTracks().forEach(t => t.stop());
-          const blob = new Blob(audioChunks, { type: 'audio/webm' });
-          const formData = new FormData();
-          formData.append('audio', blob, 'voice.webm');
-          micbtn.textContent = '⏳';
-          micbtn.disabled = true;
-          try {
-            const res = await fetch('/transcribe', { method: 'POST', body: formData });
-            const data = await res.json();
-            if (data.text) await sendMessage(data.text, true);
-            else addMessage('orion', 'Could not hear that clearly. Try again.');
-          } catch(e) {
-            addMessage('orion', 'Transcription failed. Try again.');
-          }
-          micbtn.textContent = '🎤';
-          micbtn.disabled = false;
-        };
-        mediaRecorder.start();
-        isRecording = true;
-        micbtn.classList.add('recording');
-        micbtn.textContent = '⏹';
-      } catch(e) {
-        addMessage('orion', 'Microphone access denied. Please allow mic access and try again.');
-      }
-    });
-
     sendBtn.onclick = () => sendMessage(input.value);
     input.addEventListener('keydown', e => {
-      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(input.value); }
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        sendMessage(input.value);
+      }
     });
   </script>
 </body>
@@ -429,29 +449,6 @@ def chat_api():
     except Exception as e:
         logger.error("Chat error: %s", e)
         return jsonify({"reply": f"Error: {str(e)}"})
-
-
-@app.route("/transcribe", methods=["POST"])
-def transcribe():
-    if not ANTHROPIC_API_KEY:
-        return jsonify({"text": None, "error": "No API key"})
-    try:
-        audio_file = request.files.get("audio")
-        if not audio_file:
-            return jsonify({"text": None, "error": "No audio"})
-        # Use OpenAI Whisper for transcription
-        resp = requests.post(
-            "https://api.openai.com/v1/audio/transcriptions",
-            headers={"Authorization": f"Bearer {os.environ.get('OPENAI_API_KEY', '')}"},
-            files={"file": ("voice.webm", audio_file.read(), "audio/webm")},
-            data={"model": "whisper-1"},
-            timeout=30,
-        )
-        result = resp.json()
-        return jsonify({"text": result.get("text")})
-    except Exception as e:
-        logger.error("Transcribe error: %s", e)
-        return jsonify({"text": None, "error": str(e)})
 
 
 @app.route("/speak", methods=["POST"])
