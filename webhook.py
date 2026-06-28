@@ -403,7 +403,7 @@ CHAT_PAGE = """<!DOCTYPE html>
     function setState(name){
       if(!STATES[name])return;csn=name;ts={...STATES[name]};
       wColTgt.setHex(ts.wC);nebulaHT=ts.nh;nebulaLT=ts.nl;
-      stateEl.textContent={idle:'Standing by',listening:'Listening\u2026',processing:'Processing\u2026',speaking:'Speaking',error:'Error'}[name]||name;
+      stateEl.textContent={idle:'Standing by',listening:'Listening&#8230;',processing:'Processing&#8230;',speaking:'Speaking',error:'Error'}[name]||name;
     }
     let activeId='atlas';
     function setActiveAgent(id){
@@ -559,7 +559,7 @@ CHAT_PAGE = """<!DOCTYPE html>
     const rec=SR?new SR():null;
     if(rec){
       rec.lang='en-GB';rec.continuous=true;rec.interimResults=true;
-      rec.onstart=()=>{isRecording=true;accTx='';finalTx='';micBtn.classList.add('recording');micBtn.textContent='\u23f9';setState('listening');centreEl.style.opacity='.3';hintEl.style.opacity='0';};
+      rec.onstart=()=>{isRecording=true;accTx='';finalTx='';micBtn.classList.add('recording');micBtn.textContent='&#9209;';setState('listening');centreEl.style.opacity='.3';hintEl.style.opacity='0';};
       rec.onresult=e=>{
         let interim='';finalTx='';
         for(let i=0;i<e.results.length;i++){
@@ -567,7 +567,7 @@ CHAT_PAGE = """<!DOCTYPE html>
           else interim+=e.results[i][0].transcript;
         }
         accTx=(finalTx+interim).trim();
-        if(accTx)centreLabel.textContent=accTx.length>40?'\u2026'+accTx.slice(-40):accTx;
+        if(accTx)centreLabel.textContent=accTx.length>40?'&#8230;'+accTx.slice(-40):accTx;
         clearTimeout(silenceTimer);
         if(finalTx.trim())silenceTimer=setTimeout(()=>{if(isRecording&&accTx.trim()){const t=accTx.trim();stopRec();sendMsg(t,true);}},2500);
       };
@@ -577,7 +577,7 @@ CHAT_PAGE = """<!DOCTYPE html>
 
     function stopRec(){
       isRecording=false;clearTimeout(silenceTimer);
-      micBtn.classList.remove('recording');micBtn.textContent='\ud83c\udf99';
+      micBtn.classList.remove('recording');micBtn.textContent='&#127908;';
       centreLabel.textContent='Tap to speak';
       if(csn==='listening')setState('idle');
       if(!hasMessages){centreEl.style.opacity='1';hintEl.style.opacity='1';}
