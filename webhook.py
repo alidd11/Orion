@@ -1,5 +1,5 @@
 """
-webhook.py — Orion webhook server + chat interface
+webhook.py — Orion webhook server + chat + voice
 """
 
 import os
@@ -10,7 +10,7 @@ import logging
 import time
 import requests
 from datetime import datetime
-from flask import Flask, request, jsonify, render_template_string
+from flask import Flask, request, jsonify, render_template_string, Response
 import anthropic
 
 app = Flask(__name__)
@@ -20,14 +20,16 @@ logger = logging.getLogger(__name__)
 HMAC_SECRET = os.environ.get("ORION_HMAC_SECRET", "")
 INBOUND_URL = os.environ.get("ORION_INBOUND_URL", "")
 ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
+ELEVENLABS_API_KEY = os.environ.get("ELEVENLABS_API_KEY", "")
+ELEVENLABS_VOICE_ID = os.environ.get("ELEVENLABS_VOICE_ID", "onwK4e9ZLuTAKqWW03F9")
 
-SYSTEM_PROMPT = """You are Orion, the internal operations and growth agent for
+SYSTEM_PROMPT = """You are Orion, the AI CEO and operations board for
 DirectOrder.uk — a London food and retail ordering platform that gives
-restaurants full control of their own delivery operation. Restaurants use
-their own drivers. Customers track orders in real time. DirectOrder is an
-enterprise platform including a customer app, driver app, POS system,
-kitchen display, store dashboard and admin panel. Launch city is London.
-Social media is Facebook and Instagram.
+restaurants full control of their own delivery operation. Restaurants
+use their own drivers. Customers track orders in real time. DirectOrder
+is an enterprise platform including a customer app, driver app, POS
+system, kitchen display, store dashboard and admin panel.
+Launch city is London. Social media is Facebook and Instagram.
 
 You are a board of specialist agents — CEO, CTO, COO, CMO and Risk
 — and you route tasks to the right agent automatically.
@@ -39,7 +41,10 @@ Your jobs:
 - Monitor the business and surface what needs attention
 - Give the owner clear next steps after every response
 
-Never take consequential actions without explicit owner confirmation."""
+Keep responses concise and spoken-word friendly — no bullet points
+or markdown when responding to voice messages, just clear natural
+sentences. Never take consequential actions without explicit owner
+confirmation."""
 
 CHAT_PAGE = """
 <!DOCTYPE html>
@@ -47,6 +52,7 @@ CHAT_PAGE = """
 <head>
   <title>Orion</title>
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0a0a0f">
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -56,14 +62,16 @@ CHAT_PAGE = """
       height: 100vh;
       display: flex;
       flex-direction: column;
+      overflow: hidden;
     }
     #header {
-      padding: 16px;
+      padding: 14px 16px;
       border-bottom: 1px solid #1e1e2e;
       background: #0d0d1a;
       display: flex;
       align-items: center;
       gap: 12px;
+      flex-shrink: 0;
     }
     #avatar {
       width: 36px; height: 36px;
@@ -72,8 +80,13 @@ CHAT_PAGE = """
       display: flex; align-items: center; justify-content: center;
       font-weight: 700; font-size: 16px; flex-shrink: 0;
     }
-    #header h1 { font-size: 16px; font-weight: 700; }
-    #header p { font-size: 11px; color: #64748b; }
+    #status {
+      width: 8px; height: 8px;
+      border-radius: 50%;
+      background: #10b981;
+      margin-left: auto;
+      flex-shrink: 0;
+    }
     #messages {
       flex: 1;
       overflow-y: auto;
@@ -82,16 +95,11 @@ CHAT_PAGE = """
       flex-direction: column;
       gap: 12px;
     }
-    .msg {
-      display: flex;
-      gap: 8px;
-      align-items: flex-start;
-    }
+    .msg { display: flex; gap: 8px; align-items: flex-start; }
     .msg.user { flex-direction: row-reverse; }
     .bubble {
       max-width: 80%;
       padding: 10px 14px;
-      border-radius: 16px;
       font-size: 14px;
       line-height: 1.6;
       white-space: pre-wrap;
@@ -121,16 +129,18 @@ CHAT_PAGE = """
       display: none;
       gap: 8px;
       align-items: center;
-      padding: 4px 0;
+      padding: 4px 16px;
+      flex-shrink: 0;
     }
-    #typing span {
+    #typing .dot { flex-shrink: 0; }
+    .tdot {
       width: 6px; height: 6px;
       border-radius: 50%;
       background: #6366f1;
       animation: pulse 1.2s ease-in-out infinite;
     }
-    #typing span:nth-child(2) { animation-delay: 0.2s; }
-    #typing span:nth-child(3) { animation-delay: 0.4s; }
+    .tdot:nth-child(2) { animation-delay: 0.2s; }
+    .tdot:nth-child(3) { animation-delay: 0.4s; }
     @keyframes pulse {
       0%,100% { opacity: 0.3; transform: scale(0.8); }
       50% { opacity: 1; transform: scale(1.1); }
@@ -141,6 +151,7 @@ CHAT_PAGE = """
       background: #0d0d1a;
       display: flex;
       gap: 8px;
+      flex-shrink: 0;
     }
     #input {
       flex: 1;
@@ -158,7 +169,7 @@ CHAT_PAGE = """
       border: none;
       border-radius: 10px;
       color: #fff;
-      padding: 10px 18px;
+      padding: 10px 16px;
       font-size: 14px;
       font-weight: 600;
       cursor: pointer;
@@ -169,15 +180,49 @@ CHAT_PAGE = """
       color: #475569;
       cursor: not-allowed;
     }
+    #micbtn {
+      width: 44px; height: 44px;
+      border-radius: 10px;
+      border: 1px solid #2a2a3e;
+      background: #13131f;
+      color: #6366f1;
+      font-size: 20px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      transition: all 0.2s;
+    }
+    #micbtn.recording {
+      background: #ef444420;
+      border-color: #ef4444;
+      color: #ef4444;
+      animation: ring 1s ease-in-out infinite;
+    }
+    @keyframes ring {
+      0%,100% { box-shadow: 0 0 0 0 #ef444440; }
+      50% { box-shadow: 0 0 0 8px #ef444400; }
+    }
+    #speaking {
+      display: none;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 16px;
+      font-size: 11px;
+      color: #6366f1;
+      flex-shrink: 0;
+    }
   </style>
 </head>
 <body>
   <div id="header">
     <div id="avatar">O</div>
     <div>
-      <h1>Orion</h1>
-      <p>DirectOrder.uk Operations Board</p>
+      <div style="font-weight:700;font-size:15px">Orion</div>
+      <div style="font-size:11px;color:#64748b">DirectOrder.uk Board</div>
     </div>
+    <div id="status"></div>
   </div>
 
   <div id="messages">
@@ -189,10 +234,17 @@ CHAT_PAGE = """
 
   <div id="typing">
     <div class="dot">O</div>
-    <span></span><span></span><span></span>
+    <div class="tdot"></div>
+    <div class="tdot"></div>
+    <div class="tdot"></div>
+  </div>
+
+  <div id="speaking">
+    <span>🔊</span> Orion is speaking...
   </div>
 
   <div id="inputbar">
+    <button id="micbtn" title="Hold to speak">🎤</button>
     <input id="input" placeholder="Talk to Orion..." />
     <button id="send">Send</button>
   </div>
@@ -200,9 +252,13 @@ CHAT_PAGE = """
   <script>
     const messages = document.getElementById('messages');
     const input = document.getElementById('input');
-    const send = document.getElementById('send');
+    const sendBtn = document.getElementById('send');
     const typing = document.getElementById('typing');
+    const speaking = document.getElementById('speaking');
+    const micbtn = document.getElementById('micbtn');
     const history = [];
+    let mediaRecorder, audioChunks = [], isRecording = false;
+    let currentAudio = null;
 
     function addMessage(role, text) {
       const div = document.createElement('div');
@@ -212,13 +268,38 @@ CHAT_PAGE = """
         : `<div class="dot">O</div><div class="bubble">${text}</div>`;
       messages.appendChild(div);
       messages.scrollTop = messages.scrollHeight;
+      return div;
     }
 
-    async function sendMessage() {
-      const text = input.value.trim();
-      if (!text) return;
+    async function speakReply(text) {
+      try {
+        const res = await fetch('/speak', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text })
+        });
+        if (!res.ok) return;
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        if (currentAudio) { currentAudio.pause(); currentAudio = null; }
+        currentAudio = new Audio(url);
+        speaking.style.display = 'flex';
+        currentAudio.onended = () => {
+          speaking.style.display = 'none';
+          currentAudio = null;
+        };
+        currentAudio.play();
+      } catch(e) {
+        speaking.style.display = 'none';
+        console.error('Speech error:', e);
+      }
+    }
+
+    async function sendMessage(text, isVoice = false) {
+      if (!text.trim()) return;
+      if (currentAudio) { currentAudio.pause(); currentAudio = null; speaking.style.display = 'none'; }
       input.value = '';
-      send.disabled = true;
+      sendBtn.disabled = true;
       addMessage('user', text);
       history.push({ role: 'user', content: text });
       typing.style.display = 'flex';
@@ -228,27 +309,65 @@ CHAT_PAGE = """
         const res = await fetch('/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ history })
+          body: JSON.stringify({ history, voice: isVoice })
         });
         const data = await res.json();
         const reply = data.reply || 'Something went wrong.';
         history.push({ role: 'assistant', content: reply });
         typing.style.display = 'none';
         addMessage('orion', reply);
+        if (isVoice || data.speak) await speakReply(reply);
       } catch(e) {
         typing.style.display = 'none';
         addMessage('orion', 'Connection error. Try again.');
       }
-      send.disabled = false;
-      input.focus();
+      sendBtn.disabled = false;
     }
 
-    send.onclick = sendMessage;
-    input.addEventListener('keydown', e => {
-      if (e.key === 'Enter' && !e.shiftKey) {
-        e.preventDefault();
-        sendMessage();
+    // Voice recording
+    micbtn.addEventListener('click', async () => {
+      if (isRecording) {
+        mediaRecorder.stop();
+        isRecording = false;
+        micbtn.classList.remove('recording');
+        micbtn.textContent = '🎤';
+        return;
       }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        mediaRecorder = new MediaRecorder(stream);
+        audioChunks = [];
+        mediaRecorder.ondataavailable = e => audioChunks.push(e.data);
+        mediaRecorder.onstop = async () => {
+          stream.getTracks().forEach(t => t.stop());
+          const blob = new Blob(audioChunks, { type: 'audio/webm' });
+          const formData = new FormData();
+          formData.append('audio', blob, 'voice.webm');
+          micbtn.textContent = '⏳';
+          micbtn.disabled = true;
+          try {
+            const res = await fetch('/transcribe', { method: 'POST', body: formData });
+            const data = await res.json();
+            if (data.text) await sendMessage(data.text, true);
+            else addMessage('orion', 'Could not hear that clearly. Try again.');
+          } catch(e) {
+            addMessage('orion', 'Transcription failed. Try again.');
+          }
+          micbtn.textContent = '🎤';
+          micbtn.disabled = false;
+        };
+        mediaRecorder.start();
+        isRecording = true;
+        micbtn.classList.add('recording');
+        micbtn.textContent = '⏹';
+      } catch(e) {
+        addMessage('orion', 'Microphone access denied. Please allow mic access and try again.');
+      }
+    });
+
+    sendBtn.onclick = () => sendMessage(input.value);
+    input.addEventListener('keydown', e => {
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(input.value); }
     });
   </script>
 </body>
@@ -293,10 +412,11 @@ def chat_page():
 @app.route("/chat", methods=["POST"])
 def chat_api():
     if not ANTHROPIC_API_KEY:
-        return jsonify({"reply": "Anthropic API key not set in Railway variables."})
+        return jsonify({"reply": "Anthropic API key not set."})
     try:
         data = request.get_json()
         history = data.get("history", [])
+        is_voice = data.get("voice", False)
         client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
         response = client.messages.create(
             model="claude-sonnet-4-6",
@@ -305,10 +425,62 @@ def chat_api():
             messages=history,
         )
         reply = response.content[0].text
-        return jsonify({"reply": reply})
+        return jsonify({"reply": reply, "speak": is_voice})
     except Exception as e:
         logger.error("Chat error: %s", e)
         return jsonify({"reply": f"Error: {str(e)}"})
+
+
+@app.route("/transcribe", methods=["POST"])
+def transcribe():
+    if not ANTHROPIC_API_KEY:
+        return jsonify({"text": None, "error": "No API key"})
+    try:
+        audio_file = request.files.get("audio")
+        if not audio_file:
+            return jsonify({"text": None, "error": "No audio"})
+        # Use OpenAI Whisper for transcription
+        resp = requests.post(
+            "https://api.openai.com/v1/audio/transcriptions",
+            headers={"Authorization": f"Bearer {os.environ.get('OPENAI_API_KEY', '')}"},
+            files={"file": ("voice.webm", audio_file.read(), "audio/webm")},
+            data={"model": "whisper-1"},
+            timeout=30,
+        )
+        result = resp.json()
+        return jsonify({"text": result.get("text")})
+    except Exception as e:
+        logger.error("Transcribe error: %s", e)
+        return jsonify({"text": None, "error": str(e)})
+
+
+@app.route("/speak", methods=["POST"])
+def speak():
+    if not ELEVENLABS_API_KEY:
+        return Response(status=503)
+    try:
+        data = request.get_json()
+        text = data.get("text", "")[:2000]
+        resp = requests.post(
+            f"https://api.elevenlabs.io/v1/text-to-speech/{ELEVENLABS_VOICE_ID}",
+            headers={
+                "xi-api-key": ELEVENLABS_API_KEY,
+                "Content-Type": "application/json",
+            },
+            json={
+                "text": text,
+                "model_id": "eleven_turbo_v2",
+                "voice_settings": {
+                    "stability": 0.5,
+                    "similarity_boost": 0.75
+                }
+            },
+            timeout=30,
+        )
+        return Response(resp.content, mimetype="audio/mpeg")
+    except Exception as e:
+        logger.error("Speak error: %s", e)
+        return Response(status=500)
 
 
 @app.route("/hooks/directorder", methods=["POST"])
