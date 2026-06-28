@@ -309,7 +309,7 @@ CHAT_PAGE = """<!DOCTYPE html>
       <button id="mic">🎙️</button>
       <div style="width:34px"></div>
     </div>
-    <div id="mic-hint">Tap mic to speak to Orion</div>
+    <div id="mic-hint">Tap mic &nbsp;|&nbsp; Say &ldquo;Hey Orion&rdquo;</div>
   </div>
   <div id="cel-overlay">
     <canvas id="cel-canvas"></canvas>
@@ -674,6 +674,172 @@ CHAT_PAGE = """<!DOCTYPE html>
     inputEl.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();sendMsg(inputEl.value);}});
 
     setState('idle');
+
+    // ── Wake word detection — "Hey Orion" ────────────────────────────
+    // Uses a separate continuous SpeechRecognition instance running silently
+    // in the background. When it hears "hey orion" or "orion" it triggers
+    // the main conversation flow exactly as if the mic button was tapped.
+    // Only runs when not already recording or speaking.
+    const WakeWords = ['hey orion', 'orion', 'hey orient', 'hey oriun', 'a orion'];
+    let wakeRec      = null;
+    let wakeActive   = false;
+    let wakeEnabled  = true;
+
+    // Visual indicator that wake word is listening
+    const wakeIndicator = document.createElement('div');
+    wakeIndicator.id = 'wake-indicator';
+    wakeIndicator.style.cssText = `
+      position:fixed;top:18px;right:22px;z-index:15;
+      width:6px;height:6px;border-radius:50%;
+      background:#00d4ff;opacity:0.25;
+      transition:opacity 0.4s, box-shadow 0.4s;
+      pointer-events:none;
+    `;
+    document.body.appendChild(wakeIndicator);
+
+    function setWakeIndicator(active) {
+      if (active) {
+        wakeIndicator.style.opacity = '0.8';
+        wakeIndicator.style.boxShadow = '0 0 10px #00d4ff';
+      } else {
+        wakeIndicator.style.opacity = '0.2';
+        wakeIndicator.style.boxShadow = 'none';
+      }
+    }
+
+    function startWakeWord() {
+      if (!SR || !wakeEnabled || wakeActive || isRecording || audioPlay) return;
+      try {
+        wakeRec = new SR();
+        wakeRec.lang = 'en-GB';
+        wakeRec.continuous = true;
+        wakeRec.interimResults = true;
+        wakeRec.maxAlternatives = 3;
+
+        wakeRec.onstart = () => {
+          wakeActive = true;
+          setWakeIndicator(true);
+        };
+
+        wakeRec.onresult = (e) => {
+          // Check all results and alternatives for wake word
+          for (let i = e.resultIndex; i < e.results.length; i++) {
+            for (let j = 0; j < e.results[i].length; j++) {
+              const heard = e.results[i][j].transcript.toLowerCase().trim();
+              const matched = WakeWords.some(w => heard.includes(w));
+              if (matched) {
+                // Wake word detected — stop wake listener, start main conversation
+                stopWakeWord();
+                unlockAudio();
+                // Flash the orb to signal activation
+                ts.wC = 0xffaa00; ts.wO = 0.7; ts.h1 = 0.3;
+                setTimeout(() => setState('idle'), 800);
+                // Small delay then start listening
+                setTimeout(() => {
+                  if (!isRecording && !audioPlay) {
+                    accTx = ''; finalTx = '';
+                    rec && rec.start();
+                  }
+                }, 400);
+                return;
+              }
+            }
+          }
+        };
+
+        wakeRec.onerror = (e) => {
+          if (e.error === 'no-speech' || e.error === 'aborted') return;
+          wakeActive = false;
+          setWakeIndicator(false);
+          // Restart after a short delay on recoverable errors
+          if (e.error !== 'not-allowed') {
+            setTimeout(startWakeWord, 3000);
+          }
+        };
+
+        wakeRec.onend = () => {
+          wakeActive = false;
+          setWakeIndicator(false);
+          // Auto-restart wake word unless we stopped it intentionally
+          // or main mic is now active
+          if (wakeEnabled && !isRecording && !audioPlay) {
+            setTimeout(startWakeWord, 500);
+          }
+        };
+
+        wakeRec.start();
+      } catch(e) {
+        wakeActive = false;
+        console.warn('Wake word error:', e);
+      }
+    }
+
+    function stopWakeWord() {
+      if (wakeRec && wakeActive) {
+        try { wakeRec.stop(); } catch(e) {}
+      }
+      wakeActive = false;
+      setWakeIndicator(false);
+    }
+
+    // Pause wake word while main mic or audio is active,
+    // restart when conversation ends
+    const _origStopRec = stopRec;
+    // After main conversation ends, restart wake word
+    const _origSetSpeaking = setSpeaking;
+
+    // Hook: when speaking ends, restart wake word
+    audioEl.addEventListener('ended', () => {
+      setTimeout(() => {
+        if (!isRecording && !audioPlay && wakeEnabled) {
+          startWakeWord();
+        }
+      }, 1000);
+    });
+
+    // Stop wake word when main mic starts
+    micBtn.addEventListener('mousedown', stopWakeWord);
+    micBtn.addEventListener('touchstart', stopWakeWord, {passive:true});
+
+    // Wake word toggle — double-tap the orb status area to toggle on/off
+    document.getElementById('centre-status').style.pointerEvents = 'auto';
+    document.getElementById('centre-status').style.cursor = 'pointer';
+    let lastTap = 0;
+    document.getElementById('centre-status').addEventListener('click', () => {
+      const now = Date.now();
+      if (now - lastTap < 400) {
+        // Double tap — toggle wake word
+        wakeEnabled = !wakeEnabled;
+        if (wakeEnabled) {
+          startWakeWord();
+          centreLabel.textContent = 'Wake word on';
+        } else {
+          stopWakeWord();
+          centreLabel.textContent = 'Wake word off';
+        }
+        setTimeout(() => {
+          if (!hasMessages) centreLabel.textContent = 'Tap to speak';
+        }, 2000);
+      }
+      lastTap = now;
+    });
+
+    // Start wake word after first user interaction (iOS needs this)
+    document.addEventListener('touchstart', () => {
+      setTimeout(() => {
+        if (wakeEnabled && !isRecording && !audioPlay && !wakeActive) {
+          startWakeWord();
+        }
+      }, 2000);
+    }, {once: true});
+
+    document.addEventListener('click', () => {
+      setTimeout(() => {
+        if (wakeEnabled && !isRecording && !audioPlay && !wakeActive) {
+          startWakeWord();
+        }
+      }, 2000);
+    }, {once: true});
 
     // ── Revenue celebrations ──────────────────────────────────────────
     const celOverlay=document.getElementById('cel-overlay');
