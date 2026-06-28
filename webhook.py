@@ -66,7 +66,6 @@ def build_memory_block(mem: dict) -> str:
         parts.append(f"Key facts from previous conversations:\n{facts_text}")
     return "\n\n".join(parts) if parts else ""
 
-# ── System prompt ─────────────────────────────────────────────────────────────
 BASE_SYSTEM_PROMPT = """You are Orion, the AI CEO and operations board for
 DirectOrder.uk — a London food and retail ordering platform that gives
 restaurants full control of their own delivery operation. Restaurants
@@ -89,8 +88,7 @@ Always start your reply by naturally referencing which agent is responding
 
 You have the ability to search the web in real time. When asked to
 review a website, research a topic, check competitors, or find current
-information — call the search_web function first, read the results,
-then give your response based on what you actually found.
+information — call the search_web function first.
 
 Your jobs:
 - Onboard new restaurants and stores onto DirectOrder
@@ -101,32 +99,30 @@ Your jobs:
 - Give the owner clear next steps after every response
 
 Keep responses concise and spoken-word friendly — short natural sentences,
-no bullet points or markdown. You have memory of previous conversations —
-use it to be specific and avoid repeating yourself.
+no bullet points or markdown. You have memory of previous conversations.
 Never take consequential actions without explicit owner confirmation."""
 
 TOOLS = [
     {
         "name": "search_web",
-        "description": "Search the web for current information, websites, competitor research, market data, or anything requiring up to date knowledge.",
+        "description": "Search the web for current information, competitor research, or anything requiring up to date knowledge.",
         "input_schema": {
             "type": "object",
-            "properties": {"query": {"type": "string", "description": "The search query"}},
+            "properties": {"query": {"type": "string"}},
             "required": ["query"]
         }
     },
     {
         "name": "remember_fact",
-        "description": "Explicitly store an important fact, decision, or context that should be remembered for future conversations.",
+        "description": "Store an important fact or decision to remember for future conversations.",
         "input_schema": {
             "type": "object",
-            "properties": {"fact": {"type": "string", "description": "The fact to remember"}},
+            "properties": {"fact": {"type": "string"}},
             "required": ["fact"]
         }
     }
 ]
 
-# ── Chat page ─────────────────────────────────────────────────────────────────
 CHAT_PAGE = """<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -144,36 +140,37 @@ CHAT_PAGE = """<!DOCTYPE html>
     #orb-canvas { position: fixed; inset: 0; z-index: 1; pointer-events: none; }
     #agent-labels { position: fixed; inset: 0; z-index: 3; pointer-events: none; }
 
+    /* Agent labels — tiny dot + text */
     .agent-label {
       position: absolute;
       display: none;
       flex-direction: column;
       align-items: center;
-      gap: 2px;
-      transform: translate(-50%, 0);
+      gap: 3px;
+      transform: translate(-50%, -50%);
       pointer-events: none;
       transition: opacity 0.5s;
     }
     .agent-label.visible { display: flex; }
     .agent-dot {
-      width: 8px; height: 8px; border-radius: 50%;
-      box-shadow: 0 0 8px currentColor;
-      animation: adot 2.5s ease-in-out infinite;
+      width: 5px; height: 5px; border-radius: 50%;
+      flex-shrink: 0;
     }
-    @keyframes adot { 0%,100%{transform:scale(1);opacity:0.7} 50%{transform:scale(1.4);opacity:1} }
     .agent-name {
-      font-size: 8px; letter-spacing: 0.14em; text-transform: uppercase;
-      font-weight: 300; margin-top: 3px; white-space: nowrap;
+      font-size: 8px; letter-spacing: 0.13em; text-transform: uppercase;
+      font-weight: 300; white-space: nowrap; margin-top: 1px;
     }
     .agent-spec {
-      font-size: 7px; letter-spacing: 0.04em; opacity: 0.4;
+      font-size: 6px; letter-spacing: 0.04em; opacity: 0.38;
       font-weight: 200; white-space: nowrap;
     }
     .agent-label.active-agent .agent-dot {
-      animation: adot-active 0.8s ease-in-out infinite;
-      box-shadow: 0 0 16px currentColor;
+      animation: adot-active 0.7s ease-in-out infinite;
     }
-    @keyframes adot-active { 0%,100%{transform:scale(1)} 50%{transform:scale(1.8)} }
+    @keyframes adot-active {
+      0%,100% { transform: scale(1); box-shadow: 0 0 4px currentColor; }
+      50%      { transform: scale(2); box-shadow: 0 0 10px currentColor; }
+    }
 
     /* Header */
     #header {
@@ -213,11 +210,11 @@ CHAT_PAGE = """<!DOCTYPE html>
 
     /* Transcript */
     #transcript-wrap {
-      position: fixed; bottom: 120px; left: 0; right: 0; z-index: 8;
-      max-height: 36vh; overflow: hidden; pointer-events: none;
+      position: fixed; bottom: 122px; left: 0; right: 0; z-index: 8;
+      max-height: 34vh; overflow: hidden; pointer-events: none;
     }
     #transcript {
-      max-height: 36vh; overflow-y: auto;
+      max-height: 34vh; overflow-y: auto;
       padding: 0 24px 8px;
       display: flex; flex-direction: column; gap: 10px;
       scrollbar-width: none;
@@ -261,8 +258,11 @@ CHAT_PAGE = """<!DOCTYPE html>
       display: flex; align-items: center; justify-content: center;
       flex-shrink: 0; transition: all 0.3s;
       box-shadow: 0 0 25px rgba(0,212,255,0.08);
+      /* Critical for iOS: no tap delay */
+      -webkit-tap-highlight-color: transparent;
+      touch-action: manipulation;
     }
-    #mic:hover { background: rgba(0,212,255,0.12); box-shadow: 0 0 35px rgba(0,212,255,0.18); }
+    #mic:hover { background: rgba(0,212,255,0.12); }
     #mic.recording {
       border-color: rgba(239,68,68,0.65);
       background: rgba(239,68,68,0.1); color: #ef4444;
@@ -277,7 +277,9 @@ CHAT_PAGE = """<!DOCTYPE html>
       width: 34px; height: 34px; border-radius: 50%;
       border: 1px solid rgba(0,212,255,0.1); background: transparent;
       color: #1a3545; font-size: 14px; cursor: pointer;
-      display: flex; align-items: center; justify-content: center; transition: all 0.3s;
+      display: flex; align-items: center; justify-content: center;
+      transition: all 0.3s; -webkit-tap-highlight-color: transparent;
+      touch-action: manipulation;
     }
     #keyboard-toggle:hover { color: #00d4ff; border-color: rgba(0,212,255,0.28); }
     #keyboard-toggle.active { color: #00d4ff; border-color: rgba(0,212,255,0.38); background: rgba(0,212,255,0.05); }
@@ -303,7 +305,8 @@ CHAT_PAGE = """<!DOCTYPE html>
       border: 1px solid rgba(0,212,255,0.18);
       background: rgba(0,212,255,0.05);
       color: #00d4ff; font-size: 10px; letter-spacing: 0.12em;
-      cursor: pointer; font-weight: 300; text-transform: uppercase; transition: all 0.2s;
+      cursor: pointer; font-weight: 300; text-transform: uppercase;
+      transition: all 0.2s; -webkit-tap-highlight-color: transparent;
     }
     #send:hover:not(:disabled) { background: rgba(0,212,255,0.12); }
     #send:disabled { opacity: 0.2; cursor: not-allowed; }
@@ -333,7 +336,6 @@ CHAT_PAGE = """<!DOCTYPE html>
   </div>
 
   <div id="centre-status"><div id="centre-label">Tap to speak</div></div>
-
   <div id="transcript-wrap"><div id="transcript"></div></div>
 
   <div id="bottom">
@@ -346,7 +348,7 @@ CHAT_PAGE = """<!DOCTYPE html>
       <button id="send">Send</button>
     </div>
     <div id="controls">
-      <button id="keyboard-toggle" title="Toggle keyboard">⌨️</button>
+      <button id="keyboard-toggle">⌨️</button>
       <button id="mic">🎤</button>
       <div style="width:34px"></div>
     </div>
@@ -358,6 +360,24 @@ CHAT_PAGE = """<!DOCTYPE html>
   <script>
   (() => {
     'use strict';
+
+    // ── iOS audio context unlock ──────────────────────────────────────────
+    // Must create AudioContext on first user tap to unlock iOS audio
+    let audioCtx = null;
+    function unlockAudio() {
+      if (audioCtx) return;
+      try {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        // Play silent buffer to unlock
+        const buf = audioCtx.createBuffer(1, 1, 22050);
+        const src = audioCtx.createBufferSource();
+        src.buffer = buf;
+        src.connect(audioCtx.destination);
+        src.start(0);
+      } catch(e) {}
+    }
+    document.addEventListener('touchstart', unlockAudio, { once: true });
+    document.addEventListener('click',      unlockAudio, { once: true });
 
     // ── Clock ────────────────────────────────────────────────────────────
     const clockEl  = document.getElementById('clock');
@@ -382,11 +402,11 @@ CHAT_PAGE = """<!DOCTYPE html>
 
     // ── Agents ────────────────────────────────────────────────────────────
     const AGENTS = [
-      { id:'atlas', name:'Atlas', spec:'Onboarding',   color:'#00d4ff', hex:0x00d4ff, orbitR:1.5, speed:0.28, tilt:0.4,  angle:0              },
-      { id:'relay', name:'Relay', spec:'Support',      color:'#0ea5e9', hex:0x0ea5e9, orbitR:1.65,speed:0.22, tilt:1.1,  angle:Math.PI*0.4    },
-      { id:'flux',  name:'Flux',  spec:'Operations',   color:'#10b981', hex:0x10b981, orbitR:1.55,speed:0.31, tilt:0.8,  angle:Math.PI*0.8    },
-      { id:'prism', name:'Prism', spec:'Marketing',    color:'#f0a500', hex:0xf0a500, orbitR:1.6, speed:0.25, tilt:1.4,  angle:Math.PI*1.3    },
-      { id:'scout', name:'Scout', spec:'Intel',        color:'#ef4444', hex:0xef4444, orbitR:1.58,speed:0.27, tilt:0.6,  angle:Math.PI*1.8    },
+      { id:'atlas', name:'Atlas', spec:'Onboarding',  color:'#00d4ff', hex:0x00d4ff, orbitR:1.45, speed:0.28, tilt:0.4,  angle:0           },
+      { id:'relay', name:'Relay', spec:'Support',     color:'#0ea5e9', hex:0x0ea5e9, orbitR:1.60, speed:0.22, tilt:1.1,  angle:Math.PI*0.4 },
+      { id:'flux',  name:'Flux',  spec:'Operations',  color:'#10b981', hex:0x10b981, orbitR:1.50, speed:0.31, tilt:0.8,  angle:Math.PI*0.8 },
+      { id:'prism', name:'Prism', spec:'Marketing',   color:'#f0a500', hex:0xf0a500, orbitR:1.55, speed:0.25, tilt:1.4,  angle:Math.PI*1.3 },
+      { id:'scout', name:'Scout', spec:'Intel',       color:'#ef4444', hex:0xef4444, orbitR:1.52, speed:0.27, tilt:0.6,  angle:Math.PI*1.8 },
     ];
 
     // ── Renderer ─────────────────────────────────────────────────────────
@@ -400,24 +420,21 @@ CHAT_PAGE = """<!DOCTYPE html>
     const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 100);
     camera.position.z = 4.5;
 
-    // ── Orb — smaller radius 0.75, high subdivision ───────────────────────
-    const simplex  = new SimplexNoise();
-    const orbGeo   = new THREE.IcosahedronGeometry(0.75, 7);
-    const origPos  = new Float32Array(orbGeo.attributes.position.array);
-    const vertCount= orbGeo.attributes.position.count;
+    // ── Orb ──────────────────────────────────────────────────────────────
+    const simplex   = new SimplexNoise();
+    const orbGeo    = new THREE.IcosahedronGeometry(0.72, 7);
+    const origPos   = new Float32Array(orbGeo.attributes.position.array);
+    const vertCount = orbGeo.attributes.position.count;
 
-    // Wireframe
     const wireGeo = new THREE.WireframeGeometry(orbGeo);
     const wireMat = new THREE.LineBasicMaterial({ color: 0x00d4ff, transparent: true, opacity: 0.30 });
     const wireObj = new THREE.LineSegments(wireGeo, wireMat);
     scene.add(wireObj);
 
-    // Soft fill
-    const fillMat  = new THREE.MeshBasicMaterial({ color: 0x003344, transparent: true, opacity: 0.14 });
+    const fillMat  = new THREE.MeshBasicMaterial({ color: 0x003344, transparent: true, opacity: 0.13 });
     const fillMesh = new THREE.Mesh(orbGeo, fillMat);
     scene.add(fillMesh);
 
-    // Halos — scaled to match smaller orb
     function makeHalo(r, col, op) {
       const m = new THREE.Mesh(
         new THREE.SphereGeometry(r, 32, 32),
@@ -425,22 +442,22 @@ CHAT_PAGE = """<!DOCTYPE html>
       );
       scene.add(m); return m;
     }
-    const halo1 = makeHalo(0.88, 0x00d4ff, 0.10);
-    const halo2 = makeHalo(1.05, 0x0088aa, 0.05);
-    const halo3 = makeHalo(1.25, 0x004466, 0.022);
+    const halo1 = makeHalo(0.84, 0x00d4ff, 0.10);
+    const halo2 = makeHalo(1.02, 0x0088aa, 0.05);
+    const halo3 = makeHalo(1.22, 0x004466, 0.022);
 
     scene.add(new THREE.AmbientLight(0x112233, 2));
     const ptLight = new THREE.PointLight(0x00d4ff, 2, 8);
     ptLight.position.set(2, 2, 2);
     scene.add(ptLight);
 
-    // ── Agent meshes — small dots ─────────────────────────────────────────
+    // ── Agent nodes — tiny points only ───────────────────────────────────
     const agentMeshes = AGENTS.map(ag => {
-      // Small glowing dot only — no big sphere
+      // Just a tiny glowing point — 0.025 radius
       const mat  = new THREE.MeshBasicMaterial({ color: ag.hex });
-      const mesh = new THREE.Mesh(new THREE.SphereGeometry(0.04, 12, 12), mat);
-      const glowMat = new THREE.MeshBasicMaterial({ color: ag.hex, transparent: true, opacity: 0.25 });
-      const glow = new THREE.Mesh(new THREE.SphereGeometry(0.07, 12, 12), glowMat);
+      const mesh = new THREE.Mesh(new THREE.SphereGeometry(0.025, 8, 8), mat);
+      const glowMat = new THREE.MeshBasicMaterial({ color: ag.hex, transparent: true, opacity: 0.3 });
+      const glow = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 8), glowMat);
       mesh.add(glow);
       scene.add(mesh);
       return { mesh, glow, glowMat, ...ag };
@@ -460,14 +477,14 @@ CHAT_PAGE = """<!DOCTYPE html>
       beamMat.color.setHex(agentMeshes[idx].hex);
     }
 
-    // ── DOM agent labels ──────────────────────────────────────────────────
+    // ── DOM labels ────────────────────────────────────────────────────────
     const labelsDiv = document.getElementById('agent-labels');
     const labelEls  = AGENTS.map(ag => {
       const div = document.createElement('div');
       div.className = 'agent-label';
       div.innerHTML = `
-        <div class="agent-dot" style="background:${ag.color};color:${ag.color}"></div>
-        <span class="agent-name" style="color:${ag.color}80">${ag.name}</span>
+        <div class="agent-dot" style="background:${ag.color};box-shadow:0 0 6px ${ag.color};color:${ag.color}"></div>
+        <span class="agent-name" style="color:${ag.color}70">${ag.name}</span>
         <span class="agent-spec">${ag.spec}</span>`;
       labelsDiv.appendChild(div);
       return div;
@@ -506,49 +523,30 @@ CHAT_PAGE = """<!DOCTYPE html>
     function drawBg() {
       bgTime += 0.007;
       const W = bgCanvas.width, H = bgCanvas.height;
-      bgCtx.fillStyle = '#030307';
-      bgCtx.fillRect(0, 0, W, H);
-
+      bgCtx.fillStyle = '#030307'; bgCtx.fillRect(0, 0, W, H);
       nebulaH += (nebulaHT - nebulaH) * 0.025;
       nebulaL += (nebulaLT - nebulaL) * 0.025;
-
       const cx = W / 2, cy = H / 2;
       const g1 = bgCtx.createRadialGradient(cx, cy, 0, cx, cy, W * 0.42);
       g1.addColorStop(0, `hsla(${nebulaH},60%,${nebulaL}%,0.20)`);
-      g1.addColorStop(0.5, `hsla(${nebulaH + 20},40%,12%,0.08)`);
+      g1.addColorStop(0.5, `hsla(${nebulaH+20},40%,12%,0.08)`);
       g1.addColorStop(1, 'transparent');
-      bgCtx.fillStyle = g1;
-      bgCtx.fillRect(0, 0, W, H);
-
-      const g2 = bgCtx.createRadialGradient(cx * 0.6, cy * 1.3, 0, cx * 0.6, cy * 1.3, W * 0.28);
-      g2.addColorStop(0, 'hsla(270,35%,16%,0.06)');
-      g2.addColorStop(1, 'transparent');
-      bgCtx.fillStyle = g2;
-      bgCtx.fillRect(0, 0, W, H);
-
+      bgCtx.fillStyle = g1; bgCtx.fillRect(0, 0, W, H);
       stars.forEach(s => {
         const o = s.base + Math.sin(bgTime * s.sp * 60 + s.ph) * 0.25;
-        bgCtx.beginPath();
-        bgCtx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
-        bgCtx.fillStyle = `rgba(170,210,240,${Math.max(0, Math.min(1, o))})`;
-        bgCtx.fill();
+        bgCtx.beginPath(); bgCtx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+        bgCtx.fillStyle = `rgba(170,210,240,${Math.max(0, Math.min(1, o))})`; bgCtx.fill();
       });
-
       dust.forEach(d => {
         d.x += d.vx; d.y += d.vy;
         if (d.x < 0) d.x = W; if (d.x > W) d.x = 0;
         if (d.y < 0) d.y = H; if (d.y > H) d.y = 0;
-        bgCtx.beginPath();
-        bgCtx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
-        bgCtx.fillStyle = `rgba(0,170,210,${d.o})`;
-        bgCtx.fill();
+        bgCtx.beginPath(); bgCtx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
+        bgCtx.fillStyle = `rgba(0,170,210,${d.o})`; bgCtx.fill();
       });
-
       const vig = bgCtx.createRadialGradient(cx, cy, W * 0.25, cx, cy, W * 0.8);
-      vig.addColorStop(0, 'transparent');
-      vig.addColorStop(1, 'rgba(3,3,7,0.7)');
-      bgCtx.fillStyle = vig;
-      bgCtx.fillRect(0, 0, W, H);
+      vig.addColorStop(0, 'transparent'); vig.addColorStop(1, 'rgba(3,3,7,0.7)');
+      bgCtx.fillStyle = vig; bgCtx.fillRect(0, 0, W, H);
     }
 
     // ── States ────────────────────────────────────────────────────────────
@@ -570,20 +568,14 @@ CHAT_PAGE = """<!DOCTYPE html>
     function setState(name) {
       if (!STATES[name]) return;
       csn = name; ts = { ...STATES[name] };
-      wColTgt.setHex(ts.wC);
-      nebulaHT = ts.nh; nebulaLT = ts.nl;
-      stateEl.textContent = {
-        idle:'Standing by', listening:'Listening…',
-        processing:'Processing…', speaking:'Speaking', error:'Error',
-      }[name] || name;
+      wColTgt.setHex(ts.wC); nebulaHT = ts.nh; nebulaLT = ts.nl;
+      stateEl.textContent = { idle:'Standing by', listening:'Listening…', processing:'Processing…', speaking:'Speaking', error:'Error' }[name] || name;
     }
 
     let activeId = 'atlas';
     function setActiveAgent(id) {
       activeId = id;
-      labelEls.forEach((el, i) => {
-        el.classList.toggle('active-agent', AGENTS[i].id === id);
-      });
+      labelEls.forEach((el, i) => el.classList.toggle('active-agent', AGENTS[i].id === id));
     }
 
     function detectAgent(t) {
@@ -602,92 +594,63 @@ CHAT_PAGE = """<!DOCTYPE html>
 
     function animate() {
       requestAnimationFrame(animate);
-      time += 0.016;
-      drawBg();
-
-      // Ease state
-      cs.wO  = ease(cs.wO,  ts.wO,  0.04);
-      cs.fO  = ease(cs.fO,  ts.fO,  0.04);
-      cs.h1  = ease(cs.h1,  ts.h1,  0.04);
-      cs.h2  = ease(cs.h2,  ts.h2,  0.04);
-      cs.h3  = ease(cs.h3,  ts.h3,  0.04);
-      cs.amp = ease(cs.amp, ts.amp, 0.04);
-      cs.sp  = ease(cs.sp,  ts.sp,  0.04);
-      cs.ry  = ease(cs.ry,  ts.ry,  0.04);
+      time += 0.016; drawBg();
+      cs.wO  = ease(cs.wO,  ts.wO,  0.04); cs.fO  = ease(cs.fO,  ts.fO,  0.04);
+      cs.h1  = ease(cs.h1,  ts.h1,  0.04); cs.h2  = ease(cs.h2,  ts.h2,  0.04);
+      cs.h3  = ease(cs.h3,  ts.h3,  0.04); cs.amp = ease(cs.amp, ts.amp, 0.04);
+      cs.sp  = ease(cs.sp,  ts.sp,  0.04); cs.ry  = ease(cs.ry,  ts.ry,  0.04);
       cs.rx  = ease(cs.rx,  ts.rx,  0.04);
       wColObj.lerp(wColTgt, 0.05);
-
-      wireMat.opacity = cs.wO;
-      wireMat.color.copy(wColObj);
+      wireMat.opacity = cs.wO; wireMat.color.copy(wColObj);
       fillMat.opacity = cs.fO;
-      halo1.material.opacity = cs.h1;
-      halo1.material.color.copy(wColObj);
-      halo2.material.opacity = cs.h2;
-      halo3.material.opacity = cs.h3;
-      ptLight.color.copy(wColObj);
-      ptLight.intensity = cs.h1 * 20;
+      halo1.material.opacity = cs.h1; halo1.material.color.copy(wColObj);
+      halo2.material.opacity = cs.h2; halo3.material.opacity = cs.h3;
+      ptLight.color.copy(wColObj); ptLight.intensity = cs.h1 * 20;
 
-      // Simplex noise deformation — 3 octaves for organic fluid look
-      const pa = posData.array;
-      const t2 = time * cs.sp;
+      // Simplex deformation
+      const pa = posData.array, t2 = time * cs.sp;
       for (let i = 0; i < vertCount; i++) {
-        const ox = origPos[i * 3], oy = origPos[i * 3 + 1], oz = origPos[i * 3 + 2];
-        const n1 = simplex.noise3D(ox * 1.4 + t2 * 0.3, oy * 1.4 + t2 * 0.2, oz * 1.4 + t2 * 0.4);
-        const n2 = simplex.noise3D(ox * 2.8 + t2 * 0.5, oy * 2.8 + t2 * 0.4, oz * 2.8 + t2 * 0.6) * 0.5;
-        const n3 = simplex.noise3D(ox * 5.5 + t2 * 0.8, oy * 5.5 + t2 * 0.7, oz * 5.5 + t2 * 0.9) * 0.25;
-        const n  = (n1 + n2 + n3) / 1.75;
-        const r  = 1 + n * cs.amp;
-        pa[i * 3] = ox * r; pa[i * 3 + 1] = oy * r; pa[i * 3 + 2] = oz * r;
+        const ox = origPos[i*3], oy = origPos[i*3+1], oz = origPos[i*3+2];
+        const n1 = simplex.noise3D(ox*1.4+t2*0.3, oy*1.4+t2*0.2, oz*1.4+t2*0.4);
+        const n2 = simplex.noise3D(ox*2.8+t2*0.5, oy*2.8+t2*0.4, oz*2.8+t2*0.6) * 0.5;
+        const n3 = simplex.noise3D(ox*5.5+t2*0.8, oy*5.5+t2*0.7, oz*5.5+t2*0.9) * 0.25;
+        const r  = 1 + ((n1+n2+n3)/1.75) * cs.amp;
+        pa[i*3]=ox*r; pa[i*3+1]=oy*r; pa[i*3+2]=oz*r;
       }
       posData.needsUpdate = true;
       orbGeo.computeVertexNormals();
       wireGeo.attributes.position.needsUpdate = true;
 
-      fillMesh.rotation.y += cs.ry;
-      fillMesh.rotation.x += cs.rx;
+      fillMesh.rotation.y += cs.ry; fillMesh.rotation.x += cs.rx;
       wireObj.rotation.y   = fillMesh.rotation.y;
       wireObj.rotation.x   = fillMesh.rotation.x;
       halo1.rotation.y = -time * 0.001;
       halo2.rotation.y =  time * 0.0008;
 
-      // Agent orbits + labels
+      // Agents
       lineGroup.clear();
-      const lm = new THREE.LineBasicMaterial({
-        color: wColObj.getHex(), transparent: true, opacity: 0.07,
-      });
-
+      const lm = new THREE.LineBasicMaterial({ color: wColObj.getHex(), transparent: true, opacity: 0.07 });
       agentMeshes.forEach((ag, i) => {
         ag.angle += ag.speed * 0.003;
-        const cosT = Math.cos(ag.tilt), sinT = Math.sin(ag.tilt);
         const x = Math.cos(ag.angle) * ag.orbitR;
-        const z = Math.sin(ag.angle) * ag.orbitR * cosT;
-        const y = Math.sin(ag.angle) * ag.orbitR * sinT * 0.4;
+        const z = Math.sin(ag.angle) * ag.orbitR * Math.cos(ag.tilt);
+        const y = Math.sin(ag.angle) * ag.orbitR * Math.sin(ag.tilt) * 0.4;
         ag.mesh.position.set(x, y, z);
-
         const isActive = ag.id === activeId;
-        const pulse = isActive
-          ? 1 + Math.sin(time * 5) * 0.5
-          : 1 + Math.sin(time * 2 + i) * 0.15;
+        const pulse = isActive ? 1 + Math.sin(time*5)*0.6 : 1 + Math.sin(time*2+i)*0.15;
         ag.mesh.scale.setScalar(pulse);
-        ag.glowMat.opacity = isActive ? 0.5 + Math.sin(time * 5) * 0.2 : 0.2;
-
-        // Line from orb to agent
-        const lg = new THREE.BufferGeometry().setFromPoints([
-          new THREE.Vector3(0, 0, 0),
-          new THREE.Vector3(x, y, z),
-        ]);
+        ag.glowMat.opacity = isActive ? 0.5 + Math.sin(time*5)*0.2 : 0.22;
+        const lg = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0,0,0), new THREE.Vector3(x,y,z)]);
         lineGroup.add(new THREE.Line(lg, lm));
-
-        // DOM label positioning
+        // Label
         const v  = new THREE.Vector3(x, y, z).project(camera);
-        const sx = ( v.x * 0.5 + 0.5) * window.innerWidth;
-        const sy = (-v.y * 0.5 + 0.5) * window.innerHeight;
+        const sx = ( v.x*0.5+0.5)*window.innerWidth;
+        const sy = (-v.y*0.5+0.5)*window.innerHeight;
         const lel = labelEls[i];
-
         if (v.z < 1) {
           const alpha = Math.max(0, Math.min(1, 1 - Math.max(0, v.z) * 2));
           lel.style.left    = `${sx}px`;
-          lel.style.top     = `${sy + 14}px`;
+          lel.style.top     = `${sy}px`;
           lel.style.opacity = alpha.toFixed(3);
           lel.classList.add('visible');
         } else {
@@ -695,16 +658,14 @@ CHAT_PAGE = """<!DOCTYPE html>
         }
       });
 
-      // Beam animation
+      // Beam
       if (beamActive) {
         beamProg += 0.025;
         const ag  = agentMeshes[beamIdx];
         const end = ag.mesh.position.clone().multiplyScalar(Math.min(beamProg, 1));
-        beam.geometry.setFromPoints([new THREE.Vector3(0, 0, 0), end]);
+        beam.geometry.setFromPoints([new THREE.Vector3(0,0,0), end]);
         beam.geometry.attributes.position.needsUpdate = true;
-        beamMat.opacity = beamProg < 0.5
-          ? beamProg * 2 * 0.7
-          : (1 - beamProg) * 2 * 0.7;
+        beamMat.opacity = beamProg < 0.5 ? beamProg*2*0.7 : (1-beamProg)*2*0.7;
         if (beamProg >= 1) { beamActive = false; beamMat.opacity = 0; }
       }
 
@@ -715,11 +676,12 @@ CHAT_PAGE = """<!DOCTYPE html>
     window.addEventListener('resize', () => {
       renderer.setSize(window.innerWidth, window.innerHeight);
       camera.aspect = window.innerWidth / window.innerHeight;
-      camera.updateProjectionMatrix();
-      initBg();
+      camera.updateProjectionMatrix(); initBg();
     });
 
-    // ── Chat / Voice ──────────────────────────────────────────────────────
+    // ── Voice — iOS-safe approach ─────────────────────────────────────────
+    // Key: create Audio element BEFORE the async fetch, start play() immediately,
+    // then swap its src when audio data arrives. This keeps the gesture chain intact.
     const BACKEND      = window.location.origin;
     const transcriptEl = document.getElementById('transcript');
     const speakingEl   = document.getElementById('speaking');
@@ -731,15 +693,19 @@ CHAT_PAGE = """<!DOCTYPE html>
     let currentAudio   = null;
     let hasMessages    = false;
 
+    // Pre-create a single Audio element and reuse it — iOS requires this
+    const audioPlayer = new Audio();
+    audioPlayer.preload = 'none';
+    audioPlayer.onended = () => setSpeaking(false);
+    audioPlayer.onerror = () => setSpeaking(false);
+
     function showTranscript() {
       if (!hasMessages) return;
-      centreEl.style.opacity = '0';
-      hintEl.style.opacity   = '0';
+      centreEl.style.opacity = '0'; hintEl.style.opacity = '0';
     }
 
     function addMsg(role, text, agent) {
-      hasMessages = true;
-      showTranscript();
+      hasMessages = true; showTranscript();
       const d = document.createElement('div');
       d.className = `tmsg ${role}`;
       if (role === 'orion') {
@@ -760,16 +726,13 @@ CHAT_PAGE = """<!DOCTYPE html>
     // Speech recognition
     const SR  = window.SpeechRecognition || window.webkitSpeechRecognition;
     const rec = SR ? new SR() : null;
-
     if (rec) {
       rec.lang = 'en-GB'; rec.continuous = false; rec.interimResults = false;
       rec.onstart = () => {
         isRecording = true;
-        micBtn.classList.add('recording');
-        micBtn.textContent = '⏹';
+        micBtn.classList.add('recording'); micBtn.textContent = '⏹';
         setState('listening');
-        centreEl.style.opacity = '0.3';
-        hintEl.style.opacity = '0';
+        centreEl.style.opacity = '0.3'; hintEl.style.opacity = '0';
       };
       rec.onresult = async e => { stopRec(); await sendMsg(e.results[0][0].transcript, true); };
       rec.onerror  = () => { stopRec(); setState('error'); setTimeout(() => setState('idle'), 2000); };
@@ -778,22 +741,16 @@ CHAT_PAGE = """<!DOCTYPE html>
 
     function stopRec() {
       isRecording = false;
-      micBtn.classList.remove('recording');
-      micBtn.textContent = '🎤';
+      micBtn.classList.remove('recording'); micBtn.textContent = '🎤';
       if (csn === 'listening') setState('idle');
-      if (!hasMessages) {
-        centreEl.style.opacity = '1';
-        hintEl.style.opacity   = '1';
-      }
+      if (!hasMessages) { centreEl.style.opacity = '1'; hintEl.style.opacity = '1'; }
     }
 
     micBtn.addEventListener('click', () => {
+      unlockAudio(); // ensure audio context unlocked on tap
       if (!rec) { addMsg('orion', 'Voice requires Chrome or Safari.', 'relay'); return; }
       if (isRecording) { rec.stop(); }
-      else {
-        if (currentAudio) { currentAudio.pause(); currentAudio = null; setSpeaking(false); }
-        rec.start();
-      }
+      else { audioPlayer.pause(); audioPlayer.src = ''; setSpeaking(false); rec.start(); }
     });
 
     function setSpeaking(v) {
@@ -801,10 +758,10 @@ CHAT_PAGE = """<!DOCTYPE html>
       setState(v ? 'speaking' : 'idle');
     }
 
-    // Always speak reply via ElevenLabs
     async function speakReply(text) {
       try {
         setSpeaking(true);
+        // Fetch audio as blob
         const res = await fetch(`${BACKEND}/speak`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -813,44 +770,40 @@ CHAT_PAGE = """<!DOCTYPE html>
         if (!res.ok) { setSpeaking(false); return; }
         const blob = await res.blob();
         const url  = URL.createObjectURL(blob);
-        if (currentAudio) currentAudio.pause();
-        currentAudio = new Audio(url);
-        currentAudio.onended = () => { setSpeaking(false); currentAudio = null; };
-        // Must play inside user gesture context on iOS
-        await currentAudio.play();
+        // Reuse same Audio element — src swap works on iOS
+        audioPlayer.src = url;
+        audioPlayer.load();
+        // play() returns a promise — handle rejection (e.g. interrupted)
+        audioPlayer.play().catch(err => {
+          console.warn('Audio play error:', err);
+          setSpeaking(false);
+        });
       } catch (e) {
-        console.error('Speak error:', e);
+        console.error('speakReply error:', e);
         setSpeaking(false);
       }
     }
 
     async function sendMsg(text, isVoice = false) {
       if (!text.trim()) return;
-      if (currentAudio) { currentAudio.pause(); currentAudio = null; setSpeaking(false); }
-      inputEl.value = '';
-      sendBtn.disabled = true;
+      audioPlayer.pause(); audioPlayer.src = ''; setSpeaking(false);
+      inputEl.value = ''; sendBtn.disabled = true;
       addMsg('user', text);
       history.push({ role: 'user', content: text });
       setState('processing');
-
       try {
         const res = await fetch(`${BACKEND}/chat`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ history, voice: true }),
         });
-        const data = await res.json();
-
+        const data  = await res.json();
         if (data.searched) addMsg('search', data.searched);
-
         const reply = data.reply || 'No response.';
         const agent = detectAgent(reply);
         history.push({ role: 'assistant', content: reply });
-
-        // Show in transcript AND speak aloud — both every time
         addMsg('orion', reply, agent);
         await speakReply(reply);
-
       } catch (e) {
         setState('error');
         addMsg('orion', 'Connection error. Please retry.', 'relay');
@@ -859,7 +812,7 @@ CHAT_PAGE = """<!DOCTYPE html>
       sendBtn.disabled = false;
     }
 
-    sendBtn.addEventListener('click', () => sendMsg(inputEl.value));
+    sendBtn.addEventListener('click', () => { unlockAudio(); sendMsg(inputEl.value); });
     inputEl.addEventListener('keydown', e => {
       if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMsg(inputEl.value); }
     });
@@ -878,59 +831,39 @@ def do_search(query: str) -> str:
     try:
         resp = requests.get(
             "https://api.search.brave.com/res/v1/web/search",
-            headers={
-                "Accept": "application/json",
-                "Accept-Encoding": "gzip",
-                "X-Subscription-Token": BRAVE_API_KEY,
-            },
-            params={"q": query, "count": 5},
-            timeout=10,
+            headers={"Accept":"application/json","Accept-Encoding":"gzip","X-Subscription-Token":BRAVE_API_KEY},
+            params={"q": query, "count": 5}, timeout=10,
         )
         results = resp.json().get("web", {}).get("results", [])
-        if not results:
-            return "No results found."
-        return "\n".join([
-            f"{r['title']}: {r.get('description', '')} ({r['url']})"
-            for r in results[:5]
-        ])
+        if not results: return "No results found."
+        return "\n".join([f"{r['title']}: {r.get('description','')} ({r['url']})" for r in results[:5]])
     except Exception as e:
-        logger.error("Search error: %s", e)
-        return f"Search failed: {e}"
+        logger.error("Search error: %s", e); return f"Search failed: {e}"
 
 
 def verify_signature(payload: bytes, header: str) -> bool:
-    if not HMAC_SECRET:
-        return True
+    if not HMAC_SECRET: return True
     try:
         parts    = dict(p.split("=", 1) for p in header.split(","))
-        ts_val   = parts.get("t", "")
-        v1       = parts.get("v1", "")
+        ts_val   = parts.get("t", ""); v1 = parts.get("v1", "")
         signed   = f"{ts_val}.{payload.decode()}"
         expected = hmac.new(HMAC_SECRET.encode(), signed.encode(), hashlib.sha256).hexdigest()
-        if abs(time.time() - int(ts_val)) > 300:
-            return False
+        if abs(time.time() - int(ts_val)) > 300: return False
         return hmac.compare_digest(expected, v1)
     except Exception as e:
-        logger.error("Signature error: %s", e)
-        return False
+        logger.error("Signature error: %s", e); return False
 
 
 # ── Routes ────────────────────────────────────────────────────────────────────
 @app.route("/health", methods=["GET"])
 def health():
     mem = load_memory()
-    return jsonify({
-        "status":        "Orion is online",
-        "time":          datetime.utcnow().isoformat(),
-        "session_count": mem.get("session_count", 0),
-        "facts_stored":  len(mem.get("facts", [])),
-    })
-
+    return jsonify({"status":"Orion is online","time":datetime.utcnow().isoformat(),
+                    "session_count":mem.get("session_count",0),"facts_stored":len(mem.get("facts",[]))})
 
 @app.route("/chat", methods=["GET"])
 def chat_page():
     return render_template_string(CHAT_PAGE)
-
 
 @app.route("/chat", methods=["POST"])
 def chat_api():
@@ -939,135 +872,82 @@ def chat_api():
     try:
         data            = request.get_json()
         browser_history = data.get("history", [])
-
-        mem = load_memory()
+        mem             = load_memory()
         mem["session_count"] = mem.get("session_count", 0) + 1
-
-        memory_block  = build_memory_block(mem)
-        system_prompt = BASE_SYSTEM_PROMPT
+        memory_block    = build_memory_block(mem)
+        system_prompt   = BASE_SYSTEM_PROMPT
         if memory_block:
             system_prompt += f"\n\n--- MEMORY ---\n{memory_block}\n--- END MEMORY ---"
-
-        server_history = mem.get("history", [])[-20:]
-        messages       = browser_history if browser_history else server_history
-
-        client         = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
-        searched_query = None
+        server_history  = mem.get("history", [])[-20:]
+        messages        = browser_history if browser_history else server_history
+        client          = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+        searched_query  = None
 
         while True:
-            response = client.messages.create(
-                model="claude-sonnet-4-6",
-                max_tokens=1000,
-                system=system_prompt,
-                tools=TOOLS,
-                messages=messages,
+            response  = client.messages.create(
+                model="claude-sonnet-4-6", max_tokens=1000,
+                system=system_prompt, tools=TOOLS, messages=messages,
             )
-
             tool_uses = [b for b in response.content if b.type == "tool_use"]
             if not tool_uses:
-                reply = next(
-                    (b.text for b in response.content if hasattr(b, "text")),
-                    "No response generated."
-                )
+                reply = next((b.text for b in response.content if hasattr(b,"text")), "No response generated.")
                 break
-
             tool_results = []
-            for tool_use in tool_uses:
-                if tool_use.name == "search_web":
-                    query          = tool_use.input.get("query", "")
-                    searched_query = query
-                    logger.info("Searching: %s", query)
-                    result         = do_search(query)
-                    tool_results.append({
-                        "type": "tool_result",
-                        "tool_use_id": tool_use.id,
-                        "content": result,
-                    })
-                elif tool_use.name == "remember_fact":
-                    fact = tool_use.input.get("fact", "")
-                    if fact:
-                        mem["facts"].append({
-                            "fact": fact,
-                            "ts": datetime.utcnow().isoformat(),
-                        })
-                        logger.info("Remembered: %s", fact)
-                    tool_results.append({
-                        "type": "tool_result",
-                        "tool_use_id": tool_use.id,
-                        "content": "Fact stored.",
-                    })
+            for tu in tool_uses:
+                if tu.name == "search_web":
+                    q = tu.input.get("query",""); searched_query = q
+                    result = do_search(q)
+                    tool_results.append({"type":"tool_result","tool_use_id":tu.id,"content":result})
+                elif tu.name == "remember_fact":
+                    fact = tu.input.get("fact","")
+                    if fact: mem["facts"].append({"fact":fact,"ts":datetime.utcnow().isoformat()})
+                    tool_results.append({"type":"tool_result","tool_use_id":tu.id,"content":"Stored."})
+            messages.append({"role":"assistant","content":response.content})
+            messages.append({"role":"user","content":tool_results})
 
-            messages.append({"role": "assistant", "content": response.content})
-            messages.append({"role": "user",      "content": tool_results})
-
-        # Save clean turns to memory
-        clean        = [m for m in messages if isinstance(m.get("content"), str)]
+        clean          = [m for m in messages if isinstance(m.get("content"), str)]
         mem["history"] = clean
         extract_facts(reply, mem)
         save_memory(mem)
-
-        return jsonify({
-            "reply":    reply,
-            "speak":    True,   # always speak
-            "searched": searched_query,
-        })
+        return jsonify({"reply": reply, "speak": True, "searched": searched_query})
 
     except Exception as e:
         logger.error("Chat error: %s", e)
         return jsonify({"reply": f"Error: {str(e)}"})
 
-
 @app.route("/speak", methods=["POST"])
 def speak():
-    if not ELEVENLABS_API_KEY:
-        return Response(status=503)
+    if not ELEVENLABS_API_KEY: return Response(status=503)
     try:
         data = request.get_json()
-        text = data.get("text", "")[:2000]
+        text = data.get("text","")[:2000]
         resp = requests.post(
             f"https://api.elevenlabs.io/v1/text-to-speech/{ELEVENLABS_VOICE_ID}",
-            headers={
-                "xi-api-key": ELEVENLABS_API_KEY,
-                "Content-Type": "application/json",
-            },
-            json={
-                "text": text,
-                "model_id": "eleven_turbo_v2",
-                "voice_settings": {"stability": 0.5, "similarity_boost": 0.75},
-            },
+            headers={"xi-api-key":ELEVENLABS_API_KEY,"Content-Type":"application/json"},
+            json={"text":text,"model_id":"eleven_turbo_v2","voice_settings":{"stability":0.5,"similarity_boost":0.75}},
             timeout=30,
         )
         return Response(resp.content, mimetype="audio/mpeg")
     except Exception as e:
-        logger.error("Speak error: %s", e)
-        return Response(status=500)
-
+        logger.error("Speak error: %s", e); return Response(status=500)
 
 @app.route("/hooks/directorder", methods=["POST"])
 def directorder_webhook():
-    signature = request.headers.get("X-Orion-Signature", "")
+    signature = request.headers.get("X-Orion-Signature","")
     if not verify_signature(request.data, signature):
-        return jsonify({"error": "Invalid signature"}), 401
-    payload    = request.get_json()
-    event_type = payload.get("type", "unknown")
+        return jsonify({"error":"Invalid signature"}), 401
+    payload = request.get_json()
+    event_type = payload.get("type","unknown")
     logger.info("Event received: %s", event_type)
-    return jsonify({
-        "status":    "received",
-        "event":     event_type,
-        "timestamp": datetime.utcnow().isoformat(),
-    })
-
+    return jsonify({"status":"received","event":event_type,"timestamp":datetime.utcnow().isoformat()})
 
 @app.route("/memory", methods=["GET"])
-def view_memory():
-    return jsonify(load_memory())
-
+def view_memory(): return jsonify(load_memory())
 
 @app.route("/memory/clear", methods=["POST"])
 def clear_memory():
-    save_memory({"history": [], "facts": [], "session_count": 0})
-    return jsonify({"status": "Memory cleared."})
-
+    save_memory({"history":[],"facts":[],"session_count":0})
+    return jsonify({"status":"Memory cleared."})
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 8080))
