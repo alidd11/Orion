@@ -197,7 +197,9 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {}}},
     {"name": "get_stripe_balance",
      "description": "Get the current real Stripe account balance — available and pending funds. Call this when asked about the balance, funds available, or what's in the account.",
-     "input_schema": {"type": "object", "properties": {}}},
+     "input_schema": {"type": "object", "properties": {}},
+     "cache_control": {"type": "ephemeral"},
+    },
 ]
 
 # ── Chat page HTML ─────────────────────────────────────────────────────────────
@@ -1298,6 +1300,47 @@ def get_stripe_balance() -> str:
         parts.append(f"Pending: {sym}{p['amount']/100:.2f}")
     return " | ".join(parts) if parts else "Balance unavailable"
 
+# ── Prompt caching helpers ───────────────────────────────────────────────────
+def make_cached_system(sysp: str) -> list:
+    """
+    Wrap system prompt with cache_control so Anthropic caches it.
+    Saves re-processing the large system prompt on every turn.
+    Cache persists for 5 minutes — easily covers a conversation session.
+    """
+    return [{"type": "text", "text": sysp, "cache_control": {"type": "ephemeral"}}]
+
+def make_cached_messages(messages: list) -> list:
+    """
+    Add cache_control to the last human turn in the conversation history.
+    This caches the stable prefix of the conversation, only re-processing
+    the new turn each time. Critical for long conversations.
+    """
+    if not messages:
+        return messages
+    msgs = list(messages)
+    # Find last user message and mark it for caching
+    for i in range(len(msgs) - 1, -1, -1):
+        if msgs[i].get("role") == "user":
+            content = msgs[i].get("content", "")
+            if isinstance(content, str):
+                # Convert to block format with cache_control
+                msgs[i] = {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": content,
+                         "cache_control": {"type": "ephemeral"}}
+                    ]
+                }
+            elif isinstance(content, list) and content:
+                # Already a list — add cache_control to last block
+                content = list(content)
+                last = dict(content[-1])
+                last["cache_control"] = {"type": "ephemeral"}
+                content[-1] = last
+                msgs[i] = {"role": "user", "content": content}
+            break
+    return msgs
+
 # ── Helpers ───────────────────────────────────────────────────────────────────
 def do_search(query):
     if not BRAVE_API_KEY: return "Search unavailable."
@@ -1379,8 +1422,19 @@ def chat_stream():
             while True:
                 resp     = client.messages.create(
                     model="claude-sonnet-4-6", max_tokens=1200,
-                    system=sysp, tools=TOOLS, messages=messages,
+                    system=make_cached_system(sysp),
+                    tools=TOOLS,
+                    messages=make_cached_messages(messages),
+                    betas=["prompt-caching-2024-07-31"],
                 )
+                # Log cache hit rate
+                u = getattr(resp, 'usage', None)
+                if u:
+                    cr = getattr(u,'cache_read_input_tokens',0)
+                    cc = getattr(u,'cache_creation_input_tokens',0)
+                    it = getattr(u,'input_tokens',0)
+                    if cr or cc:
+                        logger.info("Cache: read=%d created=%d (%.0f%% hit)", cr, cc, 100*cr/max(1,cr+it))
                 tool_uses = [b for b in resp.content if b.type == "tool_use"]
                 if not tool_uses:
                     raw = next((b.text for b in resp.content if hasattr(b,"text")), "{}")
@@ -1470,7 +1524,20 @@ def chat_api():
         sq      = None
 
         while True:
-            resp     = client.messages.create(model="claude-sonnet-4-6",max_tokens=1200,system=sysp,tools=TOOLS,messages=msgs)
+            resp     = client.messages.create(
+                    model="claude-sonnet-4-6", max_tokens=1200,
+                    system=make_cached_system(sysp),
+                    tools=TOOLS,
+                    messages=make_cached_messages(msgs),
+                    betas=["prompt-caching-2024-07-31"],
+                )
+            u = getattr(resp, 'usage', None)
+            if u:
+                cr = getattr(u,'cache_read_input_tokens',0)
+                cc = getattr(u,'cache_creation_input_tokens',0)
+                it = getattr(u,'input_tokens',0)
+                if cr or cc:
+                    logger.info("Cache: read=%d created=%d (%.0f%% hit)", cr, cc, 100*cr/max(1,cr+it))
             tool_uses= [b for b in resp.content if b.type=="tool_use"]
             if not tool_uses:
                 raw = next((b.text for b in resp.content if hasattr(b,"text")),"{}"); break
