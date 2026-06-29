@@ -831,15 +831,20 @@ function speakWithBrowser(text, agentId, onDone) {
   }
   u.onend = function(){ if(onDone) onDone(); };
   u.onerror = function(e){ console.warn('TTS error:', e); if(onDone) onDone(); };
-  // iOS bug workaround: cancel any stuck speech, then speak
+  // iOS: cancel stuck speech, wait a tick, then speak
   try { window.speechSynthesis.cancel(); } catch(e){}
-  window.speechSynthesis.speak(u);
-  // iOS sometimes pauses synthesis - force resume
+  window.speechSynthesis.resume();
   setTimeout(function(){
-    if (window.speechSynthesis && window.speechSynthesis.paused) {
+    try {
+      window.speechSynthesis.speak(u);
       window.speechSynthesis.resume();
-    }
-  }, 100);
+    } catch(e){ console.warn('speak failed:', e); if(onDone) onDone(); }
+  }, 60);
+  // Keep-alive: iOS pauses long utterances, poll resume
+  var keepAlive = setInterval(function(){
+    if (!window.speechSynthesis.speaking) { clearInterval(keepAlive); return; }
+    window.speechSynthesis.resume();
+  }, 3000);
 }
 
 var AGENT_NAMES = {
@@ -1091,14 +1096,16 @@ function unlockAudio() {
     audioCtx = new (window.AudioContext || window.webkitAudioContext)();
     audioCtx.resume();
   } catch(e) { audioCtx = null; }
-  // Prime speechSynthesis with a silent utterance during the gesture
-  // iOS requires this or speech from async contexts is blocked
+  // Prime speechSynthesis during the gesture - speak a real short word
+  // at zero volume. iOS needs an actual spoken utterance to unlock, and the
+  // word must not be empty or the unlock does not register.
   try {
     if (window.speechSynthesis) {
-      var warmup = new SpeechSynthesisUtterance('');
-      warmup.volume = 0;
-      window.speechSynthesis.speak(warmup);
       window.speechSynthesis.cancel();
+      var warmup = new SpeechSynthesisUtterance('ready');
+      warmup.volume = 0.01;
+      warmup.rate = 2;
+      window.speechSynthesis.speak(warmup);
       loadVoices();
     }
   } catch(e) {}
