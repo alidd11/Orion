@@ -34,9 +34,9 @@ AGENT_VOICES = {
     "scout":   "N2lVS1w4EtoT3dr4eOWO",
     "nova":    "pFZP5JQG7iQjIQuC4Bku",
     "forge":   "bIHbv24MWmeRgasZH58o",
-    "ledger":  "TX3LPaxmHKxFdv7VOFE1",
-    "counsel": "t0jbNlBVZ17f02VDIiX8",
-    "sterling":"EXAVITQu4vr4xnSDxMaL",
+    "ledger":  "pNInz6obpgDQGcFmaJgB",   # Adam - deep authoritative male
+    "counsel": "ThT5KcBeYPX3keUQqHPh",   # Dorothy - measured British female  
+    "sterling":"XB0fDUnXU5powFXDhCwa",   # Charlotte - warm British female
 }
 
 # Rate limiting
@@ -1013,7 +1013,16 @@ var audioPlaying = false;
 function unlockAudio() {
   if (unlocked) return;
   unlocked = true;
-  silEl.play().then(function(){silEl.pause();}).catch(function(){});
+  // Play and immediately pause the silent audio element to unlock iOS audio
+  silEl.play().then(function(){
+    silEl.pause();
+    silEl.currentTime = 0;
+  }).catch(function(){});
+  // Also create and immediately suspend an AudioContext to fully unlock
+  try {
+    var ac = new (window.AudioContext || window.webkitAudioContext)();
+    ac.resume().then(function(){ ac.close(); }).catch(function(){});
+  } catch(e) {}
 }
 document.addEventListener('touchstart', unlockAudio, {once:true});
 
@@ -1045,11 +1054,12 @@ function fetchAudio(text, agentId) {
     method:'POST', headers:{'Content-Type':'application/json'},
     body:JSON.stringify({text:text, agent_id:agentId||'orion'})
   }).then(function(r){
-    if(!r.ok) return;
+    if(!r.ok){console.warn('speak failed:',r.status,agentId);return;}
     return r.arrayBuffer().then(function(bytes){
+      if(bytes.byteLength < 100){console.warn('speak empty response:',agentId);return;}
       audioQueue.push({bytes:bytes, agentId:agentId});
     });
-  }).catch(function(e){console.warn('fetchAudio:',e);});
+  }).catch(function(e){console.warn('fetchAudio error:',e);});
 }
 
 // ── Transcript ────────────────────────────────────────────────────────────────
