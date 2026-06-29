@@ -205,13 +205,7 @@ body{font-family:'Inter',system-ui,sans-serif;color:#8adde8}
 .tmsg.search{color:#1a3a45;font-size:10px;font-style:italic}
 .tmeta{font-size:8px;letter-spacing:.12em;text-transform:uppercase;opacity:.28;margin-bottom:3px;display:block}
 #bottom{position:fixed;bottom:0;left:0;right:0;z-index:10;background:linear-gradient(0deg,rgba(3,3,7,.97) 60%,transparent 100%);padding:0 0 28px}
-#speaking-bar{display:none;padding:0 22px 8px;align-items:center;gap:8px;font-size:9px;letter-spacing:.2em;color:#00d4ff}
-.wv{display:flex;gap:3px;align-items:center}
-.wv span{width:2px;background:#00d4ff;border-radius:1px;animation:wv .7s ease-in-out infinite}
-.wv span:nth-child(1){height:4px}.wv span:nth-child(2){height:10px;animation-delay:.1s}
-.wv span:nth-child(3){height:18px;animation-delay:.2s}.wv span:nth-child(4){height:10px;animation-delay:.3s}
-.wv span:nth-child(5){height:4px;animation-delay:.4s}
-@keyframes wv{0%,100%{transform:scaleY(.3);opacity:.3}50%{transform:scaleY(1);opacity:1}}
+#speaking-bar{display:none}
 #controls{display:flex;align-items:center;justify-content:center;gap:20px;padding:6px 0 0}
 #mic{width:60px;height:60px;border-radius:50%;border:1px solid rgba(0,212,255,.3);background:rgba(0,212,255,.06);color:#00d4ff;font-size:22px;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0;transition:all .3s;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
 #mic.recording{border-color:rgba(239,68,68,.65);background:rgba(239,68,68,.1);color:#ef4444;animation:mpulse 1s ease-in-out infinite}
@@ -250,10 +244,7 @@ body{font-family:'Inter',system-ui,sans-serif;color:#8adde8}
 <div id="transcript-wrap"><div id="transcript"></div></div>
 
 <div id="bottom">
-  <div id="speaking-bar">
-    <div class="wv"><span></span><span></span><span></span><span></span><span></span></div>
-    ORION SPEAKING
-  </div>
+  <div id="speaking-bar"></div>
   <div id="text-row">
     <input id="inp" placeholder="Type directive..." autocomplete="off">
     <button id="snd">Send</button>
@@ -311,6 +302,7 @@ function setState(name) {
   var c = STATE_COLORS[name];
   tgtR=c.r; tgtG=c.g; tgtB=c.b;
   stateTxt.textContent = c.label;
+  speakTgt = (name === 'speaking') ? 1 : 0;
 }
 
 // ── Geodesic sphere vertices ──────────────────────────────────────────────────
@@ -398,6 +390,8 @@ var activeAgent = 'atlas';
 
 // ── Rotation state ────────────────────────────────────────────────────────────
 var rotY = 0, rotX = 0.18;
+var speakAmp = 0;    // 0=silent, 1=full wave — lerped smoothly
+var speakTgt = 0;
 var tgtRotY = 0;
 
 // ── Stars ─────────────────────────────────────────────────────────────────────
@@ -414,15 +408,24 @@ for (var s=0; s<200; s++) {
 }
 
 // ── 3D projection ─────────────────────────────────────────────────────────────
-function project(v) {
-  // Rotate around Y axis
+function project(v, wave) {
+  // Optional speaking wave deformation
+  var r = 1;
+  if (wave && speakAmp > 0.01) {
+    // Multiple sine waves at different frequencies create organic pulsing
+    var w1 = Math.sin(v[1]*4 + t*6)   * 0.06;
+    var w2 = Math.sin(v[0]*5 + t*4.5) * 0.04;
+    var w3 = Math.sin(v[2]*6 + t*7)   * 0.03;
+    r = 1 + (w1 + w2 + w3) * speakAmp;
+  }
+  // Rotate around Y then X
   var cosY = Math.cos(rotY), sinY = Math.sin(rotY);
   var cosX = Math.cos(rotX), sinX = Math.sin(rotX);
   var x = v[0]*cosY + v[2]*sinY;
   var z = -v[0]*sinY + v[2]*cosY;
   var y = v[1]*cosX - z*sinX;
   var z2 = v[1]*sinX + z*cosX;
-  return {x: CX + x*R, y: CY + y*R, z: z2};
+  return {x: CX + x*R*r, y: CY + y*R*r, z: z2};
 }
 
 // ── Draw ──────────────────────────────────────────────────────────────────────
@@ -431,11 +434,12 @@ var t = 0;
 function draw() {
   t += 0.016;
 
-  // Lerp colour
+  // Lerp colour and speak amplitude
   curR += (tgtR-curR)*0.05;
   curG += (tgtG-curG)*0.05;
   curB += (tgtB-curB)*0.05;
   var cr=Math.round(curR), cg=Math.round(curG), cb=Math.round(curB);
+  speakAmp += (speakTgt - speakAmp) * 0.06;
 
   // Rotate
   rotY += 0.003;
@@ -464,8 +468,8 @@ function draw() {
     ctx.fill();
   });
 
-  // Project all vertices
-  var projected = VERTS.map(project);
+  // Project all vertices — with wave deformation when speaking
+  var projected = VERTS.map(function(v) { return project(v, true); });
 
   // Sort edges by average z for depth
   var edgesWithZ = EDGES.map(function(e) {
