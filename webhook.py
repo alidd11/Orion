@@ -817,7 +817,6 @@ function speakWithBrowser(text, agentId, onDone) {
     if(onDone) onDone();
     return;
   }
-  stateTxt.textContent = 'TTS: voices=' + (voicesLoaded ? voicesLoaded.length : 0) + ' ctx=' + (audioCtx ? audioCtx.state : 'none');
   var profile = AGENT_TTS[agentId] || AGENT_TTS['orion'];
   var u = new SpeechSynthesisUtterance(text);
   u.pitch = profile.pitch;
@@ -834,9 +833,7 @@ function speakWithBrowser(text, agentId, onDone) {
     if (preferred.length) u.voice = preferred[0];
     else if (en.length) u.voice = en[0];
   }
-  u.onstart = function(){ stateTxt.textContent = 'TTS PLAYING - hear it?'; };
   u.onend = function(){
-    stateTxt.textContent = 'TTS done';
     if (audioCtx && audioCtx.state === 'suspended') {
       try { audioCtx.resume(); } catch(e){}
     }
@@ -1111,27 +1108,30 @@ var audioPlaying = false;
 var audioCtx = null;
 
 function unlockAudio() {
-  if (unlocked) return;
-  unlocked = true;
-  // Create AudioContext on user gesture - this is the iOS unlock
-  try {
-    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    audioCtx.resume();
-  } catch(e) { audioCtx = null; }
-  // Prime speechSynthesis during the gesture - speak a real short word
-  // at zero volume. iOS needs an actual spoken utterance to unlock, and the
-  // word must not be empty or the unlock does not register.
+  // Always ensure AudioContext exists and is running (safe to call repeatedly)
+  if (!audioCtx) {
+    try {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    } catch(e) { audioCtx = null; }
+  }
+  if (audioCtx && audioCtx.state === 'suspended') {
+    try { audioCtx.resume(); } catch(e){}
+  }
+  // Prime speechSynthesis on every gesture - this is what iOS needs.
+  // Speak a real short word at near-zero volume to unlock the channel.
   try {
     if (window.speechSynthesis) {
       window.speechSynthesis.cancel();
-      var warmup = new SpeechSynthesisUtterance('ready');
+      var warmup = new SpeechSynthesisUtterance('ok');
       warmup.volume = 0.01;
       warmup.rate = 2;
       window.speechSynthesis.speak(warmup);
       loadVoices();
     }
   } catch(e) {}
-  // Also prime the HTML audio element
+  if (unlocked) return;
+  unlocked = true;
+  // Prime the HTML audio element once
   silEl.play().then(function(){silEl.pause();silEl.currentTime=0;}).catch(function(){});
 }
 document.addEventListener('touchstart', unlockAudio, {once:true});
@@ -1396,23 +1396,16 @@ setState('idle');
     }).then(function(r) { return r.json(); }).then(function(data) {
       var turns = data.turns || [];
       if (!turns.length) return;
-      // Show the opening message in transcript
+      // Show the opening message as TEXT ONLY.
+      // iOS blocks audio before the first user gesture, so we do not try to
+      // speak the opening - it would silently fail. Audio starts working
+      // after the user taps the mic for the first time.
       turns.forEach(function(t) {
         addMsg('orion', t.text, t.agent);
       });
-      // Fetch and play audio for opening
-      if (turns.length > 0) {
-        fetchAudio(turns[0].text, turns[0].agent).then(function() {
-          if (!audioPlaying && audioQueue.length) playNext();
-        });
-        for (var i = 1; i < turns.length; i++) {
-          (function(turn) {
-            fetchAudio(turn.text, turn.agent).then(function() {
-              if (!audioPlaying && audioQueue.length) playNext();
-            });
-          })(turns[i]);
-        }
-      }
+      // Hint that tapping unlocks voice
+      var hint = document.getElementById('hint');
+      if (hint) hint.textContent = 'TAP MIC TO ENABLE VOICE';
     }).catch(function(e) {
       console.log('Session open skipped:', e);
     });
