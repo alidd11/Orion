@@ -825,8 +825,16 @@ function speakWithBrowser(text, agentId, onDone) {
     else if (en.length) u.voice = en[0];
   }
   u.onend = function(){ if(onDone) onDone(); };
-  u.onerror = function(){ if(onDone) onDone(); };
+  u.onerror = function(e){ console.warn('TTS error:', e); if(onDone) onDone(); };
+  // iOS bug workaround: cancel any stuck speech, then speak
+  try { window.speechSynthesis.cancel(); } catch(e){}
   window.speechSynthesis.speak(u);
+  // iOS sometimes pauses synthesis - force resume
+  setTimeout(function(){
+    if (window.speechSynthesis && window.speechSynthesis.paused) {
+      window.speechSynthesis.resume();
+    }
+  }, 100);
 }
 
 var AGENT_NAMES = {
@@ -1078,6 +1086,17 @@ function unlockAudio() {
     audioCtx = new (window.AudioContext || window.webkitAudioContext)();
     audioCtx.resume();
   } catch(e) { audioCtx = null; }
+  // Prime speechSynthesis with a silent utterance during the gesture
+  // iOS requires this or speech from async contexts is blocked
+  try {
+    if (window.speechSynthesis) {
+      var warmup = new SpeechSynthesisUtterance('');
+      warmup.volume = 0;
+      window.speechSynthesis.speak(warmup);
+      window.speechSynthesis.cancel();
+      loadVoices();
+    }
+  } catch(e) {}
   // Also prime the HTML audio element
   silEl.play().then(function(){silEl.pause();silEl.currentTime=0;}).catch(function(){});
 }
@@ -1101,11 +1120,13 @@ function playNext() {
 
   // Fallback to browser TTS if ElevenLabs audio unavailable
   if (item.fallback || !item.bytes) {
+    stateTxt.textContent = 'Speaking (device voice)';
     speakWithBrowser(item.text, item.agentId, function() {
       setTimeout(playNext, 350);
     });
     return;
   }
+  stateTxt.textContent = 'Speaking';
 
   // Use AudioContext if available (bypasses iOS autoplay policy)
   if (audioCtx) {
