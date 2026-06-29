@@ -812,7 +812,12 @@ if (window.speechSynthesis) {
 }
 
 function speakWithBrowser(text, agentId, onDone) {
-  if (!window.speechSynthesis) { if(onDone) onDone(); return; }
+  if (!window.speechSynthesis) {
+    stateTxt.textContent = 'NO speechSynthesis';
+    if(onDone) onDone();
+    return;
+  }
+  stateTxt.textContent = 'TTS: voices=' + (voicesLoaded ? voicesLoaded.length : 0) + ' ctx=' + (audioCtx ? audioCtx.state : 'none');
   var profile = AGENT_TTS[agentId] || AGENT_TTS['orion'];
   var u = new SpeechSynthesisUtterance(text);
   u.pitch = profile.pitch;
@@ -829,7 +834,9 @@ function speakWithBrowser(text, agentId, onDone) {
     if (preferred.length) u.voice = preferred[0];
     else if (en.length) u.voice = en[0];
   }
+  u.onstart = function(){ stateTxt.textContent = 'TTS PLAYING - hear it?'; };
   u.onend = function(){
+    stateTxt.textContent = 'TTS done';
     if (audioCtx && audioCtx.state === 'suspended') {
       try { audioCtx.resume(); } catch(e){}
     }
