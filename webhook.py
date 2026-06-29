@@ -737,18 +737,10 @@ def handle_tool(tu, mem):
     return "Unknown tool.", None
 
 def make_cached_system(sysp):
-    return [{"type":"text","text":sysp,"cache_control":{"type":"ephemeral"}}]
+    return sysp  # plain string - no caching until anthropic package updated
 
 def make_cached_messages(msgs):
-    if not msgs: return msgs
-    result = list(msgs)
-    for i in range(len(result)-1,-1,-1):
-        if result[i].get("role")=="user":
-            c = result[i].get("content","")
-            if isinstance(c,str):
-                result[i]={"role":"user","content":[{"type":"text","text":c,"cache_control":{"type":"ephemeral"}}]}
-            break
-    return result
+    return msgs  # passthrough
 
 # ── Routes ────────────────────────────────────────────────────────────────────
 @app.route("/health")
@@ -788,7 +780,6 @@ def chat_api():
                 system=make_cached_system(sysp),
                 tools=TOOLS,
                 messages=make_cached_messages(msgs),
-                betas=["prompt-caching-2024-07-31"],
             )
             u = getattr(resp,"usage",None)
             if u:
