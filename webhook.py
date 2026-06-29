@@ -1673,9 +1673,10 @@ button:active{background:#0ff;color:#000}
 <button id="b2">2. ElevenLabs /speak</button>
 <button id="b3">3. List voices</button>
 
-<div id="log">Ready.</div>
+<div id="log">Page loaded. If this text never changes, JS is blocked. Version 4.</div>
 
 <script>
+document.getElementById('log').textContent = 'JS IS RUNNING - good. Wiring buttons...';
 var log = document.getElementById('log');
 function L(msg){ log.textContent += '\n' + msg; }
 
