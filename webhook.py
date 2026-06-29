@@ -482,8 +482,13 @@ Match agents to what is genuinely needed:
 - Strategic: 2-3 agents with genuine debate
 - Crisis or major decision: 3-4 agents, at least one who pushes back
 
-Return ONLY valid JSON, no markdown, no preamble:
+CRITICAL OUTPUT RULE - READ CAREFULLY:
+Your ENTIRE response must be ONLY the JSON object below. Nothing before it. Nothing after it. No prose, no explanation, no "here is my read". Start your response with { and end it with }. If you write a single word outside the JSON, the system breaks and the owner sees raw code.
+
+The JSON format:
 {"turns": [{"agent": "atlas", "text": "...", "confidence": "high"}, {"agent": "scout", "text": "...", "confidence": "medium"}]}
+
+Each agent's full response goes inside their "text" field. Multiple agents = multiple objects in the turns array. Do NOT concatenate agents into one text field. Do NOT put JSON inside a text field.
 
 CONFIDENCE LEVELS - mandatory on every turn:
 - "high": agent is certain, has data or direct knowledge
@@ -1715,6 +1720,78 @@ def chat_page():
     resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     return resp
 
+def parse_turns(raw):
+    """
+    Robustly extract agent turns from the model response.
+    Handles: clean JSON, JSON wrapped in markdown, JSON with prose around it,
+    and complete parse failures.
+    """
+    import re as _re
+    if not raw:
+        return [{"agent":"orion","text":"(no response)","confidence":"low"}]
+
+    cr = raw.strip()
+
+    # Strip markdown code fences
+    if cr.startswith("```"):
+        cr = _re.sub(r'^```[a-zA-Z]*\n?', '', cr)
+        cr = _re.sub(r'\n?```$', '', cr)
+        cr = cr.strip()
+
+    # Try direct parse first
+    try:
+        parsed = json.loads(cr)
+        turns = parsed.get("turns", [])
+        if turns and all(isinstance(t, dict) and "text" in t for t in turns):
+            return _clean_turns(turns)
+    except: pass
+
+    # Extract the JSON object from anywhere in the text
+    # Find the {"turns": ... } block even if surrounded by prose
+    match = _re.search(r'\{\s*"turns"\s*:\s*\[.*?\]\s*\}', cr, _re.DOTALL)
+    if match:
+        try:
+            parsed = json.loads(match.group(0))
+            turns = parsed.get("turns", [])
+            if turns:
+                return _clean_turns(turns)
+        except: pass
+
+    # Last resort: try to find individual {"agent":..., "text":...} objects
+    agent_objs = _re.findall(r'\{\s*"agent"\s*:\s*"(\w+)"\s*,\s*"text"\s*:\s*"((?:[^"\\]|\\.)*)"', cr)
+    if agent_objs:
+        result = []
+        for agent, text in agent_objs:
+            clean_text = text.replace('\\"', '"').replace('\\n', ' ')
+            result.append({"agent": agent, "text": clean_text, "confidence": "medium"})
+        if result:
+            return result
+
+    # Complete failure - return raw text but strip any visible JSON fragments
+    clean = _re.sub(r'\{"turns".*', '', cr, flags=_re.DOTALL).strip()
+    if not clean:
+        clean = cr
+    return [{"agent":"orion","text":clean,"confidence":"low"}]
+
+def _clean_turns(turns):
+    """Validate and clean a list of turns."""
+    result = []
+    valid_agents = set(AGENT_VOICES.keys())
+    for t in turns:
+        if not isinstance(t, dict): continue
+        agent = t.get("agent","orion")
+        if agent not in valid_agents: agent = "orion"
+        text = t.get("text","").strip()
+        if not text: continue
+        result.append({
+            "agent": agent,
+            "text": text,
+            "confidence": t.get("confidence","high"),
+        })
+    if not result:
+        return [{"agent":"orion","text":"(empty response)","confidence":"low"}]
+    return result
+
 @app.route("/chat", methods=["POST"])
 def chat_api():
     if not ANTHROPIC_API_KEY:
@@ -1823,14 +1900,7 @@ def chat_api():
             msgs.append({"role":"assistant","content":resp.content})
             msgs.append({"role":"user","content":tool_results})
 
-        try:
-            cr = raw.strip()
-            if cr.startswith("```"): cr="\n".join(cr.split("\n")[1:])
-            if cr.endswith("```"):   cr="\n".join(cr.split("\n")[:-1])
-            turns=json.loads(cr.strip()).get("turns",[])
-            if not turns: raise ValueError
-        except:
-            turns=[{"agent":"orion","text":raw}]
+        turns = parse_turns(raw)
 
         full=" ".join(t["text"] for t in turns)
         msgs.append({"role":"assistant","content":full})
