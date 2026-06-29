@@ -1010,19 +1010,18 @@ var unlocked = false;
 var audioQueue = [];
 var audioPlaying = false;
 
+var audioCtx = null;
+
 function unlockAudio() {
   if (unlocked) return;
   unlocked = true;
-  // Play and immediately pause the silent audio element to unlock iOS audio
-  silEl.play().then(function(){
-    silEl.pause();
-    silEl.currentTime = 0;
-  }).catch(function(){});
-  // Also create and immediately suspend an AudioContext to fully unlock
+  // Create AudioContext on user gesture - this is the iOS unlock
   try {
-    var ac = new (window.AudioContext || window.webkitAudioContext)();
-    ac.resume().then(function(){ ac.close(); }).catch(function(){});
-  } catch(e) {}
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    audioCtx.resume();
+  } catch(e) { audioCtx = null; }
+  // Also prime the HTML audio element
+  silEl.play().then(function(){silEl.pause();silEl.currentTime=0;}).catch(function(){});
 }
 document.addEventListener('touchstart', unlockAudio, {once:true});
 
@@ -1040,13 +1039,34 @@ function playNext() {
   setState('speaking');
   showSpeakingAgent(activeAgent);
   document.getElementById('speaking-bar').style.display = 'none';
-  var blob = new Blob([item.bytes], {type:'audio/mpeg'});
+
+  // Use AudioContext if available (bypasses iOS autoplay policy)
+  if (audioCtx) {
+    audioCtx.resume();
+    audioCtx.decodeAudioData(item.bytes.slice(0), function(buffer) {
+      var source = audioCtx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(audioCtx.destination);
+      source.onended = function() { setTimeout(playNext, 350); };
+      source.start(0);
+    }, function(e) {
+      // Decode failed - fall back to HTML audio
+      console.warn('decodeAudioData failed:', e);
+      playWithHtmlAudio(item.bytes);
+    });
+  } else {
+    playWithHtmlAudio(item.bytes);
+  }
+}
+
+function playWithHtmlAudio(bytes) {
+  var blob = new Blob([bytes], {type:'audio/mpeg'});
   var url  = URL.createObjectURL(blob);
   silEl.src = url;
   silEl.onended = function(){URL.revokeObjectURL(url);setTimeout(playNext,350);};
   silEl.onerror = function(){URL.revokeObjectURL(url);setTimeout(playNext,200);};
   var p = silEl.play();
-  if (p) p.catch(function(e){console.warn('play:',e);playNext();});
+  if (p) p.catch(function(e){console.warn('play:',e);setTimeout(playNext,200);});
 }
 
 function fetchAudio(text, agentId) {
