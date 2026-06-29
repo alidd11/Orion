@@ -782,6 +782,53 @@ var agentSpeeds = [0.22, 0.18, 0.28, 0.20, 0.25, 0.16, 0.23, 0.19, 0.24, 0.21];
 
 var activeAgent = 'atlas';
 
+// Browser TTS fallback profiles - distinct pitch/rate per agent
+var AGENT_TTS = {
+  'atlas':   {pitch:0.9,  rate:1.05, gender:'male'},
+  'relay':   {pitch:1.15, rate:1.0,  gender:'female'},
+  'flux':    {pitch:0.85, rate:1.1,  gender:'male'},
+  'prism':   {pitch:1.2,  rate:1.08, gender:'female'},
+  'scout':   {pitch:0.8,  rate:0.95, gender:'male'},
+  'nova':    {pitch:1.1,  rate:1.05, gender:'female'},
+  'forge':   {pitch:0.75, rate:1.0,  gender:'male'},
+  'ledger':  {pitch:0.95, rate:0.98, gender:'female'},
+  'counsel': {pitch:0.9,  rate:0.95, gender:'male'},
+  'sterling':{pitch:1.1,  rate:1.02, gender:'female'},
+  'orion':   {pitch:1.0,  rate:1.0,  gender:'male'},
+};
+
+var voicesLoaded = [];
+function loadVoices() {
+  voicesLoaded = window.speechSynthesis ? window.speechSynthesis.getVoices() : [];
+}
+if (window.speechSynthesis) {
+  loadVoices();
+  window.speechSynthesis.onvoiceschanged = loadVoices;
+}
+
+function speakWithBrowser(text, agentId, onDone) {
+  if (!window.speechSynthesis) { if(onDone) onDone(); return; }
+  var profile = AGENT_TTS[agentId] || AGENT_TTS['orion'];
+  var u = new SpeechSynthesisUtterance(text);
+  u.pitch = profile.pitch;
+  u.rate  = profile.rate;
+  u.lang  = 'en-GB';
+  // Try to pick a matching gendered English voice
+  if (voicesLoaded.length) {
+    var en = voicesLoaded.filter(function(v){ return v.lang.indexOf('en') === 0; });
+    var preferred = en.filter(function(v){
+      var n = v.name.toLowerCase();
+      if (profile.gender === 'female') return n.indexOf('female') >= 0 || n.indexOf('samantha') >= 0 || n.indexOf('karen') >= 0 || n.indexOf('moira') >= 0 || n.indexOf('serena') >= 0;
+      return n.indexOf('male') >= 0 || n.indexOf('daniel') >= 0 || n.indexOf('arthur') >= 0 || n.indexOf('oliver') >= 0;
+    });
+    if (preferred.length) u.voice = preferred[0];
+    else if (en.length) u.voice = en[0];
+  }
+  u.onend = function(){ if(onDone) onDone(); };
+  u.onerror = function(){ if(onDone) onDone(); };
+  window.speechSynthesis.speak(u);
+}
+
 var AGENT_NAMES = {
   'atlas': {name:'Marcus Webb', role:'Partnerships'},
   'relay': {name:'Priya Sharma', role:'Customer Experience'},
@@ -1052,6 +1099,14 @@ function playNext() {
   showSpeakingAgent(activeAgent);
   document.getElementById('speaking-bar').style.display = 'none';
 
+  // Fallback to browser TTS if ElevenLabs audio unavailable
+  if (item.fallback || !item.bytes) {
+    speakWithBrowser(item.text, item.agentId, function() {
+      setTimeout(playNext, 350);
+    });
+    return;
+  }
+
   // Use AudioContext if available (bypasses iOS autoplay policy)
   if (audioCtx) {
     audioCtx.resume();
@@ -1086,12 +1141,24 @@ function fetchAudio(text, agentId) {
     method:'POST', headers:{'Content-Type':'application/json'},
     body:JSON.stringify({text:text, agent_id:agentId||'orion'})
   }).then(function(r){
-    if(!r.ok){console.warn('speak failed:',r.status,agentId);return;}
+    if(!r.ok){
+      // ElevenLabs failed (out of credits etc) - queue for browser TTS fallback
+      console.warn('speak failed:',r.status,agentId,'- using browser voice');
+      audioQueue.push({bytes:null, text:text, agentId:agentId, fallback:true});
+      return;
+    }
     return r.arrayBuffer().then(function(bytes){
-      if(bytes.byteLength < 100){console.warn('speak empty response:',agentId);return;}
-      audioQueue.push({bytes:bytes, agentId:agentId});
+      if(bytes.byteLength < 100){
+        // Empty/error response - fallback
+        audioQueue.push({bytes:null, text:text, agentId:agentId, fallback:true});
+        return;
+      }
+      audioQueue.push({bytes:bytes, text:text, agentId:agentId, fallback:false});
     });
-  }).catch(function(e){console.warn('fetchAudio error:',e);});
+  }).catch(function(e){
+    console.warn('fetchAudio error:',e,'- using browser voice');
+    audioQueue.push({bytes:null, text:text, agentId:agentId, fallback:true});
+  });
 }
 
 // ── Transcript ────────────────────────────────────────────────────────────────
@@ -1778,8 +1845,8 @@ def speak():
         r = requests.post(
             "https://api.elevenlabs.io/v1/text-to-speech/"+voice_id,
             headers={"xi-api-key":ELEVENLABS_API_KEY,"Content-Type":"application/json"},
-            json={"text":text,"model_id":"eleven_multilingual_v2",
-                  "voice_settings":{"stability":0.35,"similarity_boost":0.85,"style":0.50,"use_speaker_boost":True}},
+            json={"text":text,"model_id":"eleven_turbo_v2_5",
+                  "voice_settings":{"stability":0.4,"similarity_boost":0.8,"style":0.4,"use_speaker_boost":True}},
             timeout=30)
         # Check if ElevenLabs actually returned audio, not an error
         if not r.ok:
