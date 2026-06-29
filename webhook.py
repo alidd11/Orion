@@ -634,10 +634,6 @@ body{font-family:'Inter',system-ui,sans-serif;color:#8adde8}
 </div>
 
 <script>
-window.onerror = function(msg, src, line) {
-  document.body.style.background = '#1a0000';
-  document.body.innerHTML += '<div style="position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);color:#ff4444;font-size:11px;font-family:monospace;text-align:center;z-index:999;padding:20px">' + msg + ' (line ' + line + ')</div>';
-};
 (function() {
 'use strict';
 
@@ -1024,6 +1020,7 @@ function unlockAudio() {
   silEl.play().then(function(){silEl.pause();silEl.currentTime=0;}).catch(function(){});
 }
 document.addEventListener('touchstart', unlockAudio, {once:true});
+document.addEventListener('click', unlockAudio, {once:true});
 
 function playNext() {
   if (!audioQueue.length) {
@@ -1151,7 +1148,15 @@ if (rec) {
     setTimeout(function(){setState('idle');},2000);
   };
   rec.onend = function(){
-    if(isRecording) try{rec.start();}catch(e){stopRec();}
+    if(isRecording){
+      // Restart after a brief delay to avoid InvalidStateError
+      setTimeout(function(){
+        if(isRecording){
+          try{ rec.start(); }
+          catch(e){ /* already running, ignore */ }
+        }
+      }, 100);
+    }
   };
 }
 
@@ -1176,8 +1181,16 @@ document.getElementById('mic').addEventListener('click', function(){
     setState('idle');
     document.getElementById('speaking-bar').style.display='none';
     accTx=''; finalTx='';
-    if(rec) rec.start();
-    else addMsg('orion','Voice requires Chrome or Safari.','relay');
+    if(rec){
+      try { rec.start(); }
+      catch(e){
+        // Already started - stop and restart cleanly
+        try { rec.abort(); } catch(e2){}
+        setTimeout(function(){ try{ rec.start(); }catch(e3){} }, 150);
+      }
+    } else {
+      addMsg('orion','Voice requires Chrome or Safari.','relay');
+    }
   }
 });
 
