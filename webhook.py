@@ -358,20 +358,7 @@ CHAT_PAGE = """<!DOCTYPE html>
     <div id="cel-badge"></div>
   </div>
 
-  <!-- Global error catcher - shows any JS errors on screen -->
-  <div id="err-display" style="position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:999;color:#ff4444;font-size:11px;font-family:monospace;text-align:center;pointer-events:none;padding:20px;max-width:90vw;word-break:break-word;"></div>
-  <script>
-  window.onerror = function(msg, src, line, col, err) {
-    var d = document.getElementById('err-display');
-    if (d) d.textContent = 'JS ERROR line ' + line + ': ' + msg;
-    return false;
-  };
-  window.addEventListener('unhandledrejection', function(e) {
-    var d = document.getElementById('err-display');
-    if (d) d.textContent = 'PROMISE ERROR: ' + (e.reason || e);
-  });
-  </script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js" onerror="document.getElementById('err-display').textContent='Three.js FAILED TO LOAD from CDN'"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
   <script>
   // SimplexNoise 2.4.0 inlined
   !function(r,t){"object"==typeof exports&&"undefined"!=typeof module?module.exports=t():"function"==typeof define&&define.amd?define(t):(r=r||self).SimplexNoise=t()}(this,function(){"use strict";function r(r){this.p=new Uint8Array(256);for(var t=0;t<256;t++)this.p[t]=t;var e,o,i=255;if(r&&"function"==typeof r.random)for(;0<i;i--)e=Math.floor(r.random()*(i+1)),o=this.p[i],this.p[i]=this.p[e],this.p[e]=o;else for(;0<i;i--)e=Math.floor(Math.random()*(i+1)),o=this.p[i],this.p[i]=this.p[e],this.p[e]=o;this.perm=new Uint8Array(512),this.permMod12=new Uint8Array(512);for(var n=0;n<512;n++)this.perm[n]=this.p[255&n],this.permMod12[n]=this.perm[n]%12}r.prototype={grad3:new Float32Array([1,1,0,-1,1,0,1,-1,0,-1,-1,0,1,0,1,-1,0,1,1,0,-1,-1,0,-1,0,1,1,0,-1,1,0,1,-1,0,-1,-1]),noise3D:function(r,t,e){var o,i,n,h,s=this.permMod12,a=this.perm,u=this.grad3,f=(r+t+e)/3,M=Math.floor(r+f),p=Math.floor(t+f),c=Math.floor(e+f),d=(M+p+c)/6,g=r-(M-d),j=t-(p-d),b=e-(c-d),l,q,v,w,x,y;g>=j?j>=b?(l=1,q=0,v=0,w=1,x=1,y=0):g>=b?(l=1,q=0,v=0,w=0,x=1,y=1):(l=0,q=0,v=1,w=1,x=0,y=1):j<b?(l=0,q=0,v=1,w=0,x=1,y=1):g<b?(l=0,q=1,v=0,w=0,x=1,y=1):(l=0,q=1,v=0,w=1,x=1,y=0);var A=g-l+1/6,P=j-q+1/6,S=b-v+1/6,z=g-w+1/3,C=j-x+1/3,T=b-y+1/3,D=g-.5,E=j-.5,F=b-.5,G=255&M,H=255&p,I=255&c,J=s[G+a[H+a[I]]],K=s[G+l+a[H+q+a[I+v]]],L=s[G+w+a[H+x+a[I+y]]],N=s[G+1+a[H+1+a[I+1]]];o=.6-g*g-j*j-b*b,o=o<0?0:o*o*(o*o)*(u[3*J]*g+u[3*J+1]*j+u[3*J+2]*b);i=.6-A*A-P*P-S*S,i=i<0?0:i*i*(i*i)*(u[3*K]*A+u[3*K+1]*P+u[3*K+2]*S);n=.6-z*z-C*C-T*T,n=n<0?0:n*n*(n*n)*(u[3*L]*z+u[3*L+1]*C+u[3*L+2]*T);h=.6-D*D-E*E-F*F,h=h<0?0:h*h*(h*h)*(u[3*N]*D+u[3*N+1]*E+u[3*N+2]*F);return 32*(o+i+n+h)}};return r});
