@@ -1555,6 +1555,10 @@ def make_cached_messages(msgs):
     return result
 
 # ── Routes ────────────────────────────────────────────────────────────────────
+@app.route("/")
+def root():
+    return Response('<meta http-equiv="refresh" content="0; url=/chat">Redirecting to Orion...', mimetype="text/html")
+
 @app.route("/health")
 def health():
     mem = load_memory()
@@ -1763,7 +1767,9 @@ def chat_api():
 
 @app.route("/speak", methods=["POST"])
 def speak():
-    if not ELEVENLABS_API_KEY: return Response(status=503)
+    if not ELEVENLABS_API_KEY:
+        logger.error("Speak: no ELEVENLABS_API_KEY set")
+        return jsonify({"error":"no_api_key"}), 503
     try:
         data     = request.get_json()
         text     = data.get("text","")[:2000]
@@ -1775,9 +1781,50 @@ def speak():
             json={"text":text,"model_id":"eleven_multilingual_v2",
                   "voice_settings":{"stability":0.35,"similarity_boost":0.85,"style":0.50,"use_speaker_boost":True}},
             timeout=30)
+        # Check if ElevenLabs actually returned audio, not an error
+        if not r.ok:
+            logger.error("ElevenLabs error %d for agent %s voice %s: %s",
+                         r.status_code, agent_id, voice_id, r.text[:300])
+            return jsonify({"error":"elevenlabs_error","status":r.status_code,
+                            "detail":r.text[:300],"voice_id":voice_id}), 502
+        ctype = r.headers.get("content-type","")
+        if "audio" not in ctype and len(r.content) < 200:
+            logger.error("ElevenLabs returned non-audio: %s", r.text[:300])
+            return jsonify({"error":"not_audio","detail":r.text[:300]}), 502
         return Response(r.content, mimetype="audio/mpeg")
     except Exception as e:
-        logger.error("Speak error: %s",e); return Response(status=500)
+        logger.error("Speak error: %s",e)
+        return jsonify({"error":"exception","detail":str(e)}), 500
+
+@app.route("/speak/test")
+def speak_test():
+    """Diagnostic - tests ElevenLabs directly and reports what happens."""
+    result = {"api_key_set": bool(ELEVENLABS_API_KEY),
+              "api_key_prefix": ELEVENLABS_API_KEY[:8]+"..." if ELEVENLABS_API_KEY else None}
+    if not ELEVENLABS_API_KEY:
+        return jsonify(result)
+    try:
+        r = requests.post(
+            "https://api.elevenlabs.io/v1/text-to-speech/"+AGENT_VOICES["atlas"],
+            headers={"xi-api-key":ELEVENLABS_API_KEY,"Content-Type":"application/json"},
+            json={"text":"Test","model_id":"eleven_multilingual_v2"},
+            timeout=30)
+        result["status"] = r.status_code
+        result["content_type"] = r.headers.get("content-type","")
+        result["bytes"] = len(r.content)
+        if not r.ok:
+            result["error_detail"] = r.text[:400]
+        # Also check subscription/credits
+        sub = requests.get("https://api.elevenlabs.io/v1/user/subscription",
+                           headers={"xi-api-key":ELEVENLABS_API_KEY}, timeout=10)
+        if sub.ok:
+            s = sub.json()
+            result["character_count"] = s.get("character_count")
+            result["character_limit"] = s.get("character_limit")
+            result["tier"] = s.get("tier")
+    except Exception as e:
+        result["exception"] = str(e)
+    return jsonify(result)
 
 @app.route("/stt/token")
 def stt_token():
