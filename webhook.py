@@ -2,6 +2,374 @@
 webhook.py - Orion - DirectOrder AI Board
 """
 
+import os, hmac, hashlib, json, logging, time, requests, uuid as _uuid
+from datetime import datetime
+from pathlib import Path
+from collections import OrderedDict
+from flask import Flask, request, jsonify, Response
+import anthropic
+
+app = Flask(__name__)
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+HMAC_SECRET           = os.environ.get("ORION_HMAC_SECRET", "")
+ANTHROPIC_API_KEY     = os.environ.get("ANTHROPIC_API_KEY", "")
+ELEVENLABS_API_KEY    = os.environ.get("ELEVENLABS_API_KEY", "")
+BRAVE_API_KEY         = os.environ.get("BRAVE_API_KEY", "")
+STRIPE_WEBHOOK_SECRET = os.environ.get("STRIPE_WEBHOOK_SECRET", "")
+STRIPE_SECRET_KEY     = os.environ.get("STRIPE_SECRET_KEY", "")
+LOVABLE_INBOUND_URL   = os.environ.get("LOVABLE_INBOUND_URL", "")
+DEEPGRAM_API_KEY      = os.environ.get("DEEPGRAM_API_KEY", "")
+ORION_PIN             = os.environ.get("ORION_PIN", "")
+SUPABASE_URL          = os.environ.get("SUPABASE_URL", "")
+SUPABASE_KEY          = os.environ.get("SUPABASE_SERVICE_KEY", "")
+
+AGENT_VOICES = {
+    "orion":   "onwK4e9ZLuTAKqWW03F9",
+    "atlas":   "JBFqnCBsd6RMkjVDRZzb",
+    "relay":   "Xb7hH8MSUJpSbSDYk0k2",
+    "flux":    "nPczCjzI2devNBz1zQrb",
+    "prism":   "9BWtsMINqrJLrRacOk9x",
+    "scout":   "N2lVS1w4EtoT3dr4eOWO",
+    "nova":    "pFZP5JQG7iQjIQuC4Bku",
+    "forge":   "bIHbv24MWmeRgasZH58o",
+    "ledger":  "TX3LPaxmHKxFdv7VOFE1",
+    "counsel": "t0jbNlBVZ17f02VDIiX8",
+    "sterling":"EXAVITQu4vr4xnSDxMaL",
+}
+
+# Rate limiting
+_rate_store = {}
+RATE_LIMIT  = 30
+RATE_WINDOW = 60
+
+def check_rate_limit(ip):
+    now = time.time()
+    bucket = _rate_store.setdefault(ip, [])
+    _rate_store[ip] = [t for t in bucket if now - t < RATE_WINDOW]
+    if len(_rate_store[ip]) >= RATE_LIMIT:
+        return False
+    _rate_store[ip].append(now)
+    return True
+
+def verify_pin(req):
+    if not ORION_PIN:
+        return True
+    pin = req.headers.get("X-Orion-Pin","") or (req.get_json(silent=True) or {}).get("pin","")
+    return pin == ORION_PIN
+
+# Celebration store
+CELEBRATION_STORE = OrderedDict()
+CELEBRATED_IDS    = set()
+CELEBRATION_TTL   = 86400
+PENDING_EVENTS    = []
+MAX_EVENTS        = 50
+AUDIT_LOG         = []
+
+def log_audit(event_type, agent=None, content=None, tool=None, meta=None):
+    entry = {
+        "ts":      datetime.utcnow().isoformat(),
+        "type":    event_type,
+        "agent":   agent,
+        "content": str(content or "")[:500],
+        "tool":    tool,
+        "meta":    meta or {},
+    }
+    AUDIT_LOG.append(entry)
+    if len(AUDIT_LOG) > 500: AUDIT_LOG.pop(0)
+    if SUPABASE_URL and SUPABASE_KEY:
+        try:
+            requests.post(
+                SUPABASE_URL + "/rest/v1/orion_audit",
+                headers={"apikey": SUPABASE_KEY, "Authorization": "Bearer " + SUPABASE_KEY,
+                         "Content-Type": "application/json"},
+                json=entry, timeout=3)
+        except: pass
+
+def _prune_celebrations():
+    now = time.time()
+    for k in [k for k, v in CELEBRATION_STORE.items() if now - v["ts"] > CELEBRATION_TTL]:
+        del CELEBRATION_STORE[k]
+
+def tier_payment(p):
+    if p >= 50000: return "large"
+    if p >= 5000:  return "medium"
+    return "small"
+
+def make_celebration(pid, amount, currency, label):
+    sym  = {"gbp":"pound","usd":"$","eur":"euro"}.get(currency.lower(), currency.upper())
+    af   = "{:.2f}".format(amount/100)
+    tier = tier_payment(amount)
+    msgs = {
+        "small":  "Revenue in. " + sym + af + " just landed.",
+        "medium": "Nice. " + sym + af + " just hit the account.",
+        "large":  "Big one. " + sym + af + " - serious order.",
+    }
+    return {"id": str(_uuid.uuid4()), "payment_id": pid, "amount": amount,
+            "currency": currency, "symbol": sym, "amount_f": af,
+            "label": label, "tier": tier, "message": msgs[tier],
+            "ts": time.time(), "seen": False}
+
+EVENT_ROUTING = {
+    "order.failed":         {"severity":"high",   "agents":["flux","relay"],    "emoji":"R"},
+    "restaurant.offline":   {"severity":"high",   "agents":["flux","sterling"], "emoji":"R"},
+    "complaint.raised":     {"severity":"high",   "agents":["relay","sterling"],"emoji":"R"},
+    "payment.failed":       {"severity":"high",   "agents":["ledger","flux"],   "emoji":"R"},
+    "driver.rejected":      {"severity":"medium", "agents":["flux"],            "emoji":"Y"},
+    "restaurant.onboarded": {"severity":"low",    "agents":["atlas","sterling"],"emoji":"G"},
+    "incident.opened":      {"severity":"high",   "agents":["relay","forge"],   "emoji":"R"},
+    "order.created":        {"severity":"low",    "agents":["flux"],            "emoji":"G"},
+    "driver.online":        {"severity":"low",    "agents":["flux"],            "emoji":"G"},
+}
+SEVERITY_ORDER = {"high":0, "medium":1, "low":2}
+
+def store_platform_event(event_type, data):
+    routing  = EVENT_ROUTING.get(event_type, {"severity":"low","agents":[],"emoji":"W"})
+    event = {
+        "type":     event_type,
+        "data":     data,
+        "ts":       datetime.utcnow().isoformat(),
+        "seen":     False,
+        "severity": routing["severity"],
+        "agents":   routing["agents"],
+        "emoji":    routing["emoji"],
+        "id":       str(int(time.time()*1000)),
+    }
+    PENDING_EVENTS.append(event)
+    PENDING_EVENTS.sort(key=lambda e: (SEVERITY_ORDER.get(e["severity"],2), e["ts"]))
+    if len(PENDING_EVENTS) > MAX_EVENTS: PENDING_EVENTS.pop()
+    log_audit("platform_event", content=event_type, meta={"severity":routing["severity"]})
+
+def build_event_context():
+    unseen = [e for e in PENDING_EVENTS if not e["seen"]]
+    if not unseen: return ""
+    lines = ["LIVE PLATFORM EVENTS (prioritised by severity):"]
+    for e in unseen[:8]:
+        agents = ", ".join(e.get("agents",[])) or "board"
+        lines.append("  [{}] {} - {} (routed to: {})".format(
+            e.get("severity","low").upper(), e["type"], str(e["data"])[:80], agents))
+        e["seen"] = True
+    return "\n".join(lines)
+
+def log_decision(agent, text, mem):
+    signals = ["will ","by ","thursday","friday","monday","this week","next week",
+               "closing","onboard","build","launch","target","commit","deadline"]
+    tl = text.lower()
+    if sum(1 for s in signals if s in tl) >= 2:
+        decisions = mem.setdefault("decisions", [])
+        decisions.append({
+            "ts":      datetime.utcnow().isoformat(),
+            "agent":   agent,
+            "text":    text[:300],
+            "status":  "open",
+            "session": mem.get("session_count",0),
+        })
+        mem["decisions"] = decisions[-50:]
+
+def get_open_decisions(mem):
+    decisions = mem.get("decisions",[])
+    return [d for d in decisions if d.get("status")=="open"][-10:]
+
+MEMORY_PATH  = Path("/tmp/orion_memory.json")
+MEMORY_TABLE = "orion_memory"
+MEMORY_ROW_ID = "main"
+
+def load_memory():
+    if SUPABASE_URL and SUPABASE_KEY:
+        try:
+            r = requests.get(
+                SUPABASE_URL+"/rest/v1/"+MEMORY_TABLE,
+                headers={"apikey":SUPABASE_KEY,"Authorization":"Bearer "+SUPABASE_KEY},
+                params={"id":"eq."+MEMORY_ROW_ID,"select":"data"}, timeout=5)
+            if r.ok:
+                rows = r.json()
+                if rows:
+                    return rows[0].get("data",{}) or {"history":[],"facts":[],"session_count":0}
+        except Exception as e:
+            logger.warning("Supabase load failed: %s", e)
+    try:
+        if MEMORY_PATH.exists():
+            return json.loads(MEMORY_PATH.read_text())
+    except: pass
+    return {"history":[],"facts":[],"session_count":0}
+
+def save_memory(mem):
+    mem["history"] = mem["history"][-40:]
+    mem["facts"]   = mem["facts"][-60:]
+    mem["updated"] = datetime.utcnow().isoformat()
+    if SUPABASE_URL and SUPABASE_KEY:
+        try:
+            requests.post(
+                SUPABASE_URL+"/rest/v1/"+MEMORY_TABLE,
+                headers={"apikey":SUPABASE_KEY,"Authorization":"Bearer "+SUPABASE_KEY,
+                         "Content-Type":"application/json","Prefer":"resolution=merge-duplicates"},
+                json={"id":MEMORY_ROW_ID,"data":mem}, timeout=5)
+        except Exception as e:
+            logger.warning("Supabase save failed: %s", e)
+    try:
+        MEMORY_PATH.write_text(json.dumps(mem, indent=2))
+    except: pass
+
+AGENT_SIGNALS = {
+    "atlas":   ["restaurant","onboard","pipeline","close","partnership","Deliveroo","commission","pitch"],
+    "relay":   ["complaint","customer","experience","feedback","satisfaction","issue","resolved"],
+    "flux":    ["utilisation","driver","zone","handoff","delay","metric","order","efficiency"],
+    "prism":   ["brand","content","launch","campaign","conversion","story","marketing","growth"],
+    "scout":   ["competitor","Deliveroo","Uber","intelligence","launched","pricing","feature"],
+    "nova":    ["component","frontend","Lovable","UI","design","flow","edge case","bug"],
+    "forge":   ["backend","Supabase","webhook","schema","scale","debt","performance","API"],
+    "ledger":  ["revenue","burn","runway","LTV","CAC","unit economics","raise","valuation","cost"],
+    "counsel": ["legal","compliance","IR35","GDPR","contract","regulation","driver","liability"],
+    "sterling":["restaurant success","churn","health","onboarded","active","inactive","retention"],
+}
+
+def extract_facts(reply, mem):
+    signals = ["decided","agreed","confirmed","target","goal","launch",
+               "onboard","revenue","plan","strategy","milestone","partnership","signed",
+               "burn","runway","legal","churn","compliance","regulation"]
+    existing = {f["fact"][:60] for f in mem.get("facts",[])}
+    added = 0
+    for s in reply.replace(".",".\n").split("\n"):
+        s = s.strip()
+        if (len(s)>30 and any(sig in s.lower() for sig in signals)
+                and s[:60] not in existing and added<3):
+            mem["facts"].append({"fact":s[:300],"ts":datetime.utcnow().isoformat()})
+            existing.add(s[:60])
+            added += 1
+    agent_kb = mem.setdefault("agent_knowledge",{})
+    for agent_id, agent_signals in AGENT_SIGNALS.items():
+        kb = agent_kb.setdefault(agent_id,[])
+        kb_existing = {f["fact"][:60] for f in kb}
+        for s in reply.replace(".",".\n").split("\n"):
+            s = s.strip()
+            if (len(s)>25 and any(sig in s.lower() for sig in agent_signals)
+                    and s[:60] not in kb_existing):
+                kb.append({"fact":s[:300],"ts":datetime.utcnow().isoformat(),"agent":agent_id})
+                kb_existing.add(s[:60])
+                if len(kb)>40: kb.pop(0)
+    if added: save_memory(mem)
+
+def extract_session_reflection(turns, mem):
+    session_text = " ".join(t.get("text","") for t in turns if isinstance(t,dict))
+    reflections  = mem.setdefault("reflections",[])
+    agents_spoke = list(set(t.get("agent","") for t in turns if isinstance(t,dict) and t.get("agent")))
+    reflections.append({
+        "ts":      datetime.utcnow().isoformat(),
+        "session": mem.get("session_count",0),
+        "agents":  agents_spoke,
+        "summary": session_text[:500],
+    })
+    mem["reflections"] = reflections[-20:]
+    save_memory(mem)
+
+def build_memory_block(mem):
+    parts = []
+    sc = mem.get("session_count",0)
+    if sc>0: parts.append("Session #{} with the owner.".format(sc))
+    if mem.get("facts"):
+        parts.append("KEY DECISIONS AND FACTS:\n"+"\n".join("- "+f["fact"] for f in mem["facts"][-12:]))
+    agent_kb = mem.get("agent_knowledge",{})
+    if agent_kb:
+        kb_lines = ["AGENT KNOWLEDGE BASES (what each agent has learned):"]
+        for aid, facts in agent_kb.items():
+            if facts:
+                kb_lines.append("  {}:".format(aid.upper()))
+                for f in facts[-5:]:
+                    kb_lines.append("    - "+f["fact"][:150])
+        if len(kb_lines)>1: parts.append("\n".join(kb_lines))
+    reflections = mem.get("reflections",[])
+    if reflections:
+        ref_lines = ["RECENT SESSION SUMMARIES:"]
+        for r in reflections[-3:]:
+            ref_lines.append("  Session {}: {} spoke. {}".format(
+                r.get("session","?"), ", ".join(r.get("agents",[])), r.get("summary","")[:200]))
+        parts.append("\n".join(ref_lines))
+    return "\n\n".join(parts)
+
+def build_proactive_insights(mem):
+    insights     = []
+    sc           = mem.get("session_count",0)
+    facts        = mem.get("facts",[])
+    last_updated = mem.get("updated","")
+    if last_updated and sc>1:
+        try:
+            last = datetime.fromisoformat(last_updated.replace("Z",""))
+            days = (datetime.utcnow()-last).days
+            if days>=3: insights.append("Owner has not checked in for {} days.".format(days))
+        except: pass
+    for f in facts[-20:]:
+        if "failed" in f["fact"].lower() and "payment" in f["fact"].lower():
+            insights.append("Payment failures in memory. Flux should offer to pull the data.")
+            break
+    last_ts = None
+    for f in reversed(facts):
+        if "onboard" in f["fact"].lower() or "restaurant" in f["fact"].lower():
+            last_ts = f.get("ts",""); break
+    if last_ts and sc>3:
+        try:
+            days=(datetime.utcnow()-datetime.fromisoformat(last_ts)).days
+            if days>=7: insights.append("No restaurant activity for {} days. Atlas should flag this.".format(days))
+        except: pass
+    high=[e for e in PENDING_EVENTS if e.get("severity")=="high" and not e.get("addressed")]
+    if high: insights.append("{} high-severity platform events need attention.".format(len(high)))
+    return "\n".join(insights) if insights else ""
+
+def build_board_briefing(mem):
+    sc = mem.get("session_count",0)
+    if sc<=1: return ""
+    parts = ["BOARD BRIEFING - SESSION {}:".format(sc)]
+    open_d = get_open_decisions(mem)
+    if open_d:
+        parts.append("OPEN DECISIONS ({} pending):".format(len(open_d)))
+        for d in open_d[-5:]:
+            parts.append("  - [{}] {}: {}".format(d["agent"].upper(),d["ts"][:10],d["text"][:150]))
+    high_events = [e for e in PENDING_EVENTS if e.get("severity")=="high"]
+    if high_events:
+        parts.append("HIGH PRIORITY EVENTS ({} open):".format(len(high_events)))
+        for e in high_events[-3:]:
+            parts.append("  - {} - {}".format(e["type"], str(e["data"])[:80]))
+    agent_kb = mem.get("agent_knowledge",{})
+    auto_findings = []
+    for aid, facts in agent_kb.items():
+        for f in reversed(facts):
+            if f.get("source")=="autonomous":
+                auto_findings.append("  - [{}] {}".format(aid.upper(), f["fact"][:150]))
+                break
+    if auto_findings:
+        parts.append("AUTONOMOUS RESEARCH SINCE LAST SESSION:")
+        parts.extend(auto_findings[:5])
+    return "\n".join(parts) if len(parts)>1 else ""
+
+def run_proactive_research(mem):
+    if not BRAVE_API_KEY: return
+    sc = mem.get("session_count",0)
+    if sc - mem.get("last_research_session",0) < 3: return
+    research_agenda = {
+        "scout":   ["Deliveroo London news "+str(datetime.utcnow().year)],
+        "ledger":  ["food delivery startup unit economics 2025"],
+        "counsel": ["food delivery UK employment law driver 2025"],
+        "sterling":["restaurant churn food delivery platform retention"],
+        "prism":   ["food delivery marketing London independent restaurants"],
+    }
+    agent_kb = mem.setdefault("agent_knowledge",{})
+    found = False
+    for aid, queries in research_agenda.items():
+        kb = agent_kb.setdefault(aid,[])
+        for q in queries[:1]:
+            try:
+                result = do_search(q)
+                if result and len(result)>50 and "failed" not in result.lower():
+                    kb.append({"fact":"[AUTO-RESEARCH] "+q+": "+result[:400],
+                               "ts":datetime.utcnow().isoformat(),"agent":aid,"source":"autonomous"})
+                    if len(kb)>40: kb.pop(0)
+                    found = True
+            except: pass
+    if found:
+        mem["last_research_session"] = sc
+        save_memory(mem)
+        logger.info("Proactive research done for session %d", sc)
+
 BASE_SYSTEM_PROMPT = """
 You are Orion, the AI operating system for DirectOrder.uk.
 
