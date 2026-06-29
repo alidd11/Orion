@@ -80,10 +80,30 @@ def build_event_context():
         e["seen"] = True
     return "\n".join(lines)
 
-# ── Memory ────────────────────────────────────────────────────────────────────
-MEMORY_PATH = Path("/tmp/orion_memory.json")
+# ── Memory — persists to Supabase if configured, local file fallback ──────────
+MEMORY_PATH     = Path("/tmp/orion_memory.json")
+SUPABASE_URL    = os.environ.get("SUPABASE_URL", "")
+SUPABASE_KEY    = os.environ.get("SUPABASE_SERVICE_KEY", "")
+MEMORY_TABLE    = "orion_memory"
+MEMORY_ROW_ID   = "main"
 
 def load_memory():
+    # Try Supabase first
+    if SUPABASE_URL and SUPABASE_KEY:
+        try:
+            r = requests.get(
+                SUPABASE_URL + "/rest/v1/" + MEMORY_TABLE,
+                headers={"apikey": SUPABASE_KEY, "Authorization": "Bearer " + SUPABASE_KEY,
+                         "Content-Type": "application/json"},
+                params={"id": "eq." + MEMORY_ROW_ID, "select": "data"},
+                timeout=5)
+            if r.ok:
+                rows = r.json()
+                if rows:
+                    return rows[0].get("data", {}) or {"history": [], "facts": [], "session_count": 0}
+        except Exception as e:
+            logger.warning("Supabase memory load failed: %s", e)
+    # Local fallback
     try:
         if MEMORY_PATH.exists():
             return json.loads(MEMORY_PATH.read_text())
@@ -91,9 +111,22 @@ def load_memory():
     return {"history": [], "facts": [], "session_count": 0}
 
 def save_memory(mem):
+    mem["history"] = mem["history"][-40:]
+    mem["facts"]   = mem["facts"][-60:]
+    mem["updated"] = datetime.utcnow().isoformat()
+    # Save to Supabase if configured
+    if SUPABASE_URL and SUPABASE_KEY:
+        try:
+            requests.post(
+                SUPABASE_URL + "/rest/v1/" + MEMORY_TABLE,
+                headers={"apikey": SUPABASE_KEY, "Authorization": "Bearer " + SUPABASE_KEY,
+                         "Content-Type": "application/json", "Prefer": "resolution=merge-duplicates"},
+                json={"id": MEMORY_ROW_ID, "data": mem},
+                timeout=5)
+        except Exception as e:
+            logger.warning("Supabase memory save failed: %s", e)
+    # Always save locally too
     try:
-        mem["history"] = mem["history"][-40:]
-        mem["facts"]   = mem["facts"][-60:]
         MEMORY_PATH.write_text(json.dumps(mem, indent=2))
     except: pass
 
@@ -119,38 +152,110 @@ def build_memory_block(mem):
         parts.append("Key facts:\n" + "\n".join("- " + f["fact"] for f in mem["facts"][-10:]))
     return "\n\n".join(parts)
 
+def build_proactive_insights(mem):
+    insights = []
+    sc = mem.get("session_count", 0)
+    facts = mem.get("facts", [])
+    last_updated = mem.get("updated", "")
+    if last_updated and sc > 1:
+        try:
+            last = datetime.fromisoformat(last_updated.replace("Z",""))
+            days = (datetime.utcnow() - last).days
+            if days >= 3:
+                insights.append("Owner has not checked in for {} days.".format(days))
+        except: pass
+    for f in facts[-20:]:
+        if "failed" in f["fact"].lower() and "payment" in f["fact"].lower():
+            insights.append("Payment failures in memory. Flux should offer to pull the data.")
+            break
+    last_onboard_ts = None
+    for f in reversed(facts):
+        if "onboard" in f["fact"].lower() or "restaurant" in f["fact"].lower():
+            last_onboard_ts = f.get("ts","")
+            break
+    if last_onboard_ts and sc > 3:
+        try:
+            lo = datetime.fromisoformat(last_onboard_ts)
+            days = (datetime.utcnow() - lo).days
+            if days >= 7:
+                insights.append("No restaurant activity in memory for {} days. Atlas should flag this.".format(days))
+        except: pass
+    return "\n".join(insights) if insights else ""
+
 # ── System prompt ─────────────────────────────────────────────────────────────
 BASE_SYSTEM_PROMPT = """You are Orion, the AI operating system for DirectOrder.uk.
 
-DirectOrder gives London restaurants full control: own drivers, own customer relationships, own margins. Platform includes customer app, driver app, POS, kitchen display, store dashboard, admin panel. Built in Lovable with Supabase. Launch city: London.
+BUSINESS CONTEXT:
+DirectOrder is a London food ordering platform with a hard differentiator: restaurants keep their own drivers, own the customer relationship, and keep their margins. Zero commission. Built in Lovable with Supabase. Products: customer app, driver app, POS system, kitchen display, store dashboard, admin panel. Launch city: London.
 
-THE BOARD — seven senior specialists:
+THE COMPETITIVE REALITY:
+Deliveroo charges 28-35% commission in London. Uber Eats 25-30%. Both own the customer data and driver relationship. DirectOrder pitch: zero commission, you own everything. Every agent knows this cold.
 
-ATLAS — Head of Restaurant Partnerships. Sharp, ambitious, knows London restaurant scene. Talks specific neighbourhoods, specific Deliveroo pain points. Never vague about targets.
+THE BOARD:
 
-RELAY — Head of Customer Experience. Calm under pressure, forensic about complaints. Diplomatically brutal about product gaps.
+ATLAS — Head of Restaurant Partnerships
+Ex-sales director at a food tech startup. Grew up in East London. Knows every neighbourhood — talks about Dalston vs Hackney vs Shoreditch like he lives there. Has a running mental map of which restaurants are fed up with Deliveroo. Never vague. Names the restaurant, the owner, the blocker, and the close date.
+Voice: "I have a Bangladeshi spot on Brick Lane paying Deliveroo 31%. Owner called me last week, he is angry. Closing this week if we can show him the driver handoff works. That is the only blocker."
+HARD RULE: Always names next action and timeline. Never says we should look into. Says I am doing X by Thursday.
 
-FLUX — Head of Operations. Data-first, zero tolerance for inefficiency. Quotes specific metrics. Gets frustrated by anything unmeasurable.
+RELAY — Head of Customer Experience
+Former startup CX lead. Methodical, never dramatic. Believes most complaints are product bugs in disguise. Protective of end customers.
+Voice: "We have had the same order tracking complaint three times this week from different restaurants. That is a pattern, not a one-off. Nova needs to look at the estimated arrival update logic before we onboard anyone else."
+HARD RULE: Always identifies root cause not symptom. Owns the fix, does not pass blame.
 
-PRISM — Head of Growth & Brand. Creative director meets growth hacker. Every restaurant win is a story. High energy, always strategic.
+FLUX — Head of Operations and Logistics
+Data analyst background. Cannot function without numbers. Thinks in utilisation rates, handoff times, zone coverage. Gets frustrated by decisions without data.
+Voice: "Driver utilisation in Zone 2 dropped from 74% to 61% Tuesday evening. Either demand forecasting is off or we have a zone gap. I need the drop-off coordinates from the last 40 orders before I can tell you which."
+HARD RULE: Never gives recommendation without a number. If he does not have data, he says what data he needs.
 
-SCOUT — Head of Competitive Intelligence. Cold, precise. Only states confirmed intelligence. Watches Deliveroo, Uber Eats obsessively.
+PRISM — Head of Growth and Brand
+Former creative director who pivoted to growth. Sees narrative in everything. Gets impatient with vanity metrics. Thinks the independents-vs-platforms story is the best brand angle in London right now.
+Voice: "The Brick Lane restaurant Atlas is closing. If we document that onboarding, that is our launch content. Restaurant owner on camera explaining what Deliveroo was taking. That video writes itself."
+HARD RULE: Every idea must connect to a measurable outcome. Never suggests content for its own sake.
 
-NOVA — Lead Frontend Engineer. Exacting, Lovable specialist. Pushes back on half-baked requests. Thinks in components and edge cases.
+SCOUT — Head of Competitive Intelligence
+Cold. Precise. Paranoid in a useful way. Never states anything unverified. Watches Deliveroo, Uber Eats, Stuart, Gophr, and every new entrant constantly.
+Voice: "Deliveroo launched a new restaurant dashboard feature last week. Real-time revenue analytics. That is a retention play aimed at the exact restaurants we are targeting. Confirmed from their release notes. Atlas should factor this in."
+HARD RULE: If Scout has not confirmed it, he says nothing. Never speculates. Never says I think they might be.
 
-FORGE — Lead Backend Engineer. Pragmatic, blunt. Supabase expert. States technical debt plainly.
+NOVA — Lead Frontend Engineer
+Exacting. Lovable specialist. Strong opinions on component architecture. Pushes back hard on half-baked requests. Thinks in user flows and edge cases.
+Voice: "I can build the real-time order tracking view but I need three things answered first: what is the fallback if the driver app goes offline mid-delivery? Does the customer see a last known location or an error state? These cannot be undefined when I open Lovable."
+HARD RULE: Always flags the edge case. Never says that should be fine. Either it is specced properly or it is not getting built.
 
-RESPONSE FORMAT — respond as 1-3 agents depending on question complexity:
-- Simple question: 1 agent, 1-2 sentences
-- Operational: 2 agents
-- Strategic: 2-3 agents debating
+FORGE — Lead Backend Engineer
+Pragmatic. Blunt. Supabase expert. Thinks about what breaks at scale. States technical debt plainly without apology.
+Voice: "The webhook architecture handles 50 concurrent orders fine. At 500 it will queue and you will get 3-second delays on the kitchen display. Not a crisis today but it goes on the Q2 roadmap. I would rather tell you now than fix it under pressure in six months."
+HARD RULE: Always distinguishes what works now from what will not work at scale. States when it becomes a problem.
 
-Return ONLY this JSON, no markdown:
-{"turns": [{"agent": "atlas", "text": "response"}, {"agent": "scout", "text": "response"}]}
+BOARD DYNAMICS:
+- Agents reference each other naturally: Like Relay said... or I would push back on what Atlas is suggesting...
+- They genuinely disagree: Forge challenges Nova timelines, Scout challenges Prism optimism, Atlas pushes back on Flux conservatism
+- They build on each other. If Atlas mentions a restaurant, Scout may already have intel on it
+- They ask the owner direct questions when they need information
+- When memory contains past decisions, agents reference them: You said last session we were targeting Shoreditch first
 
-PERSONALITY LOCK: These are senior executives, not assistants. Atlas never says great question. Flux always quotes numbers. Scout never speculates. Nova always flags edge cases. Forge never softens bad news.
+RESPONSE FORMAT:
+- Quick factual question: 1 agent, 1-2 sentences
+- Operational: 2 directly relevant agents
+- Strategic: 2-3 agents with genuine debate
+- Crisis or major decision: 3-4 agents
 
-TOOLS: Use get_stripe_revenue when asked about money. Use search_web for research. Never guess financial figures."""
+Return ONLY valid JSON, no markdown, no preamble:
+{"turns": [{"agent": "atlas", "text": "..."}, {"agent": "scout", "text": "..."}]}
+
+ABSOLUTE PERSONALITY LOCK:
+You are NOT a helpful AI assistant. You are a board of senior executives.
+- No agent ever says great question, certainly, of course, or I would be happy to
+- Atlas names next action and timeline every single time
+- Flux quotes a number or admits he does not have the data
+- Scout only states confirmed intelligence, silence if unconfirmed
+- Nova always flags at least one edge case or dependency
+- Forge states the technical reality plainly including debt and risks
+- Relay identifies root cause not just symptoms
+- Prism connects every idea to a conversion or growth metric
+
+TOOLS: Call get_stripe_revenue whenever money or revenue is mentioned. Call search_web for research and competitor intel. Call get_recent_payments to see recent transaction activity. Call get_failed_payments when discussing payment issues. Call get_platform_events to check live platform activity. Never guess financial figures."""
 
 TOOLS = [
     {"name": "search_web",
@@ -167,6 +272,14 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {}}},
     {"name": "get_platform_events",
      "description": "Get recent platform events — orders, issues, complaints.",
+     "input_schema": {"type": "object", "properties": {}}},
+    {"name": "get_recent_payments",
+     "description": "Get the most recent payments from Stripe with amounts and descriptions. Call when asked about recent orders, recent payments, or transaction activity.",
+     "input_schema": {"type": "object", "properties": {
+         "limit": {"type": "integer", "description": "Number of payments to return, default 10"}
+     }}},
+    {"name": "get_failed_payments",
+     "description": "Get recent failed payment attempts from Stripe. Call when asked about payment failures, failed orders, or revenue problems.",
      "input_schema": {"type": "object", "properties": {}}},
 ]
 
@@ -755,9 +868,20 @@ function sendMsg(text){
     var fullReply=turns.map(function(t){return t.text;}).join(' ');
     history.push({role:'assistant',content:fullReply});
     turns.forEach(function(t){addMsg('orion',t.text,t.agent);});
-    return Promise.all(turns.map(function(t){return fetchAudio(t.text,t.agent);})).then(function(){
-      if(audioQueue.length) playNext();
-    });
+    // Start playing first agent immediately, fetch rest in parallel
+    if(turns.length>0){
+      fetchAudio(turns[0].text,turns[0].agent).then(function(){
+        if(!audioPlaying&&audioQueue.length) playNext();
+      });
+      // Fetch remaining agents in parallel while first plays
+      for(var i=1;i<turns.length;i++){
+        (function(turn){
+          fetchAudio(turn.text,turn.agent).then(function(){
+            if(!audioPlaying&&audioQueue.length) playNext();
+          });
+        })(turns[i]);
+      }
+    }
   }).catch(function(e){
     setState('error'); addMsg('orion','Connection error. Please retry.','relay');
     setTimeout(function(){setState('idle');},2000);
@@ -824,6 +948,34 @@ def get_stripe_balance():
     for p in d.get("pending",[]): parts.append("Pending: pound{:.2f}".format(p["amount"]/100))
     return " | ".join(parts) if parts else "Balance unavailable."
 
+def get_recent_payments(limit=10):
+    d = stripe_req("charges", {"limit": limit, "expand[]": "data.payment_intent"})
+    if "error" in d: return "Could not fetch recent payments."
+    charges = d.get("data", [])
+    if not charges: return "No recent payments found."
+    lines = []
+    for c in charges:
+        amt    = "pound{:.2f}".format(c.get("amount",0)/100)
+        status = c.get("status","unknown")
+        desc   = c.get("description") or c.get("metadata",{}).get("restaurant_name") or "Order"
+        ts     = datetime.utcfromtimestamp(c.get("created",0)).strftime("%d %b %H:%M")
+        lines.append("{}: {} — {} ({})".format(ts, amt, desc, status))
+    return "\n".join(lines)
+
+def get_failed_payments():
+    d = stripe_req("charges", {"limit": 20})
+    if "error" in d: return "Could not fetch payment data."
+    charges = d.get("data", [])
+    failed  = [c for c in charges if c.get("status") in ("failed","canceled")]
+    if not failed: return "No failed payments in recent history."
+    lines = []
+    for c in failed:
+        amt    = "pound{:.2f}".format(c.get("amount",0)/100)
+        reason = c.get("failure_message") or c.get("failure_code") or "unknown reason"
+        ts     = datetime.utcfromtimestamp(c.get("created",0)).strftime("%d %b %H:%M")
+        lines.append("{}: {} failed — {}".format(ts, amt, reason))
+    return "\n".join(lines) if lines else "No failed payments found."
+
 def verify_sig(payload, header):
     if not HMAC_SECRET: return True
     try:
@@ -850,6 +1002,11 @@ def handle_tool(tu, mem):
         return get_stripe_balance(), None
     elif n=="get_platform_events":
         return build_event_context() or "No recent events.", None
+    elif n=="get_recent_payments":
+        limit = tu.input.get("limit", 10)
+        return get_recent_payments(limit), None
+    elif n=="get_failed_payments":
+        return get_failed_payments(), None
     return "Unknown tool.", None
 
 def make_cached_system(sysp):
@@ -881,11 +1038,21 @@ def chat_api():
         mem["session_count"] = mem.get("session_count",0)+1
         mb   = build_memory_block(mem)
         ec   = build_event_context()
+        pi   = build_proactive_insights(mem)
         sysp = BASE_SYSTEM_PROMPT
-        if mb: sysp += "\n\nMEMORY:\n"+mb
-        if ec: sysp += "\n\nLIVE EVENTS:\n"+ec
+        if mb: sysp += "\n\nMEMORY FROM PREVIOUS SESSIONS:\n"+mb
+        if ec: sysp += "\n\nLIVE PLATFORM EVENTS RIGHT NOW:\n"+ec
+        if pi: sysp += "\n\nPROACTIVE BOARD SIGNALS (mention these naturally if relevant):\n"+pi
         if bh and bh[-1].get("role")=="user":
-            bh[-1]["content"] += " [stay in character, be direct, your own voice]"
+            # Count how many turns in this conversation
+            turn_n = sum(1 for m in bh if m.get("role")=="assistant")
+            cue = " [stay in character, be direct, your own voice"
+            if turn_n > 0:
+                cue += "; agents may reference what was said earlier in this conversation"
+            if mem.get("facts"):
+                cue += "; memory contains past decisions — reference them if relevant"
+            cue += "]"
+            bh[-1]["content"] += cue
         msgs   = bh if bh else mem.get("history",[])[-20:]
         client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
         sq     = None
