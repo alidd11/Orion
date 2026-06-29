@@ -1661,82 +1661,83 @@ AUDIO_TEST_PAGE = """<!DOCTYPE html>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Audio Test</title>
 <style>
-body{font-family:system-ui;background:#000;color:#0f0;padding:20px;font-size:16px}
-button{display:block;width:100%;padding:20px;margin:12px 0;font-size:18px;background:#003;color:#0ff;border:1px solid #0ff;border-radius:8px}
-#log{margin-top:20px;padding:12px;background:#001;border:1px solid #030;font-family:monospace;font-size:13px;white-space:pre-wrap}
+body{font-family:system-ui;background:#000;color:#0f0;padding:20px;font-size:16px;-webkit-text-size-adjust:100%}
+button{display:block;width:100%;padding:24px;margin:12px 0;font-size:18px;background:#003;color:#0ff;border:2px solid #0ff;border-radius:8px;-webkit-tap-highlight-color:rgba(0,255,255,0.3);touch-action:manipulation}
+button:active{background:#0ff;color:#000}
+#log{margin-top:20px;padding:12px;background:#001;border:1px solid #030;font-family:monospace;font-size:13px;white-space:pre-wrap;min-height:200px}
 </style></head><body>
 <h2>Orion Audio Diagnostic</h2>
-<p>Tap each button in order. Watch the log.</p>
+<p>Tap button 1. Log fills below.</p>
 
-<button onclick="test1()">1. Browser TTS (speechSynthesis)</button>
-<button onclick="test2()">2. ElevenLabs via /speak</button>
-<button onclick="test3()">3. List available voices</button>
+<button id="b1">1. Browser TTS</button>
+<button id="b2">2. ElevenLabs /speak</button>
+<button id="b3">3. List voices</button>
 
-<div id="log">Ready. Tap button 1 first.</div>
+<div id="log">Ready.</div>
 
 <script>
 var log = document.getElementById('log');
 function L(msg){ log.textContent += '\n' + msg; }
 
 function test1(){
-  L('--- Test 1: Browser TTS ---');
-  if(!window.speechSynthesis){ L('FAIL: speechSynthesis not available'); return; }
+  L('=== Test 1 tapped ===');
+  if(!window.speechSynthesis){ L('FAIL: no speechSynthesis'); return; }
   L('speechSynthesis exists');
   try {
     window.speechSynthesis.cancel();
-    var u = new SpeechSynthesisUtterance('Hello. This is a test of the device voice. Can you hear me?');
-    u.lang = 'en-GB';
-    u.volume = 1;
-    u.rate = 1;
-    u.onstart = function(){ L('STARTED speaking - you should hear audio NOW'); };
-    u.onend = function(){ L('ENDED - did you hear it?'); };
-    u.onerror = function(e){ L('ERROR: ' + e.error); };
+    var u = new SpeechSynthesisUtterance('Hello. This is a test. Can you hear me?');
+    u.lang='en-GB'; u.volume=1; u.rate=1;
+    u.onstart=function(){ L('STARTED - audio should play NOW'); };
+    u.onend=function(){ L('ENDED'); };
+    u.onerror=function(e){ L('ERROR: '+(e.error||'unknown')); };
     window.speechSynthesis.speak(u);
-    L('speak() called. speaking=' + window.speechSynthesis.speaking + ' pending=' + window.speechSynthesis.pending);
+    L('speak() called. speaking='+window.speechSynthesis.speaking);
     setTimeout(function(){
-      L('After 500ms: speaking=' + window.speechSynthesis.speaking + ' paused=' + window.speechSynthesis.paused);
-      if(window.speechSynthesis.paused){ window.speechSynthesis.resume(); L('was paused, resumed'); }
-    }, 500);
-  } catch(e){ L('EXCEPTION: ' + e.message); }
+      L('500ms: speaking='+window.speechSynthesis.speaking+' paused='+window.speechSynthesis.paused);
+      if(window.speechSynthesis.paused){window.speechSynthesis.resume();L('resumed');}
+    },500);
+  } catch(e){ L('EXCEPTION: '+e.message); }
 }
 
 function test2(){
-  L('--- Test 2: ElevenLabs /speak ---');
-  fetch('/speak', {
-    method:'POST', headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({text:'Hello, this is Marcus testing the premium voice.', agent_id:'atlas'})
-  }).then(function(r){
-    L('/speak status: ' + r.status + ' type: ' + r.headers.get('content-type'));
-    if(!r.ok){ return r.text().then(function(t){ L('Error body: ' + t.slice(0,200)); }); }
+  L('=== Test 2 tapped ===');
+  fetch('/speak',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({text:'Hello, this is Marcus.',agent_id:'atlas'})})
+  .then(function(r){
+    L('status: '+r.status+' type: '+r.headers.get('content-type'));
+    if(!r.ok){return r.text().then(function(t){L('error: '+t.slice(0,200));});}
     return r.arrayBuffer().then(function(buf){
-      L('Got ' + buf.byteLength + ' bytes of audio');
-      if(buf.byteLength < 200){ L('Too small - probably an error not audio'); return; }
-      var ctx = new (window.AudioContext||window.webkitAudioContext)();
+      L('got '+buf.byteLength+' bytes');
+      if(buf.byteLength<200){L('too small - not audio');return;}
+      var ctx=new (window.AudioContext||window.webkitAudioContext)();
       ctx.resume();
-      ctx.decodeAudioData(buf.slice(0), function(decoded){
-        L('Decoded OK. Playing now - you should hear premium voice');
-        var src = ctx.createBufferSource();
-        src.buffer = decoded;
-        src.connect(ctx.destination);
-        src.onended = function(){ L('Premium audio ended'); };
-        src.start(0);
-      }, function(e){ L('decode failed: ' + e); });
+      ctx.decodeAudioData(buf.slice(0),function(d){
+        L('decoded OK - playing premium voice');
+        var s=ctx.createBufferSource();s.buffer=d;s.connect(ctx.destination);
+        s.onended=function(){L('premium ended');};s.start(0);
+      },function(e){L('decode fail: '+e);});
     });
-  }).catch(function(e){ L('fetch error: ' + e.message); });
+  }).catch(function(e){L('fetch err: '+e.message);});
 }
 
 function test3(){
-  L('--- Test 3: Voices ---');
-  var v = window.speechSynthesis.getVoices();
-  L('Found ' + v.length + ' voices');
-  v.slice(0,15).forEach(function(voice){
-    L('  ' + voice.name + ' (' + voice.lang + ')' + (voice.localService?' [local]':' [remote]'));
-  });
+  L('=== Test 3 tapped ===');
+  var v=window.speechSynthesis.getVoices();
+  L('found '+v.length+' voices');
+  v.slice(0,12).forEach(function(x){L('  '+x.name+' ('+x.lang+')');});
 }
 
-// Auto-load voices
+// Use addEventListener with both touch and click for iOS reliability
+document.getElementById('b1').addEventListener('click', test1);
+document.getElementById('b2').addEventListener('click', test2);
+document.getElementById('b3').addEventListener('click', test3);
+document.getElementById('b1').addEventListener('touchend', function(e){ e.preventDefault(); test1(); });
+document.getElementById('b2').addEventListener('touchend', function(e){ e.preventDefault(); test2(); });
+document.getElementById('b3').addEventListener('touchend', function(e){ e.preventDefault(); test3(); });
+
+L('Buttons wired. Tap button 1.');
 if(window.speechSynthesis){
-  window.speechSynthesis.onvoiceschanged = function(){ L('Voices loaded: ' + window.speechSynthesis.getVoices().length); };
+  window.speechSynthesis.onvoiceschanged=function(){L('voices ready: '+window.speechSynthesis.getVoices().length);};
 }
 </script>
 </body></html>"""
