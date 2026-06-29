@@ -573,7 +573,7 @@ body.speaking #orb-core{background:radial-gradient(circle at 38% 35%,#004433,#00
     clearTimeout(silTimer);
     if (rec && rec.abort) try { rec.abort(); } catch(e) {}
     document.getElementById('mic').classList.remove('recording');
-    document.getElementById('mic').textContent = '\ud83c\udf99';
+    document.getElementById('mic').textContent = '&#127908;';
     document.getElementById('centre-label').textContent = 'Say \u201cHey Orion\u201d';
     if (!hasMessages) {
       document.getElementById('centre-label').style.opacity = '1';
