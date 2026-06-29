@@ -22,6 +22,7 @@ STRIPE_SECRET_KEY     = os.environ.get("STRIPE_SECRET_KEY", "")
 LOVABLE_INBOUND_URL   = os.environ.get("LOVABLE_INBOUND_URL", "")
 DEEPGRAM_API_KEY      = os.environ.get("DEEPGRAM_API_KEY", "")
 ORION_PIN             = os.environ.get("ORION_PIN", "")
+ORION_WEBHOOK_SECRET  = os.environ.get("ORION_WEBHOOK_SECRET", "")  # for outbound to Lovable
 SUPABASE_URL          = os.environ.get("SUPABASE_URL", "")
 SUPABASE_KEY          = os.environ.get("SUPABASE_SERVICE_KEY", "")
 
@@ -515,7 +516,7 @@ You ARE connected to the DirectOrder platform through Lovable. You can both rece
 - Call get_recent_payments to see recent transaction activity
 - Call get_failed_payments when discussing payment issues
 - Call get_platform_events to check live platform activity
-- Call send_to_platform to take real action on the platform: flag a restaurant, send a notification, update a status, create a task, push data back. When the owner asks you to DO something on the platform, use this tool rather than saying you cannot.
+- Call send_to_platform to take real action. Real command types: order.update_status, order.flag, notification.send, summary.request, change.propose (for code/config changes needing owner approval - Ben/Forge and Sofia/Nova use this), github.fetch (to read the actual repo - kind can be tree, file, search_code, or commits). When the owner asks you to DO something or to look at the actual code, use this tool. Forge and Nova can read the real codebase via github.fetch before giving technical opinions.
 You are NOT isolated. You can act on the platform. Never tell the owner you cannot communicate with Lovable or the platform - you can, through send_to_platform. Never guess financial figures."""
 
 TOOLS = [
@@ -543,11 +544,11 @@ TOOLS = [
      "description": "Get recent failed payment attempts from Stripe. Call when asked about payment failures, failed orders, or revenue problems.",
      "input_schema": {"type": "object", "properties": {}}},
     {"name": "send_to_platform",
-     "description": "Send a command or message to the DirectOrder platform via Lovable. Use this to actually DO things on the platform: flag a restaurant, send a notification, update a status, trigger a workflow, or push data back. This is how the board takes real action rather than just talking.",
+     "description": "Send a command to the DirectOrder platform via Lovable to take REAL action. Use when the owner asks you to do something on the platform. Supported types: 'order.update_status' (order_id, to_status, reason), 'order.flag' (order_id, flag, note), 'notification.send' (channel, title, body), 'summary.request' (date), 'change.propose' (proposing_agent, title, rationale, category, risk_level, proposal) for code/config changes needing owner approval, 'github.fetch' (kind: tree/file/search_code/commits, plus path or query) to read the repo. Always set the type and put the rest of the command fields in command.",
      "input_schema": {"type": "object", "properties": {
-         "action": {"type": "string", "description": "The action to perform, e.g. 'flag_restaurant', 'send_notification', 'update_status', 'create_task'"},
-         "payload": {"type": "object", "description": "The data for this action, e.g. {restaurant_id: 'abc', reason: 'churn risk'}"}
-     }, "required": ["action", "payload"]}},
+         "type": {"type": "string", "description": "Command type, e.g. 'order.flag', 'notification.send', 'change.propose', 'github.fetch', 'summary.request'"},
+         "command": {"type": "object", "description": "The command fields for this type, e.g. {order_id: 'uuid', flag: 'churn_risk', note: '...'}"}
+     }, "required": ["type", "command"]}},
 ]
 
 # ── Chat page ─────────────────────────────────────────────────────────────────
@@ -1327,34 +1328,44 @@ def do_search(query):
         return "Search failed: " + str(e)
 
 
-def send_to_lovable(action, payload):
+def send_to_lovable(command):
     """
-    Send a command/message FROM Orion TO the DirectOrder platform via Lovable.
-    This is the outbound channel - agents use this to actually do things on the platform.
+    Send a command FROM Orion TO the DirectOrder platform via the Lovable
+    orion-inbound edge function. Uses the real contract: 'type' field, signed
+    with ORION_WEBHOOK_SECRET as t=<ts>,v1=<sig> over '<ts>.<rawBody>'.
+    `command` is a dict that MUST contain a "type" key.
     """
     if not LOVABLE_INBOUND_URL:
         return "Lovable connection not configured (LOVABLE_INBOUND_URL not set)."
+    secret = ORION_WEBHOOK_SECRET or HMAC_SECRET
+    if not secret:
+        return "Cannot sign request: ORION_WEBHOOK_SECRET not set."
     try:
-        body = {
-            "source":    "orion",
-            "action":    action,
-            "payload":   payload,
-            "timestamp": datetime.utcnow().isoformat(),
+        # Serialise EXACTLY once - the signature must match these raw bytes
+        raw_body = json.dumps(command, separators=(",", ":"))
+        ts       = str(int(time.time()))
+        signed   = ts + "." + raw_body
+        import hmac as _h, hashlib as _hs
+        sig = _h.new(secret.encode(), signed.encode(), _hs.sha256).hexdigest()
+        headers = {
+            "Content-Type":      "application/json",
+            "X-Orion-Signature": "t=" + ts + ",v1=" + sig,
         }
-        headers = {"Content-Type": "application/json"}
-        # Sign the request if we have the secret
-        if HMAC_SECRET:
-            import hmac as _h, hashlib as _hs
-            ts     = str(int(time.time()))
-            raw    = ts + "." + json.dumps(body)
-            sig    = _h.new(HMAC_SECRET.encode(), raw.encode(), _hs.sha256).hexdigest()
-            headers["X-Orion-Signature"] = "t=" + ts + ",v1=" + sig
-        r = requests.post(LOVABLE_INBOUND_URL, json=body, headers=headers, timeout=10)
+        # Send the SAME raw bytes we signed - do not let requests re-serialise
+        r = requests.post(LOVABLE_INBOUND_URL, data=raw_body, headers=headers, timeout=15)
+        log_audit("lovable_outbound", content=command.get("type","?"),
+                  meta={"status": r.status_code, "command": str(command)[:200]})
         if r.ok:
-            log_audit("lovable_outbound", content=action, meta={"payload": str(payload)[:200], "status": r.status_code})
-            return "Sent to platform successfully: " + action + " (status " + str(r.status_code) + ")"
+            try:
+                body = r.json()
+                return "Platform executed '{}': {}".format(
+                    command.get("type","?"), json.dumps(body.get("result", body))[:300])
+            except:
+                return "Platform accepted '{}' (status {})".format(command.get("type","?"), r.status_code)
+        elif r.status_code == 401:
+            return "Platform rejected signature (401 invalid_signature). Secret or signing format is off."
         else:
-            return "Platform returned error " + str(r.status_code) + ": " + r.text[:200]
+            return "Platform error {} on '{}': {}".format(r.status_code, command.get("type","?"), r.text[:200])
     except Exception as e:
         return "Failed to reach platform: " + str(e)
 def stripe_req(path, params=None):
@@ -1507,9 +1518,15 @@ def handle_tool(tu, mem):
     elif n=="get_failed_payments":
         return get_failed_payments(), None
     elif n=="send_to_platform":
-        action  = tu.input.get("action","")
-        payload = tu.input.get("payload",{})
-        return send_to_lovable(action, payload), None
+        cmd_type = tu.input.get("type","")
+        command  = tu.input.get("command",{})
+        # Build the command dict - type is required, merge any extra fields
+        if isinstance(command, dict):
+            full_cmd = dict(command)
+            full_cmd["type"] = cmd_type
+        else:
+            full_cmd = {"type": cmd_type}
+        return send_to_lovable(full_cmd), None
     return "Unknown tool.", None
 
 def make_cached_system(sysp):
@@ -1895,6 +1912,21 @@ def briefing():
         "high_events":     [e for e in PENDING_EVENTS if e.get("severity")=="high"],
         "session_count":   mem.get("session_count",0),
         "proactive":       build_proactive_insights(mem),
+    })
+
+@app.route("/lovable/ping", methods=["GET","POST"])
+def lovable_ping():
+    """Fire a test ping to the Lovable inbound channel to confirm bidirectional connection."""
+    if ORION_PIN and request.headers.get("X-Orion-Pin","") != ORION_PIN:
+        # Allow GET without PIN for easy browser testing
+        if request.method == "POST":
+            return jsonify({"error":"Unauthorized"}), 401
+    result = send_to_lovable({"type": "ping"})
+    return jsonify({
+        "sent":   {"type": "ping"},
+        "result": result,
+        "url":    LOVABLE_INBOUND_URL or "(not set)",
+        "secret_configured": bool(ORION_WEBHOOK_SECRET or HMAC_SECRET),
     })
 
 if __name__ == "__main__":
