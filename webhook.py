@@ -310,14 +310,17 @@ body{font-family:'Inter',system-ui,sans-serif;color:#8adde8}
 #clock{font-size:10px;color:#1a2e38;letter-spacing:.08em}
 #state-txt{font-size:8px;letter-spacing:.2em;text-transform:uppercase;color:#00d4ff;margin-top:3px;opacity:.6;transition:all .5s}
 #centre-label{position:fixed;bottom:160px;left:50%;transform:translateX(-50%);z-index:5;font-size:9px;letter-spacing:.3em;color:#0f2530;text-transform:uppercase;font-weight:300;pointer-events:none;white-space:nowrap;transition:opacity .6s}
-#transcript-wrap{position:fixed;bottom:130px;left:0;right:0;z-index:8;max-height:30vh;overflow:hidden;pointer-events:none}
-#transcript{max-height:30vh;overflow-y:auto;padding:0 22px 8px;display:flex;flex-direction:column;gap:10px;scrollbar-width:none}
-.tmsg{font-size:13px;line-height:1.6;font-weight:300}
-.tmsg.orion{color:#6ecfdf;padding-left:10px;border-left:1px solid #00d4ff18}
-.tmsg.user{color:#9a7830;text-align:right;padding-right:10px;border-right:1px solid #f0a50018}
+#transcript-wrap{position:fixed;bottom:140px;left:0;right:0;z-index:8;max-height:45vh;overflow:hidden;pointer-events:auto}
+#transcript{max-height:45vh;overflow-y:auto;padding:0 22px 12px;display:flex;flex-direction:column;gap:12px;scrollbar-width:thin;scrollbar-color:rgba(0,212,255,.15) transparent}
+#transcript::-webkit-scrollbar{width:2px}
+#transcript::-webkit-scrollbar-track{background:transparent}
+#transcript::-webkit-scrollbar-thumb{background:rgba(0,212,255,.2);border-radius:2px}
+.tmsg{font-size:13px;line-height:1.65;font-weight:300;word-wrap:break-word;overflow-wrap:break-word}
+.tmsg.orion{color:#6ecfdf;padding-left:10px;border-left:1px solid #00d4ff25}
+.tmsg.user{color:#9a7830;text-align:right;padding-right:10px;border-right:1px solid #f0a50025}
 .tmsg.search{color:#1a3a45;font-size:10px;font-style:italic}
-.tmeta{font-size:8px;letter-spacing:.12em;text-transform:uppercase;opacity:.28;margin-bottom:3px;display:block}
-#bottom{position:fixed;bottom:0;left:0;right:0;z-index:10;background:linear-gradient(0deg,rgba(3,3,7,.97) 60%,transparent 100%);padding:0 0 28px}
+.tmeta{font-size:8px;letter-spacing:.12em;text-transform:uppercase;opacity:.28;margin-bottom:4px;display:block}
+#bottom{position:fixed;bottom:0;left:0;right:0;z-index:10;background:linear-gradient(0deg,rgba(3,3,7,.99) 70%,rgba(3,3,7,.7) 85%,transparent 100%);padding:0 0 28px}
 #speaking-bar{display:none}
 #controls{display:flex;align-items:center;justify-content:center;gap:20px;padding:6px 0 0}
 #mic{width:60px;height:60px;border-radius:50%;border:1px solid rgba(0,212,255,.3);background:rgba(0,212,255,.06);color:#00d4ff;font-size:22px;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0;transition:all .3s;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
@@ -771,7 +774,9 @@ function addMsg(role, text, agent) {
     d.innerHTML = '<span class="tmeta">You</span>'+text;
   }
   transcriptEl.appendChild(d);
-  transcriptEl.scrollTop = transcriptEl.scrollHeight;
+  setTimeout(function() {
+    transcriptEl.scrollTop = transcriptEl.scrollHeight;
+  }, 50);
 }
 
 // ── Speech recognition ────────────────────────────────────────────────────────
