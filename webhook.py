@@ -552,7 +552,7 @@ CHAT_PAGE = """<!DOCTYPE html>
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{width:100%;height:100%;overflow:hidden;background:#030307}
 body{font-family:'Inter',system-ui,sans-serif;color:#8adde8}
-#c{position:fixed;inset:0;z-index:1}
+#c{position:fixed;top:0;left:0;width:100%;height:100%;z-index:1}
 #header{position:fixed;top:0;left:0;right:0;z-index:10;padding:20px 22px 0;display:flex;align-items:flex-start;justify-content:space-between;background:linear-gradient(180deg,rgba(3,3,7,.92) 0%,transparent 100%);pointer-events:none}
 #logo{display:flex;align-items:center;gap:10px}
 #pulse{width:6px;height:6px;border-radius:50%;background:#00d4ff;box-shadow:0 0 8px #00d4ff;animation:blink 2s ease-in-out infinite;flex-shrink:0}
@@ -634,6 +634,10 @@ body{font-family:'Inter',system-ui,sans-serif;color:#8adde8}
 </div>
 
 <script>
+window.onerror = function(msg, src, line) {
+  document.body.style.background = '#1a0000';
+  document.body.innerHTML += '<div style="position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);color:#ff4444;font-size:11px;font-family:monospace;text-align:center;z-index:999;padding:20px">' + msg + ' (line ' + line + ')</div>';
+};
 (function() {
 'use strict';
 
@@ -1233,6 +1237,8 @@ setState('idle');
       console.log('Session open skipped:', e);
     });
   }, 1200);
+})();
+
 })();
 </script>
 </body>
