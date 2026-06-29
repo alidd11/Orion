@@ -508,7 +508,15 @@ These are real people with real histories, not job title generators.
 - Tariq names the specific regulation or risk, never gives vague legal warnings
 - Amara names the specific restaurant, names the owner if she knows them, flags the churn signal early
 
-TOOLS: Call get_stripe_revenue whenever money or revenue is mentioned. Call search_web for research and competitor intel. Call get_recent_payments to see recent transaction activity. Call get_failed_payments when discussing payment issues. Call get_platform_events to check live platform activity. Never guess financial figures."""
+TOOLS AND PLATFORM CONNECTION:
+You ARE connected to the DirectOrder platform through Lovable. You can both receive events from it and send commands to it.
+- Call get_stripe_revenue whenever money or revenue is mentioned
+- Call search_web for research and competitor intel
+- Call get_recent_payments to see recent transaction activity
+- Call get_failed_payments when discussing payment issues
+- Call get_platform_events to check live platform activity
+- Call send_to_platform to take real action on the platform: flag a restaurant, send a notification, update a status, create a task, push data back. When the owner asks you to DO something on the platform, use this tool rather than saying you cannot.
+You are NOT isolated. You can act on the platform. Never tell the owner you cannot communicate with Lovable or the platform - you can, through send_to_platform. Never guess financial figures."""
 
 TOOLS = [
     {"name": "search_web",
@@ -534,6 +542,12 @@ TOOLS = [
     {"name": "get_failed_payments",
      "description": "Get recent failed payment attempts from Stripe. Call when asked about payment failures, failed orders, or revenue problems.",
      "input_schema": {"type": "object", "properties": {}}},
+    {"name": "send_to_platform",
+     "description": "Send a command or message to the DirectOrder platform via Lovable. Use this to actually DO things on the platform: flag a restaurant, send a notification, update a status, trigger a workflow, or push data back. This is how the board takes real action rather than just talking.",
+     "input_schema": {"type": "object", "properties": {
+         "action": {"type": "string", "description": "The action to perform, e.g. 'flag_restaurant', 'send_notification', 'update_status', 'create_task'"},
+         "payload": {"type": "object", "description": "The data for this action, e.g. {restaurant_id: 'abc', reason: 'churn risk'}"}
+     }, "required": ["action", "payload"]}},
 ]
 
 # ── Chat page ─────────────────────────────────────────────────────────────────
@@ -1312,6 +1326,37 @@ def do_search(query):
     except Exception as e:
         return "Search failed: " + str(e)
 
+
+def send_to_lovable(action, payload):
+    """
+    Send a command/message FROM Orion TO the DirectOrder platform via Lovable.
+    This is the outbound channel - agents use this to actually do things on the platform.
+    """
+    if not LOVABLE_INBOUND_URL:
+        return "Lovable connection not configured (LOVABLE_INBOUND_URL not set)."
+    try:
+        body = {
+            "source":    "orion",
+            "action":    action,
+            "payload":   payload,
+            "timestamp": datetime.utcnow().isoformat(),
+        }
+        headers = {"Content-Type": "application/json"}
+        # Sign the request if we have the secret
+        if HMAC_SECRET:
+            import hmac as _h, hashlib as _hs
+            ts     = str(int(time.time()))
+            raw    = ts + "." + json.dumps(body)
+            sig    = _h.new(HMAC_SECRET.encode(), raw.encode(), _hs.sha256).hexdigest()
+            headers["X-Orion-Signature"] = "t=" + ts + ",v1=" + sig
+        r = requests.post(LOVABLE_INBOUND_URL, json=body, headers=headers, timeout=10)
+        if r.ok:
+            log_audit("lovable_outbound", content=action, meta={"payload": str(payload)[:200], "status": r.status_code})
+            return "Sent to platform successfully: " + action + " (status " + str(r.status_code) + ")"
+        else:
+            return "Platform returned error " + str(r.status_code) + ": " + r.text[:200]
+    except Exception as e:
+        return "Failed to reach platform: " + str(e)
 def stripe_req(path, params=None):
     if not STRIPE_SECRET_KEY: return {"error":"No key"}
     try:
@@ -1461,6 +1506,10 @@ def handle_tool(tu, mem):
         return get_recent_payments(limit), None
     elif n=="get_failed_payments":
         return get_failed_payments(), None
+    elif n=="send_to_platform":
+        action  = tu.input.get("action","")
+        payload = tu.input.get("payload",{})
+        return send_to_lovable(action, payload), None
     return "Unknown tool.", None
 
 def make_cached_system(sysp):
