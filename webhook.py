@@ -1655,9 +1655,99 @@ def make_cached_messages(msgs):
     return result
 
 # ── Routes ────────────────────────────────────────────────────────────────────
+AUDIO_TEST_PAGE = """<!DOCTYPE html>
+<html><head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Audio Test</title>
+<style>
+body{font-family:system-ui;background:#000;color:#0f0;padding:20px;font-size:16px}
+button{display:block;width:100%;padding:20px;margin:12px 0;font-size:18px;background:#003;color:#0ff;border:1px solid #0ff;border-radius:8px}
+#log{margin-top:20px;padding:12px;background:#001;border:1px solid #030;font-family:monospace;font-size:13px;white-space:pre-wrap}
+</style></head><body>
+<h2>Orion Audio Diagnostic</h2>
+<p>Tap each button in order. Watch the log.</p>
+
+<button onclick="test1()">1. Browser TTS (speechSynthesis)</button>
+<button onclick="test2()">2. ElevenLabs via /speak</button>
+<button onclick="test3()">3. List available voices</button>
+
+<div id="log">Ready. Tap button 1 first.</div>
+
+<script>
+var log = document.getElementById('log');
+function L(msg){ log.textContent += '\n' + msg; }
+
+function test1(){
+  L('--- Test 1: Browser TTS ---');
+  if(!window.speechSynthesis){ L('FAIL: speechSynthesis not available'); return; }
+  L('speechSynthesis exists');
+  try {
+    window.speechSynthesis.cancel();
+    var u = new SpeechSynthesisUtterance('Hello. This is a test of the device voice. Can you hear me?');
+    u.lang = 'en-GB';
+    u.volume = 1;
+    u.rate = 1;
+    u.onstart = function(){ L('STARTED speaking - you should hear audio NOW'); };
+    u.onend = function(){ L('ENDED - did you hear it?'); };
+    u.onerror = function(e){ L('ERROR: ' + e.error); };
+    window.speechSynthesis.speak(u);
+    L('speak() called. speaking=' + window.speechSynthesis.speaking + ' pending=' + window.speechSynthesis.pending);
+    setTimeout(function(){
+      L('After 500ms: speaking=' + window.speechSynthesis.speaking + ' paused=' + window.speechSynthesis.paused);
+      if(window.speechSynthesis.paused){ window.speechSynthesis.resume(); L('was paused, resumed'); }
+    }, 500);
+  } catch(e){ L('EXCEPTION: ' + e.message); }
+}
+
+function test2(){
+  L('--- Test 2: ElevenLabs /speak ---');
+  fetch('/speak', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({text:'Hello, this is Marcus testing the premium voice.', agent_id:'atlas'})
+  }).then(function(r){
+    L('/speak status: ' + r.status + ' type: ' + r.headers.get('content-type'));
+    if(!r.ok){ return r.text().then(function(t){ L('Error body: ' + t.slice(0,200)); }); }
+    return r.arrayBuffer().then(function(buf){
+      L('Got ' + buf.byteLength + ' bytes of audio');
+      if(buf.byteLength < 200){ L('Too small - probably an error not audio'); return; }
+      var ctx = new (window.AudioContext||window.webkitAudioContext)();
+      ctx.resume();
+      ctx.decodeAudioData(buf.slice(0), function(decoded){
+        L('Decoded OK. Playing now - you should hear premium voice');
+        var src = ctx.createBufferSource();
+        src.buffer = decoded;
+        src.connect(ctx.destination);
+        src.onended = function(){ L('Premium audio ended'); };
+        src.start(0);
+      }, function(e){ L('decode failed: ' + e); });
+    });
+  }).catch(function(e){ L('fetch error: ' + e.message); });
+}
+
+function test3(){
+  L('--- Test 3: Voices ---');
+  var v = window.speechSynthesis.getVoices();
+  L('Found ' + v.length + ' voices');
+  v.slice(0,15).forEach(function(voice){
+    L('  ' + voice.name + ' (' + voice.lang + ')' + (voice.localService?' [local]':' [remote]'));
+  });
+}
+
+// Auto-load voices
+if(window.speechSynthesis){
+  window.speechSynthesis.onvoiceschanged = function(){ L('Voices loaded: ' + window.speechSynthesis.getVoices().length); };
+}
+</script>
+</body></html>"""
+
 @app.route("/")
 def root():
     return Response('<meta http-equiv="refresh" content="0; url=/chat">Redirecting to Orion...', mimetype="text/html")
+
+@app.route("/audiotest")
+def audio_test():
+    return Response(AUDIO_TEST_PAGE, mimetype="text/html")
 
 @app.route("/health")
 def health():
