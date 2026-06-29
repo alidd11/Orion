@@ -186,83 +186,24 @@ CHAT_PAGE = """<!DOCTYPE html>
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{width:100%;height:100%;overflow:hidden;background:#030307}
 body{font-family:'Inter',system-ui,sans-serif;color:#8adde8}
-
-/* Background */
-#bg{position:fixed;inset:0;z-index:0;background:radial-gradient(ellipse at 50% 60%,#001a2a 0%,#030307 70%)}
-.star{position:absolute;border-radius:50%;background:#fff;animation:twinkle var(--d,3s) ease-in-out infinite}
-@keyframes twinkle{0%,100%{opacity:var(--o,.3)}50%{opacity:1}}
-
-/* Header */
-#header{position:fixed;top:0;left:0;right:0;z-index:10;padding:20px 22px 0;display:flex;align-items:flex-start;justify-content:space-between;background:linear-gradient(180deg,rgba(3,3,7,.9) 0%,transparent 100%);pointer-events:none}
+#c{position:fixed;inset:0;z-index:1}
+#header{position:fixed;top:0;left:0;right:0;z-index:10;padding:20px 22px 0;display:flex;align-items:flex-start;justify-content:space-between;background:linear-gradient(180deg,rgba(3,3,7,.92) 0%,transparent 100%);pointer-events:none}
 #logo{display:flex;align-items:center;gap:10px}
 #pulse{width:6px;height:6px;border-radius:50%;background:#00d4ff;box-shadow:0 0 8px #00d4ff;animation:blink 2s ease-in-out infinite;flex-shrink:0}
-@keyframes blink{0%,100%{opacity:1}50%{opacity:.25}}
+@keyframes blink{0%,100%{opacity:1}50%{opacity:.2}}
 #logo-text{font-size:12px;font-weight:300;letter-spacing:.3em;color:#fff;text-transform:uppercase}
 #logo-sub{font-size:7px;color:#1a3040;letter-spacing:.14em;margin-top:2px;text-transform:uppercase}
 #header-right{text-align:right}
 #clock{font-size:10px;color:#1a2e38;letter-spacing:.08em}
 #state-txt{font-size:8px;letter-spacing:.2em;text-transform:uppercase;color:#00d4ff;margin-top:3px;opacity:.6;transition:all .5s}
-
-/* CSS Orb — no Three.js needed */
-#orb-wrap{position:fixed;top:50%;left:50%;transform:translate(-50%,-55%);z-index:2;pointer-events:none}
-#orb{width:220px;height:220px;border-radius:50%;position:relative;transition:all 1s ease}
-#orb-core{
-  position:absolute;inset:0;border-radius:50%;
-  background:radial-gradient(circle at 38% 35%,#004466,#001a2a 60%,#000d14);
-  box-shadow:0 0 60px rgba(0,212,255,.25),0 0 120px rgba(0,212,255,.1),inset 0 0 40px rgba(0,100,150,.3);
-  animation:orb-breathe 4s ease-in-out infinite;
-}
-@keyframes orb-breathe{
-  0%,100%{box-shadow:0 0 60px rgba(0,212,255,.2),0 0 120px rgba(0,212,255,.08),inset 0 0 40px rgba(0,100,150,.3)}
-  50%{box-shadow:0 0 80px rgba(0,212,255,.35),0 0 160px rgba(0,212,255,.15),inset 0 0 60px rgba(0,150,200,.4)}
-}
-/* Wireframe rings */
-#orb-ring1,#orb-ring2,#orb-ring3{position:absolute;inset:0;border-radius:50%;border:1px solid rgba(0,212,255,.2)}
-#orb-ring1{animation:spin1 12s linear infinite}
-#orb-ring2{transform:rotateX(60deg);animation:spin2 16s linear infinite}
-#orb-ring3{transform:rotateX(80deg) rotateZ(45deg);animation:spin3 20s linear infinite}
-@keyframes spin1{to{transform:rotate(360deg)}}
-@keyframes spin2{to{transform:rotateX(60deg) rotate(360deg)}}
-@keyframes spin3{to{transform:rotateX(80deg) rotateZ(45deg) rotate(360deg)}}
-/* Halo */
-#orb-halo{position:absolute;inset:-20px;border-radius:50%;background:radial-gradient(circle,rgba(0,212,255,.08) 0%,transparent 70%);animation:halo-pulse 3s ease-in-out infinite}
-@keyframes halo-pulse{0%,100%{opacity:.6;transform:scale(1)}50%{opacity:1;transform:scale(1.05)}}
-
-/* Agent dots — pure CSS orbit */
-.agent-dot{position:absolute;top:50%;left:50%;transform-origin:0 0}
-.agent-node{
-  width:8px;height:8px;border-radius:50%;
-  position:absolute;transform:translate(-50%,-50%);
-  box-shadow:0 0 10px currentColor;
-  animation:node-pulse 2s ease-in-out infinite;
-}
-@keyframes node-pulse{0%,100%{transform:translate(-50%,-50%) scale(1)}50%{transform:translate(-50%,-50%) scale(1.5)}}
-.agent-label-dot{
-  position:absolute;font-size:7px;letter-spacing:.1em;text-transform:uppercase;
-  white-space:nowrap;opacity:.5;font-weight:300;
-  transform:translate(-50%,-50%);margin-top:12px;
-}
-
-/* State colours applied via class */
-body.listening #orb-core{background:radial-gradient(circle at 38% 35%,#443300,#221800 60%,#110c00);box-shadow:0 0 80px rgba(255,170,0,.35),0 0 160px rgba(255,170,0,.15),inset 0 0 60px rgba(200,130,0,.4)}
-body.listening #orb-ring1,body.listening #orb-ring2,body.listening #orb-ring3{border-color:rgba(255,170,0,.3)}
-body.processing #orb-core{background:radial-gradient(circle at 38% 35%,#001144,#000820 60%,#000510);box-shadow:0 0 80px rgba(68,136,255,.35),0 0 160px rgba(68,136,255,.15),inset 0 0 60px rgba(50,100,200,.4)}
-body.speaking #orb-core{background:radial-gradient(circle at 38% 35%,#004433,#001a14 60%,#000d0a);box-shadow:0 0 80px rgba(0,255,200,.35),0 0 160px rgba(0,255,200,.15),inset 0 0 60px rgba(0,180,140,.4);animation:orb-speak 0.5s ease-in-out infinite alternate}
-@keyframes orb-speak{from{transform:scale(1)}to{transform:scale(1.03)}}
-
-/* Centre label */
-#centre-label{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:5;font-size:9px;letter-spacing:.3em;color:#0f2530;text-transform:uppercase;font-weight:300;pointer-events:none;margin-top:130px}
-
-/* Transcript */
-#transcript-wrap{position:fixed;bottom:130px;left:0;right:0;z-index:8;max-height:32vh;overflow:hidden;pointer-events:none}
-#transcript{max-height:32vh;overflow-y:auto;padding:0 22px 8px;display:flex;flex-direction:column;gap:10px;scrollbar-width:none}
+#centre-label{position:fixed;bottom:160px;left:50%;transform:translateX(-50%);z-index:5;font-size:9px;letter-spacing:.3em;color:#0f2530;text-transform:uppercase;font-weight:300;pointer-events:none;white-space:nowrap;transition:opacity .6s}
+#transcript-wrap{position:fixed;bottom:130px;left:0;right:0;z-index:8;max-height:30vh;overflow:hidden;pointer-events:none}
+#transcript{max-height:30vh;overflow-y:auto;padding:0 22px 8px;display:flex;flex-direction:column;gap:10px;scrollbar-width:none}
 .tmsg{font-size:13px;line-height:1.6;font-weight:300}
 .tmsg.orion{color:#6ecfdf;padding-left:10px;border-left:1px solid #00d4ff18}
 .tmsg.user{color:#9a7830;text-align:right;padding-right:10px;border-right:1px solid #f0a50018}
 .tmsg.search{color:#1a3a45;font-size:10px;font-style:italic}
 .tmeta{font-size:8px;letter-spacing:.12em;text-transform:uppercase;opacity:.28;margin-bottom:3px;display:block}
-
-/* Bottom */
 #bottom{position:fixed;bottom:0;left:0;right:0;z-index:10;background:linear-gradient(0deg,rgba(3,3,7,.97) 60%,transparent 100%);padding:0 0 28px}
 #speaking-bar{display:none;padding:0 22px 8px;align-items:center;gap:8px;font-size:9px;letter-spacing:.2em;color:#00d4ff}
 .wv{display:flex;gap:3px;align-items:center}
@@ -288,23 +229,8 @@ body.speaking #orb-core{background:radial-gradient(circle at 38% 35%,#004433,#00
 </style>
 </head>
 <body>
-
 <audio id="sil" playsinline webkit-playsinline preload="auto" src="data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAAAA=="></audio>
-
-<div id="bg"></div>
-
-<!-- CSS Orb -->
-<div id="orb-wrap">
-  <div id="orb">
-    <div id="orb-halo"></div>
-    <div id="orb-core"></div>
-    <div id="orb-ring1"></div>
-    <div id="orb-ring2"></div>
-    <div id="orb-ring3"></div>
-  </div>
-</div>
-
-<div id="agent-dots"></div>
+<canvas id="c"></canvas>
 
 <div id="header">
   <div id="logo">
@@ -342,318 +268,504 @@ body.speaking #orb-core{background:radial-gradient(circle at 38% 35%,#004433,#00
 
 <script>
 (function() {
-  'use strict';
+'use strict';
 
-  // ── Stars ──────────────────────────────────────────────────────────────────
-  var bg = document.getElementById('bg');
-  for (var i = 0; i < 120; i++) {
-    var s = document.createElement('div');
-    s.className = 'star';
-    var size = Math.random() < 0.7 ? 1 : Math.random() * 2 + 1;
-    s.style.cssText = 'width:' + size + 'px;height:' + size + 'px;'
-      + 'left:' + (Math.random() * 100) + '%;top:' + (Math.random() * 100) + '%;'
-      + '--d:' + (2 + Math.random() * 4) + 's;--o:' + (0.1 + Math.random() * 0.5) + ';'
-      + 'animation-delay:' + (Math.random() * 4) + 's';
-    bg.appendChild(s);
-  }
+// ── Canvas setup ─────────────────────────────────────────────────────────────
+var canvas = document.getElementById('c');
+var ctx    = canvas.getContext('2d');
+var W, H, CX, CY, R;
 
-  // ── Clock ──────────────────────────────────────────────────────────────────
-  var clockEl  = document.getElementById('clock');
-  var stateTxt = document.getElementById('state-txt');
-  function tick() { clockEl.textContent = new Date().toLocaleTimeString('en-GB', {hour12:false}); }
-  setInterval(tick, 1000); tick();
+function resize() {
+  W = canvas.width  = window.innerWidth;
+  H = canvas.height = window.innerHeight;
+  CX = W / 2;
+  CY = H * 0.46;
+  R  = Math.min(W, H) * 0.40;
+}
+resize();
+window.addEventListener('resize', resize);
 
-  // ── State ──────────────────────────────────────────────────────────────────
-  var states = {
-    idle:       {cls:'',      label:'Standing by'},
-    listening:  {cls:'listening',   label:'Listening\u2026'},
-    processing: {cls:'processing',  label:'Processing\u2026'},
-    speaking:   {cls:'speaking',    label:'Speaking'},
-    error:      {cls:'error',       label:'Error'},
-  };
-  var curState = 'idle';
-  function setState(name) {
-    if (!states[name]) return;
-    curState = name;
-    var s = states[name];
-    document.body.className = s.cls;
-    stateTxt.textContent = s.label;
-  }
+// ── Clock ─────────────────────────────────────────────────────────────────────
+var clockEl  = document.getElementById('clock');
+var stateTxt = document.getElementById('state-txt');
+setInterval(function() {
+  clockEl.textContent = new Date().toLocaleTimeString('en-GB', {hour12:false});
+}, 1000);
+clockEl.textContent = new Date().toLocaleTimeString('en-GB', {hour12:false});
 
-  // ── Agents (pure CSS orbital) ──────────────────────────────────────────────
-  var AGENTS = [
-    {id:'atlas',name:'Atlas',spec:'Partnerships',color:'#00d4ff',r:115,speed:0.28,tilt:0.4, a:0},
-    {id:'relay',name:'Relay',spec:'CX',          color:'#0ea5e9',r:128,speed:0.22,tilt:1.1, a:Math.PI*0.4},
-    {id:'flux', name:'Flux', spec:'Operations',  color:'#10b981',r:120,speed:0.31,tilt:0.8, a:Math.PI*0.8},
-    {id:'prism',name:'Prism',spec:'Growth',      color:'#f0a500',r:124,speed:0.25,tilt:1.4, a:Math.PI*1.3},
-    {id:'scout',name:'Scout',spec:'Intel',       color:'#ef4444',r:122,speed:0.27,tilt:0.6, a:Math.PI*1.8},
-    {id:'nova', name:'Nova', spec:'Frontend',    color:'#a855f7',r:132,speed:0.20,tilt:1.25,a:Math.PI*0.7},
-    {id:'forge',name:'Forge',spec:'Backend',     color:'#f97316',r:126,speed:0.24,tilt:0.95,a:Math.PI*1.6},
-  ];
+// ── State ─────────────────────────────────────────────────────────────────────
+var STATE = 'idle';
+var STATE_COLORS = {
+  idle:       {r:0,   g:212, b:255, label:'Standing by'},
+  listening:  {r:255, g:170, b:0,   label:'Listening\u2026'},
+  processing: {r:68,  g:136, b:255, label:'Processing\u2026'},
+  speaking:   {r:0,   g:255, b:200, label:'Speaking'},
+  error:      {r:255, g:68,  b:68,  label:'Error'},
+};
+var curR=0, curG=212, curB=255;
+var tgtR=0, tgtG=212, tgtB=255;
 
-  var dotsWrap = document.getElementById('agent-dots');
-  dotsWrap.style.cssText = 'position:fixed;top:50%;left:50%;z-index:3;pointer-events:none;transform:translate(-50%,-55%)';
+function setState(name) {
+  if (!STATE_COLORS[name]) return;
+  STATE = name;
+  var c = STATE_COLORS[name];
+  tgtR=c.r; tgtG=c.g; tgtB=c.b;
+  stateTxt.textContent = c.label;
+}
 
-  var agentEls = AGENTS.map(function(ag) {
-    var wrap = document.createElement('div');
-    wrap.style.cssText = 'position:absolute;top:0;left:0;';
-    var dot = document.createElement('div');
-    dot.style.cssText = 'position:absolute;width:7px;height:7px;border-radius:50%;background:' + ag.color
-      + ';box-shadow:0 0 10px ' + ag.color + ';transform:translate(-50%,-50%);transition:all .3s';
-    var lbl = document.createElement('div');
-    lbl.style.cssText = 'position:absolute;font-size:7px;letter-spacing:.1em;text-transform:uppercase;'
-      + 'white-space:nowrap;color:' + ag.color + '90;font-weight:300;transform:translate(-50%,0)';
-    lbl.textContent = ag.name;
-    wrap.appendChild(dot);
-    wrap.appendChild(lbl);
-    dotsWrap.appendChild(wrap);
-    return {dot:dot, lbl:lbl, ag:ag};
-  });
+// ── Geodesic sphere vertices ──────────────────────────────────────────────────
+// Build an icosahedron and subdivide it to get the Trillion wireframe look
+var PHI = (1 + Math.sqrt(5)) / 2;
 
-  var activeAgentId = 'atlas';
-  function setActiveAgent(id) {
-    activeAgentId = id;
-  }
+function normalize(v) {
+  var len = Math.sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]);
+  return [v[0]/len, v[1]/len, v[2]/len];
+}
 
-  // Animate agents
-  function animateAgents() {
-    var now = Date.now() * 0.001;
-    agentEls.forEach(function(el) {
-      var ag = el.ag;
-      var angle = ag.a + now * ag.speed;
-      var x = Math.cos(angle) * ag.r;
-      var y = Math.sin(angle) * ag.r * 0.35 * Math.sin(ag.tilt + now * 0.1);
-      el.dot.style.left = x + 'px';
-      el.dot.style.top  = y + 'px';
-      el.lbl.style.left = x + 'px';
-      el.lbl.style.top  = (y + 10) + 'px';
-      var isActive = ag.id === activeAgentId;
-      el.dot.style.width  = isActive ? '9px' : '7px';
-      el.dot.style.height = isActive ? '9px' : '7px';
+function midpoint(a, b) {
+  return normalize([(a[0]+b[0])/2, (a[1]+b[1])/2, (a[2]+b[2])/2]);
+}
+
+// Icosahedron base vertices
+var baseVerts = [
+  [-1,PHI,0],[1,PHI,0],[-1,-PHI,0],[1,-PHI,0],
+  [0,-1,PHI],[0,1,PHI],[0,-1,-PHI],[0,1,-PHI],
+  [PHI,0,-1],[PHI,0,1],[-PHI,0,-1],[-PHI,0,1]
+].map(normalize);
+
+// Icosahedron faces
+var baseFaces = [
+  [0,11,5],[0,5,1],[0,1,7],[0,7,10],[0,10,11],
+  [1,5,9],[5,11,4],[11,10,2],[10,7,6],[7,1,8],
+  [3,9,4],[3,4,2],[3,2,6],[3,6,8],[3,8,9],
+  [4,9,5],[2,4,11],[6,2,10],[8,6,7],[9,8,1]
+];
+
+// Subdivide faces
+function subdivide(verts, faces, depth) {
+  for (var d=0; d<depth; d++) {
+    var newFaces = [];
+    var midCache = {};
+    function getMid(i, j) {
+      var key = Math.min(i,j)+'_'+Math.max(i,j);
+      if (midCache[key] !== undefined) return midCache[key];
+      verts.push(midpoint(verts[i], verts[j]));
+      midCache[key] = verts.length - 1;
+      return midCache[key];
+    }
+    faces.forEach(function(f) {
+      var a=getMid(f[0],f[1]), b=getMid(f[1],f[2]), c=getMid(f[0],f[2]);
+      newFaces.push([f[0],a,c],[f[1],b,a],[f[2],c,b],[a,b,c]);
     });
-    requestAnimationFrame(animateAgents);
+    faces = newFaces;
   }
-  animateAgents();
+  return {verts:verts, faces:faces};
+}
 
-  // ── iOS Audio unlock ──────────────────────────────────────────────────────
-  var silEl = document.getElementById('sil');
-  var unlocked = false;
-  function unlockAudio() {
-    if (unlocked) return;
-    unlocked = true;
-    silEl.play().then(function() { silEl.pause(); }).catch(function(){});
-  }
-  document.addEventListener('touchstart', unlockAudio, {once:true});
+var geo = subdivide(baseVerts.slice(), baseFaces.slice(), 2);
+var VERTS = geo.verts;
+var FACES = geo.faces;
 
-  // ── Audio queue ──────────────────────────────────────────────────────────
-  var audioQueue = [];
-  var audioPlaying = false;
+// Build unique edges from faces
+var edgeSet = {};
+var EDGES = [];
+FACES.forEach(function(f) {
+  [[f[0],f[1]],[f[1],f[2]],[f[0],f[2]]].forEach(function(e) {
+    var key = Math.min(e[0],e[1])+'_'+Math.max(e[0],e[1]);
+    if (!edgeSet[key]) { edgeSet[key]=true; EDGES.push(e); }
+  });
+});
 
-  function playNext() {
-    if (!audioQueue.length) {
-      audioPlaying = false;
-      setState('idle');
-      document.getElementById('speaking-bar').style.display = 'none';
-      return;
-    }
-    audioPlaying = true;
-    var item = audioQueue.shift();
-    setActiveAgent(item.agentId);
-    setState('speaking');
-    document.getElementById('speaking-bar').style.display = 'flex';
-    var blob = new Blob([item.bytes], {type:'audio/mpeg'});
-    var url  = URL.createObjectURL(blob);
-    silEl.src = url;
-    silEl.onended = function() { URL.revokeObjectURL(url); setTimeout(playNext, 350); };
-    silEl.onerror = function() { URL.revokeObjectURL(url); setTimeout(playNext, 200); };
-    var p = silEl.play();
-    if (p) p.catch(function(e) { console.warn('play:', e); playNext(); });
-  }
+// Mark some vertices as bright network nodes (every ~8th)
+var NODE_VERTS = [];
+for (var i=0; i<VERTS.length; i+=7) NODE_VERTS.push(i);
 
-  function fetchAudio(text, agentId) {
-    return fetch(window.location.origin + '/speak', {
-      method:'POST',
-      headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({text:text, agent_id:agentId||'orion'})
-    }).then(function(r) {
-      if (!r.ok) return;
-      return r.arrayBuffer().then(function(bytes) {
-        audioQueue.push({bytes:bytes, agentId:agentId});
-      });
-    }).catch(function(e) { console.warn('fetchAudio:', e); });
-  }
+// ── Agent dots on the sphere ──────────────────────────────────────────────────
+var AGENTS = [
+  {id:'atlas', name:'Atlas', color:[0,212,255],   lat:0.4,  lon:0},
+  {id:'relay', name:'Relay', color:[14,165,233],  lat:-0.3, lon:1.2},
+  {id:'flux',  name:'Flux',  color:[16,185,129],  lat:0.8,  lon:2.5},
+  {id:'prism', name:'Prism', color:[240,165,0],   lat:-0.5, lon:4.0},
+  {id:'scout', name:'Scout', color:[239,68,68],   lat:0.2,  lon:5.2},
+  {id:'nova',  name:'Nova',  color:[168,85,247],  lat:-0.7, lon:2.0},
+  {id:'forge', name:'Forge', color:[249,115,22],  lat:0.6,  lon:3.5},
+];
+// Each agent orbits at its own speed
+var agentAngles = AGENTS.map(function(ag, i) { return i * (Math.PI * 2 / AGENTS.length); });
+var agentSpeeds = [0.22, 0.18, 0.28, 0.20, 0.25, 0.16, 0.23];
 
-  // ── Transcript ────────────────────────────────────────────────────────────
-  var transcriptEl = document.getElementById('transcript');
-  var hasMessages  = false;
-  var history      = [];
+var activeAgent = 'atlas';
 
-  function showTranscript() {
-    if (!hasMessages) return;
-    document.getElementById('centre-label').style.opacity = '0';
-    document.getElementById('hint').style.opacity = '0';
-  }
+// ── Rotation state ────────────────────────────────────────────────────────────
+var rotY = 0, rotX = 0.18;
+var tgtRotY = 0;
 
-  function addMsg(role, text, agent) {
-    hasMessages = true;
-    showTranscript();
-    var d = document.createElement('div');
-    d.className = 'tmsg ' + role;
-    if (role === 'orion') {
-      var an = agent ? (agent.charAt(0).toUpperCase() + agent.slice(1)) : 'Orion';
-      d.innerHTML = '<span class="tmeta">Orion &middot; ' + an + '</span>' + text;
-      setActiveAgent(agent || 'atlas');
-    } else if (role === 'search') {
-      d.innerHTML = '<span class="tmeta">Searching</span>' + text;
-    } else {
-      d.innerHTML = '<span class="tmeta">You</span>' + text;
-    }
-    transcriptEl.appendChild(d);
-    transcriptEl.scrollTop = transcriptEl.scrollHeight;
-  }
+// ── Stars ─────────────────────────────────────────────────────────────────────
+var STARS = [];
+for (var s=0; s<200; s++) {
+  STARS.push({
+    x: Math.random(),
+    y: Math.random(),
+    r: Math.random() < 0.7 ? 0.5 : Math.random() * 1.5 + 0.5,
+    o: 0.1 + Math.random() * 0.5,
+    ph: Math.random() * Math.PI * 2,
+    sp: 0.003 + Math.random() * 0.008
+  });
+}
 
-  // ── STT — browser SpeechRecognition (reliable, no CDN) ────────────────────
-  var SR  = window.SpeechRecognition || window.webkitSpeechRecognition;
-  var rec = SR ? new SR() : null;
-  var isRecording = false;
-  var accTx = '', finalTx = '';
-  var silTimer = null;
+// ── 3D projection ─────────────────────────────────────────────────────────────
+function project(v) {
+  // Rotate around Y axis
+  var cosY = Math.cos(rotY), sinY = Math.sin(rotY);
+  var cosX = Math.cos(rotX), sinX = Math.sin(rotX);
+  var x = v[0]*cosY + v[2]*sinY;
+  var z = -v[0]*sinY + v[2]*cosY;
+  var y = v[1]*cosX - z*sinX;
+  var z2 = v[1]*sinX + z*cosX;
+  return {x: CX + x*R, y: CY + y*R, z: z2};
+}
 
-  if (rec) {
-    rec.lang = 'en-GB';
-    rec.continuous = true;
-    rec.interimResults = true;
+// ── Draw ──────────────────────────────────────────────────────────────────────
+var t = 0;
 
-    rec.onstart = function() {
-      isRecording = true;
-      accTx = ''; finalTx = '';
-      document.getElementById('mic').classList.add('recording');
-      document.getElementById('mic').textContent = '\u23f9';
-      setState('listening');
-    };
+function draw() {
+  t += 0.016;
 
-    rec.onresult = function(e) {
-      var interim = ''; finalTx = '';
-      for (var i = 0; i < e.results.length; i++) {
-        if (e.results[i].isFinal) finalTx += e.results[i][0].transcript + ' ';
-        else interim += e.results[i][0].transcript;
-      }
-      accTx = (finalTx + interim).trim();
-      if (accTx) {
-        var cl = document.getElementById('centre-label');
-        cl.textContent = accTx.length > 40 ? '\u2026' + accTx.slice(-40) : accTx;
-        cl.style.opacity = '1';
-      }
-      clearTimeout(silTimer);
-      if (finalTx.trim()) {
-        silTimer = setTimeout(function() {
-          if (isRecording && accTx.trim()) {
-            var t = accTx.trim();
-            stopRec();
-            sendMsg(t);
-          }
-        }, 2200);
-      }
-    };
+  // Lerp colour
+  curR += (tgtR-curR)*0.05;
+  curG += (tgtG-curG)*0.05;
+  curB += (tgtB-curB)*0.05;
+  var cr=Math.round(curR), cg=Math.round(curG), cb=Math.round(curB);
 
-    rec.onerror = function(e) {
-      if (e.error === 'no-speech') return;
-      stopRec();
-      setState('error');
-      setTimeout(function() { setState('idle'); }, 2000);
-    };
+  // Rotate
+  rotY += 0.003;
+  if (STATE === 'listening')   rotY += 0.004;
+  if (STATE === 'processing')  rotY += 0.010;
+  if (STATE === 'speaking')    rotY += 0.006;
 
-    rec.onend = function() {
-      if (isRecording) { try { rec.start(); } catch(e) { stopRec(); } }
-    };
-  }
+  // Background
+  ctx.fillStyle = '#030307';
+  ctx.fillRect(0, 0, W, H);
 
-  function stopRec() {
-    isRecording = false;
-    clearTimeout(silTimer);
-    if (rec && rec.abort) try { rec.abort(); } catch(e) {}
-    document.getElementById('mic').classList.remove('recording');
-    document.getElementById('mic').textContent = '&#127908;';
-    document.getElementById('centre-label').textContent = 'Say \u201cHey Orion\u201d';
-    if (!hasMessages) {
-      document.getElementById('centre-label').style.opacity = '1';
-      document.getElementById('hint').style.opacity = '1';
-    }
-    if (curState === 'listening') setState('idle');
-    finalTx = ''; accTx = '';
-  }
+  // Nebula glow behind orb
+  var ng = ctx.createRadialGradient(CX, CY, 0, CX, CY, R*1.6);
+  ng.addColorStop(0, 'rgba('+cr+','+cg+','+cb+',0.07)');
+  ng.addColorStop(0.5,'rgba('+cr+','+cg+','+cb+',0.03)');
+  ng.addColorStop(1, 'transparent');
+  ctx.fillStyle = ng;
+  ctx.fillRect(0, 0, W, H);
 
-  document.getElementById('mic').addEventListener('click', function() {
-    unlockAudio();
-    if (isRecording) {
-      var t = accTx.trim();
-      stopRec();
-      if (t) sendMsg(t);
-    } else {
-      silEl.pause(); silEl.src = '';
-      audioQueue = []; audioPlaying = false;
-      setState('idle');
-      document.getElementById('speaking-bar').style.display = 'none';
-      accTx = ''; finalTx = '';
-      if (rec) rec.start();
-      else addMsg('orion', 'Voice requires Chrome or Safari.', 'relay');
-    }
+  // Stars
+  STARS.forEach(function(s) {
+    var o = s.o + Math.sin(t*s.sp*60+s.ph)*0.2;
+    ctx.fillStyle = 'rgba(180,220,255,'+(Math.max(0,Math.min(1,o)))+')';
+    ctx.beginPath();
+    ctx.arc(s.x*W, s.y*H, s.r, 0, Math.PI*2);
+    ctx.fill();
   });
 
-  // ── Keyboard toggle ────────────────────────────────────────────────────────
-  document.getElementById('kb-btn').addEventListener('click', function() {
-    var tr = document.getElementById('text-row');
-    var on = tr.classList.toggle('show');
-    document.getElementById('kb-btn').classList.toggle('on', on);
-    if (on) document.getElementById('inp').focus();
+  // Project all vertices
+  var projected = VERTS.map(project);
+
+  // Sort edges by average z for depth
+  var edgesWithZ = EDGES.map(function(e) {
+    var za = projected[e[0]].z, zb = projected[e[1]].z;
+    return {e:e, z:(za+zb)/2};
+  });
+  edgesWithZ.sort(function(a,b){return a.z-b.z});
+
+  // Draw edges — back half dimmer, front half brighter
+  edgesWithZ.forEach(function(item) {
+    var pa = projected[item.e[0]];
+    var pb = projected[item.e[1]];
+    var depth = (item.z + 1) / 2; // 0=back, 1=front
+    var alpha = STATE === 'idle'
+      ? 0.06 + depth * 0.18
+      : 0.08 + depth * 0.25;
+    ctx.strokeStyle = 'rgba('+cr+','+cg+','+cb+','+alpha+')';
+    ctx.lineWidth = 0.5 + depth * 0.5;
+    ctx.beginPath();
+    ctx.moveTo(pa.x, pa.y);
+    ctx.lineTo(pb.x, pb.y);
+    ctx.stroke();
   });
 
-  // ── Send message ──────────────────────────────────────────────────────────
-  function sendMsg(text) {
-    if (!text.trim()) return;
-    silEl.pause(); silEl.src = '';
-    audioQueue = []; audioPlaying = false;
+  // Draw network nodes (bright dots at vertices)
+  NODE_VERTS.forEach(function(idx) {
+    var p = projected[idx];
+    if (p.z < -0.1) return; // skip back-facing
+    var depth = (p.z + 1) / 2;
+    var nodeR = 1.5 + depth * 1.5;
+    var alpha = 0.3 + depth * 0.6;
+    // Glow
+    var grd = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, nodeR*3);
+    grd.addColorStop(0, 'rgba('+cr+','+cg+','+cb+','+(alpha*0.6)+')');
+    grd.addColorStop(1, 'transparent');
+    ctx.fillStyle = grd;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, nodeR*3, 0, Math.PI*2);
+    ctx.fill();
+    // Dot
+    ctx.fillStyle = 'rgba('+cr+','+cg+','+cb+','+alpha+')';
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, nodeR, 0, Math.PI*2);
+    ctx.fill();
+  });
+
+  // Orb inner glow
+  var ig = ctx.createRadialGradient(CX, CY-R*0.1, 0, CX, CY, R);
+  ig.addColorStop(0, 'rgba('+cr+','+cg+','+cb+',0.06)');
+  ig.addColorStop(0.5,'rgba('+cr+','+cg+','+cb+',0.03)');
+  ig.addColorStop(1, 'transparent');
+  ctx.fillStyle = ig;
+  ctx.beginPath();
+  ctx.arc(CX, CY, R, 0, Math.PI*2);
+  ctx.fill();
+
+  // Agent dots orbiting on sphere surface
+  AGENTS.forEach(function(ag, i) {
+    agentAngles[i] += agentSpeeds[i] * 0.003;
+    var a = agentAngles[i];
+    // Position on sphere surface
+    var lat = ag.lat;
+    var lon = a;
+    var vx = Math.cos(lat)*Math.cos(lon);
+    var vy = Math.sin(lat);
+    var vz = Math.cos(lat)*Math.sin(lon);
+    var p = project([vx, vy, vz]);
+    if (p.z < 0) return; // behind sphere
+
+    var isActive = ag.id === activeAgent;
+    var dotR = isActive ? 6 : 4;
+    var col = ag.color;
+    var alpha = 0.6 + p.z * 0.4;
+
+    if (isActive) {
+      // Pulse
+      dotR += Math.sin(t*5)*1.5;
+      alpha = 1;
+    }
+
+    // Glow
+    var gg = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, dotR*3);
+    gg.addColorStop(0, 'rgba('+col[0]+','+col[1]+','+col[2]+','+(alpha*0.5)+')');
+    gg.addColorStop(1, 'transparent');
+    ctx.fillStyle = gg;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, dotR*3, 0, Math.PI*2);
+    ctx.fill();
+
+    // Dot
+    ctx.fillStyle = 'rgba('+col[0]+','+col[1]+','+col[2]+','+alpha+')';
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, dotR, 0, Math.PI*2);
+    ctx.fill();
+
+    // Line from centre to agent
+    ctx.strokeStyle = 'rgba('+col[0]+','+col[1]+','+col[2]+',0.15)';
+    ctx.lineWidth = 0.5;
+    ctx.beginPath();
+    ctx.moveTo(CX, CY);
+    ctx.lineTo(p.x, p.y);
+    ctx.stroke();
+
+    // Label
+    ctx.fillStyle = 'rgba('+col[0]+','+col[1]+','+col[2]+',0.6)';
+    ctx.font = '300 8px Inter,system-ui,sans-serif';
+    ctx.letterSpacing = '0.1em';
+    ctx.textAlign = 'center';
+    ctx.fillText(ag.name.toUpperCase(), p.x, p.y + dotR + 10);
+  });
+
+  requestAnimationFrame(draw);
+}
+draw();
+
+// ── Audio ────────────────────────────────────────────────────────────────────
+var silEl = document.getElementById('sil');
+var unlocked = false;
+var audioQueue = [];
+var audioPlaying = false;
+
+function unlockAudio() {
+  if (unlocked) return;
+  unlocked = true;
+  silEl.play().then(function(){silEl.pause();}).catch(function(){});
+}
+document.addEventListener('touchstart', unlockAudio, {once:true});
+
+function playNext() {
+  if (!audioQueue.length) {
+    audioPlaying = false;
     setState('idle');
     document.getElementById('speaking-bar').style.display = 'none';
-    document.getElementById('inp').value = '';
-    document.getElementById('snd').disabled = true;
-    addMsg('user', text);
-    history.push({role:'user', content:text});
-    setState('processing');
-
-    fetch(window.location.origin + '/chat', {
-      method:'POST',
-      headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({history:history, voice:true})
-    }).then(function(r) { return r.json(); }).then(function(data) {
-      if (data.searched) addMsg('search', data.searched);
-      var turns = data.turns || [];
-      if (!turns.length) { setState('idle'); return; }
-      var fullReply = turns.map(function(t) { return t.text; }).join(' ');
-      history.push({role:'assistant', content:fullReply});
-      turns.forEach(function(t) { addMsg('orion', t.text, t.agent); });
-      var fetches = turns.map(function(t) { return fetchAudio(t.text, t.agent); });
-      return Promise.all(fetches).then(function() {
-        if (audioQueue.length) playNext();
-      });
-    }).catch(function(e) {
-      setState('error');
-      addMsg('orion', 'Connection error. Please retry.', 'relay');
-      setTimeout(function() { setState('idle'); }, 2000);
-    }).then(function() {
-      document.getElementById('snd').disabled = false;
-    });
+    return;
   }
+  audioPlaying = true;
+  var item = audioQueue.shift();
+  activeAgent = item.agentId || 'atlas';
+  setState('speaking');
+  document.getElementById('speaking-bar').style.display = 'flex';
+  var blob = new Blob([item.bytes], {type:'audio/mpeg'});
+  var url  = URL.createObjectURL(blob);
+  silEl.src = url;
+  silEl.onended = function(){URL.revokeObjectURL(url);setTimeout(playNext,350);};
+  silEl.onerror = function(){URL.revokeObjectURL(url);setTimeout(playNext,200);};
+  var p = silEl.play();
+  if (p) p.catch(function(e){console.warn('play:',e);playNext();});
+}
 
-  document.getElementById('snd').addEventListener('click', function() {
-    unlockAudio();
-    sendMsg(document.getElementById('inp').value);
-  });
-  document.getElementById('inp').addEventListener('keydown', function(e) {
-    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMsg(document.getElementById('inp').value); }
-  });
+function fetchAudio(text, agentId) {
+  return fetch(window.location.origin+'/speak',{
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({text:text, agent_id:agentId||'orion'})
+  }).then(function(r){
+    if(!r.ok) return;
+    return r.arrayBuffer().then(function(bytes){
+      audioQueue.push({bytes:bytes, agentId:agentId});
+    });
+  }).catch(function(e){console.warn('fetchAudio:',e);});
+}
 
-  setState('idle');
+// ── Transcript ────────────────────────────────────────────────────────────────
+var transcriptEl  = document.getElementById('transcript');
+var centreLabel   = document.getElementById('centre-label');
+var hintEl        = document.getElementById('hint');
+var hasMessages   = false;
+var history       = [];
+
+function showTranscript() {
+  if (!hasMessages) return;
+  centreLabel.style.opacity = '0';
+  hintEl.style.opacity = '0';
+}
+
+function addMsg(role, text, agent) {
+  hasMessages = true; showTranscript();
+  var d = document.createElement('div');
+  d.className = 'tmsg '+role;
+  if (role==='orion') {
+    var an = agent ? (agent.charAt(0).toUpperCase()+agent.slice(1)) : 'Orion';
+    d.innerHTML = '<span class="tmeta">Orion &middot; '+an+'</span>'+text;
+    if (agent) activeAgent = agent;
+  } else if (role==='search') {
+    d.innerHTML = '<span class="tmeta">Searching</span>'+text;
+  } else {
+    d.innerHTML = '<span class="tmeta">You</span>'+text;
+  }
+  transcriptEl.appendChild(d);
+  transcriptEl.scrollTop = transcriptEl.scrollHeight;
+}
+
+// ── Speech recognition ────────────────────────────────────────────────────────
+var SR  = window.SpeechRecognition || window.webkitSpeechRecognition;
+var rec = SR ? new SR() : null;
+var isRecording = false;
+var accTx='', finalTx='';
+var silTimer = null;
+
+if (rec) {
+  rec.lang='en-GB'; rec.continuous=true; rec.interimResults=true;
+  rec.onstart = function(){
+    isRecording=true; accTx=''; finalTx='';
+    document.getElementById('mic').classList.add('recording');
+    document.getElementById('mic').textContent='\u23f9';
+    setState('listening');
+  };
+  rec.onresult = function(e){
+    var interim=''; finalTx='';
+    for(var i=0;i<e.results.length;i++){
+      if(e.results[i].isFinal) finalTx+=e.results[i][0].transcript+' ';
+      else interim+=e.results[i][0].transcript;
+    }
+    accTx=(finalTx+interim).trim();
+    if(accTx){
+      centreLabel.textContent = accTx.length>40 ? '\u2026'+accTx.slice(-40) : accTx;
+      centreLabel.style.opacity='1';
+    }
+    clearTimeout(silTimer);
+    if(finalTx.trim()) silTimer=setTimeout(function(){
+      if(isRecording&&accTx.trim()){var t=accTx.trim();stopRec();sendMsg(t);}
+    },2200);
+  };
+  rec.onerror = function(e){
+    if(e.error==='no-speech') return;
+    stopRec(); setState('error');
+    setTimeout(function(){setState('idle');},2000);
+  };
+  rec.onend = function(){
+    if(isRecording) try{rec.start();}catch(e){stopRec();}
+  };
+}
+
+function stopRec(){
+  isRecording=false; clearTimeout(silTimer);
+  if(rec&&rec.abort) try{rec.abort();}catch(e){}
+  document.getElementById('mic').classList.remove('recording');
+  document.getElementById('mic').textContent='&#127908;';
+  centreLabel.textContent='Say \u201cHey Orion\u201d';
+  if(!hasMessages){centreLabel.style.opacity='1';hintEl.style.opacity='1';}
+  if(STATE==='listening') setState('idle');
+  finalTx=''; accTx='';
+}
+
+document.getElementById('mic').addEventListener('click', function(){
+  unlockAudio();
+  if(isRecording){
+    var t=accTx.trim(); stopRec(); if(t) sendMsg(t);
+  } else {
+    silEl.pause(); silEl.src='';
+    audioQueue=[]; audioPlaying=false;
+    setState('idle');
+    document.getElementById('speaking-bar').style.display='none';
+    accTx=''; finalTx='';
+    if(rec) rec.start();
+    else addMsg('orion','Voice requires Chrome or Safari.','relay');
+  }
+});
+
+// ── Keyboard ──────────────────────────────────────────────────────────────────
+document.getElementById('kb-btn').addEventListener('click', function(){
+  var tr=document.getElementById('text-row');
+  var on=tr.classList.toggle('show');
+  document.getElementById('kb-btn').classList.toggle('on',on);
+  if(on) document.getElementById('inp').focus();
+});
+
+// ── Send ──────────────────────────────────────────────────────────────────────
+function sendMsg(text){
+  if(!text.trim()) return;
+  silEl.pause(); silEl.src=''; audioQueue=[]; audioPlaying=false;
+  setState('idle'); document.getElementById('speaking-bar').style.display='none';
+  document.getElementById('inp').value='';
+  document.getElementById('snd').disabled=true;
+  addMsg('user',text); history.push({role:'user',content:text});
+  setState('processing');
+  fetch(window.location.origin+'/chat',{
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({history:history,voice:true})
+  }).then(function(r){return r.json();}).then(function(data){
+    if(data.searched) addMsg('search',data.searched);
+    var turns=data.turns||[];
+    if(!turns.length){setState('idle');return;}
+    var fullReply=turns.map(function(t){return t.text;}).join(' ');
+    history.push({role:'assistant',content:fullReply});
+    turns.forEach(function(t){addMsg('orion',t.text,t.agent);});
+    return Promise.all(turns.map(function(t){return fetchAudio(t.text,t.agent);})).then(function(){
+      if(audioQueue.length) playNext();
+    });
+  }).catch(function(e){
+    setState('error'); addMsg('orion','Connection error. Please retry.','relay');
+    setTimeout(function(){setState('idle');},2000);
+  }).then(function(){document.getElementById('snd').disabled=false;});
+}
+
+document.getElementById('snd').addEventListener('click',function(){unlockAudio();sendMsg(document.getElementById('inp').value);});
+document.getElementById('inp').addEventListener('keydown',function(e){
+  if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();sendMsg(document.getElementById('inp').value);}
+});
+
+setState('idle');
 })();
 </script>
 </body>
