@@ -1490,11 +1490,10 @@ Keep it under 2 sentences. Direct."""
         if context: sysp += "\n\n" + context
 
         client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
-        resp   = client.messages.create(
+        resp = client.messages.create(
             model="claude-sonnet-4-6", max_tokens=300,
             system=make_cached_system(sysp),
             messages=[{"role":"user","content": opening_instruction + " [respond as JSON turns array only]"}],
-            betas=["prompt-caching-2024-07-31"],
         )
         raw = next((b.text for b in resp.content if hasattr(b,"text")),"")
         raw = raw.strip()
@@ -1598,12 +1597,11 @@ def chat_api():
 
         while True:
             resp = client.messages.create(
-                model="claude-sonnet-4-6", max_tokens=1200,
-                system=make_cached_system(sysp),
-                tools=TOOLS,
-                messages=make_cached_messages(msgs),
-                betas=["prompt-caching-2024-07-31"],
-            )
+                    model="claude-sonnet-4-6", max_tokens=1200,
+                    system=make_cached_system(sysp),
+                    tools=TOOLS,
+                    messages=make_cached_messages(msgs),
+                )
             u = getattr(resp,"usage",None)
             if u:
                 cr=getattr(u,"cache_read_input_tokens",0)
