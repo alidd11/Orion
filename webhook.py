@@ -195,6 +195,9 @@ body{font-family:'Inter',system-ui,sans-serif;color:#8adde8}
 #clock{font-size:10px;color:#1a2e38;letter-spacing:.08em}
 #state-txt{font-size:8px;letter-spacing:.2em;text-transform:uppercase;color:#00d4ff;margin-top:3px;opacity:.6;transition:all .5s}
 #centre-label{position:fixed;bottom:160px;left:50%;transform:translateX(-50%);z-index:5;font-size:9px;letter-spacing:.3em;color:#0f2530;text-transform:uppercase;font-weight:300;pointer-events:none;white-space:nowrap;transition:opacity .6s}
+#agent-speaking{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:6;pointer-events:none;text-align:center;margin-top:130px;transition:opacity .4s}
+#agent-speaking-name{font-size:11px;letter-spacing:.25em;text-transform:uppercase;font-weight:300;color:#00d4ff;opacity:0;transition:all .4s}
+#agent-speaking-role{font-size:8px;letter-spacing:.15em;text-transform:uppercase;color:#1a3545;opacity:0;transition:all .4s;margin-top:3px}
 #transcript-wrap{position:fixed;bottom:140px;left:0;right:0;z-index:8;max-height:45vh;overflow:hidden;pointer-events:auto}
 #transcript{max-height:45vh;overflow-y:auto;padding:0 22px 12px;display:flex;flex-direction:column;gap:12px;scrollbar-width:thin;scrollbar-color:rgba(0,212,255,.15) transparent}
 #transcript::-webkit-scrollbar{width:2px}
@@ -242,6 +245,10 @@ body{font-family:'Inter',system-ui,sans-serif;color:#8adde8}
 </div>
 
 <div id="centre-label">Say &ldquo;Hey Orion&rdquo;</div>
+<div id="agent-speaking">
+  <div id="agent-speaking-name"></div>
+  <div id="agent-speaking-role"></div>
+</div>
 <div id="transcript-wrap"><div id="transcript"></div></div>
 
 <div id="bottom">
@@ -391,6 +398,42 @@ var agentAngles = AGENTS.map(function(ag, i) { return i * (Math.PI * 2 / AGENTS.
 var agentSpeeds = [0.22, 0.18, 0.28, 0.20, 0.25, 0.16, 0.23, 0.19, 0.24, 0.21];
 
 var activeAgent = 'atlas';
+
+var AGENT_NAMES = {
+  'atlas': {name:'Marcus Webb', role:'Partnerships'},
+  'relay': {name:'Priya Sharma', role:'Customer Experience'},
+  'flux': {name:'Daniel Osei', role:'Operations'},
+  'prism': {name:'Zara Okafor', role:'Growth & Brand'},
+  'scout': {name:'James Calloway', role:'Intelligence'},
+  'nova': {name:'Sofia Andreou', role:'Frontend'},
+  'forge': {name:'Ben Adeyemi', role:'Backend'},
+  'ledger': {name:'Catherine Park', role:'Finance'},
+  'counsel': {name:'Tariq Hassan', role:'Legal'},
+  'sterling': {name:'Amara Diallo', role:'Restaurant Success'},
+};
+
+function showSpeakingAgent(agentId) {
+  var info = AGENT_NAMES[agentId] || {name: agentId, role: ''};
+  var nameEl = document.getElementById('agent-speaking-name');
+  var roleEl = document.getElementById('agent-speaking-role');
+  if (!nameEl) return;
+  nameEl.textContent = info.name;
+  roleEl.textContent = info.role;
+  nameEl.style.color = '';
+  // Colour match the agent dot
+  var ag = AGENTS.find(function(a){return a.id===agentId;});
+  if (ag) nameEl.style.color = 'rgb('+ag.color[0]+','+ag.color[1]+','+ag.color[2]+')';
+  nameEl.style.opacity = '1';
+  roleEl.style.opacity = '1';
+}
+
+function hideSpeakingAgent() {
+  var nameEl = document.getElementById('agent-speaking-name');
+  var roleEl = document.getElementById('agent-speaking-role');
+  if (!nameEl) return;
+  nameEl.style.opacity = '0';
+  roleEl.style.opacity = '0';
+}
 
 // ── Rotation state ────────────────────────────────────────────────────────────
 var rotY = 0, rotX = 0.18;
@@ -607,13 +650,15 @@ function playNext() {
     audioPlaying = false;
     setState('idle');
     document.getElementById('speaking-bar').style.display = 'none';
+    hideSpeakingAgent();
     return;
   }
   audioPlaying = true;
   var item = audioQueue.shift();
   activeAgent = item.agentId || 'atlas';
   setState('speaking');
-  document.getElementById('speaking-bar').style.display = 'flex';
+  showSpeakingAgent(activeAgent);
+  document.getElementById('speaking-bar').style.display = 'none';
   var blob = new Blob([item.bytes], {type:'audio/mpeg'});
   var url  = URL.createObjectURL(blob);
   silEl.src = url;
@@ -644,7 +689,7 @@ var history       = [];
 
 function showTranscript() {
   if (!hasMessages) return;
-  centreLabel.style.opacity = '0';
+  centreLabel.style.display = 'none';  // fully remove, not just fade
   hintEl.style.opacity = '0';
 }
 
@@ -787,6 +832,41 @@ document.getElementById('inp').addEventListener('keydown',function(e){
 });
 
 setState('idle');
+
+// ── Proactive opening — board speaks first ────────────────────────────────
+(function openSession() {
+  // Small delay so the orb renders before the board speaks
+  setTimeout(function() {
+    fetch(window.location.origin + '/session/open', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({})
+    }).then(function(r) { return r.json(); }).then(function(data) {
+      var turns = data.turns || [];
+      if (!turns.length) return;
+      // Show the opening message in transcript
+      turns.forEach(function(t) {
+        addMsg('orion', t.text, t.agent);
+      });
+      // Fetch and play audio for opening
+      if (turns.length > 0) {
+        fetchAudio(turns[0].text, turns[0].agent).then(function() {
+          if (!audioPlaying && audioQueue.length) playNext();
+        });
+        for (var i = 1; i < turns.length; i++) {
+          (function(turn) {
+            fetchAudio(turn.text, turn.agent).then(function() {
+              if (!audioPlaying && audioQueue.length) playNext();
+            });
+          })(turns[i]);
+        }
+      }
+    }).catch(function(e) {
+      console.log('Session open skipped:', e);
+    });
+  }, 1200);
+})();
+
 })();
 </script>
 </body>
@@ -798,11 +878,24 @@ def do_search(query):
     try:
         r = requests.get("https://api.search.brave.com/res/v1/web/search",
             headers={"Accept":"application/json","Accept-Encoding":"gzip","X-Subscription-Token":BRAVE_API_KEY},
-            params={"q":query,"count":5},timeout=10)
+            params={"q":query,"count":6},timeout=10)
         results = r.json().get("web",{}).get("results",[])
-        if not results: return "No results."
-        return "\n".join(x["title"]+": "+x.get("description","")+" ("+x["url"]+")" for x in results[:5])
-    except Exception as e: return "Search failed: "+str(e)
+        if not results: return "No results found for: " + query
+        # Clean structured format — no raw URLs cluttering agent context
+        lines = ["Search results for: " + query]
+        for i, x in enumerate(results[:5], 1):
+            title = x.get("title","").strip()
+            desc  = x.get("description","").strip()
+            src   = x.get("url","").split("/")[2] if "/" in x.get("url","") else ""  # domain only
+            age   = x.get("age","")
+            line  = "[{}] {}".format(i, title)
+            if desc:  line += " — " + desc[:180]
+            if src:   line += " (Source: {})".format(src)
+            if age:   line += " [{}]".format(age)
+            lines.append(line)
+        return "\n".join(lines)
+    except Exception as e:
+        return "Search failed: " + str(e)
 
 def stripe_req(path, params=None):
     if not STRIPE_SECRET_KEY: return {"error":"No key"}
@@ -956,16 +1049,93 @@ def handle_tool(tu, mem):
     return "Unknown tool.", None
 
 def make_cached_system(sysp):
-    return sysp  # plain string - no caching until anthropic package updated
+    # Wrap system prompt with cache_control so Anthropic caches it for 5 min.
+    # At 3000+ words this saves ~80% of input token cost after the first call.
+    return [{"type": "text", "text": sysp, "cache_control": {"type": "ephemeral"}}]
 
 def make_cached_messages(msgs):
-    return msgs  # passthrough
+    # Mark the last user message for caching — caches the stable conversation prefix.
+    if not msgs: return msgs
+    result = list(msgs)
+    for i in range(len(result) - 1, -1, -1):
+        if result[i].get("role") == "user":
+            c = result[i].get("content", "")
+            if isinstance(c, str):
+                result[i] = {"role": "user", "content": [
+                    {"type": "text", "text": c, "cache_control": {"type": "ephemeral"}}
+                ]}
+            elif isinstance(c, list) and c:
+                c = list(c)
+                last = dict(c[-1])
+                last["cache_control"] = {"type": "ephemeral"}
+                c[-1] = last
+                result[i] = {"role": "user", "content": c}
+            break
+    return result
 
 # ── Routes ────────────────────────────────────────────────────────────────────
 @app.route("/health")
 def health():
     mem = load_memory()
     return jsonify({"status":"Orion online","session_count":mem.get("session_count",0)})
+
+@app.route("/session/open", methods=["POST"])
+def session_open():
+    """
+    Called when the app loads. Returns a proactive opening from the board —
+    whoever has the most relevant thing to say opens the session.
+    This is the board meeting starting before you speak.
+    """
+    if not ANTHROPIC_API_KEY:
+        return jsonify({"turns":[]})
+    try:
+        mem = load_memory()
+        bb  = build_board_briefing(mem)
+        pi  = build_proactive_insights(mem)
+        ec  = build_event_context()
+        sc  = mem.get("session_count", 0)
+
+        # Build opening prompt
+        context_parts = []
+        if bb:  context_parts.append("BOARD BRIEFING:\n" + bb)
+        if ec:  context_parts.append("LIVE EVENTS:\n" + ec)
+        if pi:  context_parts.append("SIGNALS:\n" + pi)
+
+        context = "\n\n".join(context_parts) if context_parts else ""
+
+        if sc == 0:
+            opening_instruction = """This is the very first session. Marcus should open with a brief, warm but direct welcome.
+He introduces himself and says who else is on the board. Keep it under 3 sentences. No corporate language."""
+        elif context:
+            opening_instruction = """The owner has just opened Orion. Based on the briefing and events below, 
+the most relevant board member opens the session proactively with what they most need to flag.
+Do not wait to be asked. One agent, 2-3 sentences maximum. Direct and specific."""
+        else:
+            opening_instruction = """The owner has just opened Orion. One board member opens with a brief check-in.
+Keep it under 2 sentences. Direct."""
+
+        sysp = BASE_SYSTEM_PROMPT
+        if context: sysp += "\n\n" + context
+
+        client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+        resp   = client.messages.create(
+            model="claude-sonnet-4-6", max_tokens=300,
+            system=make_cached_system(sysp),
+            messages=[{"role":"user","content": opening_instruction + " [respond as JSON turns array only]"}],
+            betas=["prompt-caching-2024-07-31"],
+        )
+        raw = next((b.text for b in resp.content if hasattr(b,"text")),"")
+        raw = raw.strip()
+        if raw.startswith("```"): raw = "\n".join(raw.split("\n")[1:])
+        if raw.endswith("```"):   raw = "\n".join(raw.split("\n")[:-1])
+        try:
+            turns = json.loads(raw.strip()).get("turns", [])
+        except:
+            turns = [{"agent":"atlas","text":raw,"confidence":"high"}]
+        return jsonify({"turns": turns})
+    except Exception as e:
+        logger.error("Session open error: %s", e)
+        return jsonify({"turns":[]})
 
 @app.route("/chat", methods=["GET"])
 def chat_page():
@@ -1007,16 +1177,50 @@ def chat_api():
 
         if bh and bh[-1].get("role")=="user":
             turn_n = sum(1 for m in bh if m.get("role")=="assistant")
-            cue    = " [stay in character, be direct, your own voice"
-            if turn_n > 0:
-                cue += "; agents may reference what was said earlier in this conversation"
-            if mem.get("facts"):
-                cue += "; memory contains past decisions - reference them if relevant"
-            if get_open_decisions(mem):
-                cue += "; there are open decisions from previous sessions worth referencing"
+            sc     = mem.get("session_count", 1)
+            # Rotate cues so they don't become wallpaper — cycle through 6 variants
+            cue_variants = [
+                "stay in character, be direct, use your own voice and first name",
+                "respond as yourself — specific, direct, no corporate language",
+                "be the person you are, not a job title. disagree if you have grounds to",
+                "use your own voice. if another agent said something you'd push back on, do it",
+                "stay in character. ask the owner a direct question if you need information",
+                "be direct and specific. reference past decisions from memory if relevant",
+            ]
+            cue = " [" + cue_variants[(turn_n + sc) % len(cue_variants)]
+            # Add context signals
+            if turn_n > 2:
+                challenge_variants = [
+                    "; if you disagree with what was just said, say so plainly",
+                    "; build on or challenge what the previous agent said",
+                    "; reference something specific from earlier in this conversation",
+                ]
+                cue += challenge_variants[turn_n % len(challenge_variants)]
+            if mem.get("facts") and turn_n % 3 == 0:
+                cue += "; there are past decisions in memory worth referencing"
+            if get_open_decisions(mem) and turn_n % 4 == 0:
+                cue += "; open decisions from previous sessions exist"
             cue += "]"
             bh[-1]["content"] += cue
-        msgs   = bh if bh else mem.get("history",[])[-20:]
+        # Intelligent history management:
+        # Keep last 8 turns verbatim (most recent context),
+        # summarise older turns into a single compressed message.
+        raw_history = bh if bh else mem.get("history", [])[-30:]
+        if len(raw_history) > 12:
+            older   = raw_history[:-8]
+            recent  = raw_history[-8:]
+            # Compress older turns into a brief summary block
+            older_text = " | ".join(
+                m.get("content","")[:120] if isinstance(m.get("content"), str) else ""
+                for m in older if m.get("role") in ("user","assistant")
+            )
+            summary_msg = {
+                "role": "user",
+                "content": "[CONVERSATION SUMMARY - earlier in this session: {}]".format(older_text[:600])
+            }
+            msgs = [summary_msg] + recent
+        else:
+            msgs = raw_history
         client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
         sq     = None
 
@@ -1026,6 +1230,7 @@ def chat_api():
                 system=make_cached_system(sysp),
                 tools=TOOLS,
                 messages=make_cached_messages(msgs),
+                betas=["prompt-caching-2024-07-31"],
             )
             u = getattr(resp,"usage",None)
             if u:
