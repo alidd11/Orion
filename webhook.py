@@ -829,20 +829,35 @@ function speakWithBrowser(text, agentId, onDone) {
     if (preferred.length) u.voice = preferred[0];
     else if (en.length) u.voice = en[0];
   }
-  u.onend = function(){ if(onDone) onDone(); };
-  u.onerror = function(e){ console.warn('TTS error:', e); if(onDone) onDone(); };
-  // iOS: cancel stuck speech, wait a tick, then speak
+  u.onend = function(){
+    if (audioCtx && audioCtx.state === 'suspended') {
+      try { audioCtx.resume(); } catch(e){}
+    }
+    if(onDone) onDone();
+  };
+  u.onerror = function(e){
+    console.warn('TTS error:', e);
+    if (audioCtx && audioCtx.state === 'suspended') {
+      try { audioCtx.resume(); } catch(e){}
+    }
+    if(onDone) onDone();
+  };
+  // iOS: suspend the AudioContext while speaking - it can mute speechSynthesis
+  if (audioCtx && audioCtx.state === 'running') {
+    try { audioCtx.suspend(); } catch(e){}
+  }
   try { window.speechSynthesis.cancel(); } catch(e){}
-  window.speechSynthesis.resume();
-  setTimeout(function(){
-    try {
-      window.speechSynthesis.speak(u);
-      window.speechSynthesis.resume();
-    } catch(e){ console.warn('speak failed:', e); if(onDone) onDone(); }
-  }, 60);
+  // Call speak() synchronously - no setTimeout, preserves gesture context
+  try {
+    window.speechSynthesis.speak(u);
+    window.speechSynthesis.resume();
+  } catch(e){ console.warn('speak failed:', e); if(onDone) onDone(); }
   // Keep-alive: iOS pauses long utterances, poll resume
   var keepAlive = setInterval(function(){
-    if (!window.speechSynthesis.speaking) { clearInterval(keepAlive); return; }
+    if (!window.speechSynthesis || !window.speechSynthesis.speaking) {
+      clearInterval(keepAlive);
+      return;
+    }
     window.speechSynthesis.resume();
   }, 3000);
 }
