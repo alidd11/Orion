@@ -319,7 +319,7 @@ CHAT_PAGE = """<!DOCTYPE html>
     src="data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAAAA==">
   </audio>
   <canvas id="bg-canvas"></canvas>
-  <canvas id="orb-canvas"></canvas>
+  <canvas id="orb-canvas" style="position:fixed;top:0;left:0;width:100vw;height:100vh;height:100dvh;z-index:1;pointer-events:none"></canvas>
   <div id="agent-labels"></div>
   <div id="header">
     <div id="logo">
@@ -358,7 +358,6 @@ CHAT_PAGE = """<!DOCTYPE html>
     <div id="cel-badge"></div>
   </div>
 
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
   <script>
   // SimplexNoise 2.4.0 inlined
   !function(r,t){"object"==typeof exports&&"undefined"!=typeof module?module.exports=t():"function"==typeof define&&define.amd?define(t):(r=r||self).SimplexNoise=t()}(this,function(){"use strict";function r(r){this.p=new Uint8Array(256);for(var t=0;t<256;t++)this.p[t]=t;var e,o,i=255;if(r&&"function"==typeof r.random)for(;0<i;i--)e=Math.floor(r.random()*(i+1)),o=this.p[i],this.p[i]=this.p[e],this.p[e]=o;else for(;0<i;i--)e=Math.floor(Math.random()*(i+1)),o=this.p[i],this.p[i]=this.p[e],this.p[e]=o;this.perm=new Uint8Array(512),this.permMod12=new Uint8Array(512);for(var n=0;n<512;n++)this.perm[n]=this.p[255&n],this.permMod12[n]=this.perm[n]%12}r.prototype={grad3:new Float32Array([1,1,0,-1,1,0,1,-1,0,-1,-1,0,1,0,1,-1,0,1,1,0,-1,-1,0,-1,0,1,1,0,-1,1,0,1,-1,0,-1,-1]),noise3D:function(r,t,e){var o,i,n,h,s=this.permMod12,a=this.perm,u=this.grad3,f=(r+t+e)/3,M=Math.floor(r+f),p=Math.floor(t+f),c=Math.floor(e+f),d=(M+p+c)/6,g=r-(M-d),j=t-(p-d),b=e-(c-d),l,q,v,w,x,y;g>=j?j>=b?(l=1,q=0,v=0,w=1,x=1,y=0):g>=b?(l=1,q=0,v=0,w=0,x=1,y=1):(l=0,q=0,v=1,w=1,x=0,y=1):j<b?(l=0,q=0,v=1,w=0,x=1,y=1):g<b?(l=0,q=1,v=0,w=0,x=1,y=1):(l=0,q=1,v=0,w=1,x=1,y=0);var A=g-l+1/6,P=j-q+1/6,S=b-v+1/6,z=g-w+1/3,C=j-x+1/3,T=b-y+1/3,D=g-.5,E=j-.5,F=b-.5,G=255&M,H=255&p,I=255&c,J=s[G+a[H+a[I]]],K=s[G+l+a[H+q+a[I+v]]],L=s[G+w+a[H+x+a[I+y]]],N=s[G+1+a[H+1+a[I+1]]];o=.6-g*g-j*j-b*b,o=o<0?0:o*o*(o*o)*(u[3*J]*g+u[3*J+1]*j+u[3*J+2]*b);i=.6-A*A-P*P-S*S,i=i<0?0:i*i*(i*i)*(u[3*K]*A+u[3*K+1]*P+u[3*K+2]*S);n=.6-z*z-C*C-T*T,n=n<0?0:n*n*(n*n)*(u[3*L]*z+u[3*L+1]*C+u[3*L+2]*T);h=.6-D*D-E*E-F*F,h=h<0?0:h*h*(h*h)*(u[3*N]*D+u[3*N+1]*E+u[3*N+2]*F);return 32*(o+i+n+h)}};return r});
@@ -396,55 +395,33 @@ CHAT_PAGE = """<!DOCTYPE html>
       {id:'forge',name:'Forge',spec:'Backend',      color:'#f97316',hex:0xf97316,orbitR:1.16,speed:0.24,tilt:0.95, angle:Math.PI*1.6},
     ];
 
-    // ── Three.js ──────────────────────────────────────────────────────
+    // ── Canvas2D Orb (no Three.js dependency) ─────────────────────────
     const orbCanvas = document.getElementById('orb-canvas');
-    const renderer  = new THREE.WebGLRenderer({canvas:orbCanvas,antialias:true,alpha:true});
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio,2));
-    renderer.setClearColor(0x000000,0);
-    renderer.setSize(window.innerWidth,window.innerHeight,false);
-    const scene  = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(50,window.innerWidth/window.innerHeight,0.1,100);
-    camera.position.z = 4.5;
-
+    const orbCtx    = orbCanvas.getContext('2d');
     const simplex   = new SimplexNoise();
-    const orbGeo    = new THREE.IcosahedronGeometry(0.55,7);
-    const origPos   = new Float32Array(orbGeo.attributes.position.array);
-    const vertCount = orbGeo.attributes.position.count;
-    const wireGeo   = new THREE.WireframeGeometry(orbGeo);
-    const wireMat   = new THREE.LineBasicMaterial({color:0x00d4ff,transparent:true,opacity:0.30});
-    const wireObj   = new THREE.LineSegments(wireGeo,wireMat);
-    scene.add(wireObj);
-    const fillMat  = new THREE.MeshBasicMaterial({color:0x003344,transparent:true,opacity:0.13});
-    const fillMesh = new THREE.Mesh(orbGeo,fillMat);
-    scene.add(fillMesh);
-    function makeHalo(r,col,op){
-      const m=new THREE.Mesh(new THREE.SphereGeometry(r,32,32),new THREE.MeshBasicMaterial({color:col,transparent:true,opacity:op,side:THREE.BackSide}));
-      scene.add(m);return m;
-    }
-    const halo1=makeHalo(0.65,0x00d4ff,0.10);
-    const halo2=makeHalo(0.80,0x0088aa,0.05);
-    const halo3=makeHalo(0.98,0x004466,0.022);
-    scene.add(new THREE.AmbientLight(0x112233,2));
-    const ptLight=new THREE.PointLight(0x00d4ff,2,8);
-    ptLight.position.set(2,2,2);scene.add(ptLight);
 
-    const agentMeshes=AGENTS.map(ag=>{
-      const mat=new THREE.MeshBasicMaterial({color:ag.hex});
-      const mesh=new THREE.Mesh(new THREE.SphereGeometry(0.025,8,8),mat);
-      const gm=new THREE.MeshBasicMaterial({color:ag.hex,transparent:true,opacity:0.3});
-      mesh.add(new THREE.Mesh(new THREE.SphereGeometry(0.05,8,8),gm));
-      scene.add(mesh);return{mesh,gm,...ag};
-    });
-    const lineGroup=new THREE.Group();scene.add(lineGroup);
-    const beamMat=new THREE.LineBasicMaterial({color:0x00d4ff,transparent:true,opacity:0});
-    const beamGeo=new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(),new THREE.Vector3(1,0,0)]);
-    const beam=new THREE.Line(beamGeo,beamMat);scene.add(beam);
-    let beamProg=0,beamActive=false,beamIdx=0;
-    function fireBeam(i){beamIdx=i;beamProg=0;beamActive=true;beamMat.color.setHex(agentMeshes[i].hex);}
+    // Agent dot positions (2D orbital simulation)
+    const agentMeshes = AGENTS.map((ag, i) => ({
+      ...ag,
+      x: 0, y: 0,  // updated each frame
+    }));
+
+    let beamProg = 0, beamActive = false, beamIdx = 0;
+    let beamColor = '#00d4ff';
+    function fireBeam(i) {
+      beamIdx = i; beamProg = 0; beamActive = true;
+      beamColor = AGENTS[i].color;
+    }
+
+    function resizeOrb() {
+      orbCanvas.width  = window.innerWidth;
+      orbCanvas.height = window.innerHeight;
+    }
+    resizeOrb();
 
     const labelsDiv=document.getElementById('agent-labels');
-    const labelEls=AGENTS.map(ag=>{
-      const d=document.createElement('div');d.className='agent-label';
+    const labelEls=AGENTS.map(function(ag){
+      var d=document.createElement('div');d.className='agent-label';
       d.innerHTML='<div class="agent-dot" style="background:'+ag.color+';box-shadow:0 0 6px '+ag.color+'"></div>'
         +'<span class="agent-name" style="color:'+ag.color+'80">'+ag.name+'</span>'
         +'<span class="agent-spec">'+ag.spec+'</span>';
@@ -486,13 +463,7 @@ CHAT_PAGE = """<!DOCTYPE html>
       error:     {wC:0xff4444,wO:.28,fO:.08,h1:.065,h2:.032,h3:.014,amp:.08,sp:.20, ry:.0001,rx:.00003,nh:0,  nl:18},
     };
     let csn='idle',cs={...STATES.idle},ts={...STATES.idle};
-    const wColObj=new THREE.Color(0x00d4ff),wColTgt=new THREE.Color(0x00d4ff);
-    function ease(c,t,s=.05){return c+(t-c)*s;}
-    function setState(name){
-      if(!STATES[name])return;csn=name;ts={...STATES[name]};
-      wColTgt.setHex(ts.wC);nebulaHT=ts.nh;nebulaLT=ts.nl;
-      stateEl.textContent={idle:'Standing by',listening:'Listening&#8230;',processing:'Processing&#8230;',speaking:'Speaking',error:'Error'}[name]||name;
-    }
+    function ease(c,t,s){s=s||.05;return c+(t-c)*s;}
     let activeId='atlas';
     function setActiveAgent(id){
       activeId=id;
@@ -510,68 +481,185 @@ CHAT_PAGE = """<!DOCTYPE html>
       return'atlas';
     }
 
-    // ── Animation loop ─────────────────────────────────────────────────
-    let time=0;
-    const posData=orbGeo.attributes.position;
+    // ── Canvas2D animation loop ────────────────────────────────────────
+    let time = 0;
+    // Colour state — lerped each frame
+    let orbR=0,orbG=212,orbB=255;  // current colour rgb
+    let tgtR=0,tgtG=212,tgtB=255;  // target colour rgb
+
+    function hexToRgb(hex){
+      return [(hex>>16)&255,(hex>>8)&255,hex&255];
+    }
+    function setState(name){
+      if(!STATES[name])return; csn=name; ts={...STATES[name]};
+      var rgb=hexToRgb(ts.wC);tgtR=rgb[0];tgtG=rgb[1];tgtB=rgb[2];
+      nebulaHT=ts.nh;nebulaLT=ts.nl;
+      stateEl.textContent={idle:'Standing by',listening:'Listening…',
+        processing:'Processing…',speaking:'Speaking',error:'Error'}[name]||name;
+    }
+    setState('idle');
+
+    function drawOrb(){
+      var W=orbCanvas.width, H=orbCanvas.height;
+      var cx=W/2, cy=H/2;
+      var baseR = Math.min(W,H)*0.22;
+      var t2 = time*cs.sp;
+
+      // Lerp colour
+      orbR += (tgtR-orbR)*0.05;
+      orbG += (tgtG-orbG)*0.05;
+      orbB += (tgtB-orbB)*0.05;
+      var r=Math.round(orbR),g=Math.round(orbG),b=Math.round(orbB);
+      var col = 'rgb('+r+','+g+','+b+')';
+      var colA = function(a){ return 'rgba('+r+','+g+','+b+','+a+')'; };
+
+      orbCtx.clearRect(0,0,W,H);
+
+      // Halos
+      var g1=orbCtx.createRadialGradient(cx,cy,0,cx,cy,baseR*1.8);
+      g1.addColorStop(0,colA(cs.h1));
+      g1.addColorStop(0.5,colA(cs.h2));
+      g1.addColorStop(1,'transparent');
+      orbCtx.fillStyle=g1;
+      orbCtx.fillRect(0,0,W,H);
+
+      // Orb fill
+      var gf=orbCtx.createRadialGradient(cx,cy,0,cx,cy,baseR);
+      gf.addColorStop(0,colA(cs.fO*1.5));
+      gf.addColorStop(1,colA(cs.fO*0.3));
+      orbCtx.fillStyle=gf;
+      orbCtx.beginPath();
+      orbCtx.arc(cx,cy,baseR,0,Math.PI*2);
+      orbCtx.fill();
+
+      // Wireframe orb — draw noisy icosphere as radial lines
+      orbCtx.strokeStyle=colA(cs.wO);
+      orbCtx.lineWidth=0.5;
+      var pts=20;
+      var noise_pts=[];
+      for(var lat=0;lat<=pts;lat++){
+        var phi=Math.PI*lat/pts;
+        for(var lon=0;lon<=pts;lon++){
+          var theta=2*Math.PI*lon/pts;
+          var ox=Math.sin(phi)*Math.cos(theta);
+          var oy=Math.cos(phi);
+          var oz=Math.sin(phi)*Math.sin(theta);
+          var n1=simplex.noise3D(ox*1.4+t2*.3,oy*1.4+t2*.2,oz*1.4+t2*.4);
+          var n2=simplex.noise3D(ox*2.8+t2*.5,oy*2.8+t2*.4,oz*2.8+t2*.6)*0.5;
+          var nr=1+((n1+n2)/1.5)*cs.amp;
+          // Project 3D to 2D (simple orthographic)
+          var rot=time*cs.ry*60;
+          var cosR=Math.cos(rot),sinR=Math.sin(rot);
+          var rx=ox*cosR-oz*sinR;
+          var rz=ox*sinR+oz*cosR;
+          var sx=cx+rx*baseR*nr;
+          var sy=cy-oy*baseR*nr;
+          noise_pts.push({sx,sy,lat,lon,depth:rz});
+        }
+      }
+      // Draw latitude lines
+      for(var lat=0;lat<=pts;lat++){
+        orbCtx.beginPath();
+        var started=false;
+        for(var lon=0;lon<=pts;lon++){
+          var p=noise_pts[lat*(pts+1)+lon];
+          if(p.depth>0){
+            if(!started){orbCtx.moveTo(p.sx,p.sy);started=true;}
+            else orbCtx.lineTo(p.sx,p.sy);
+          }else{started=false;}
+        }
+        orbCtx.stroke();
+      }
+      // Draw longitude lines
+      for(var lon=0;lon<=pts;lon++){
+        orbCtx.beginPath();
+        var started=false;
+        for(var lat=0;lat<=pts;lat++){
+          var p=noise_pts[lat*(pts+1)+lon];
+          if(p.depth>0){
+            if(!started){orbCtx.moveTo(p.sx,p.sy);started=true;}
+            else orbCtx.lineTo(p.sx,p.sy);
+          }else{started=false;}
+        }
+        orbCtx.stroke();
+      }
+
+      // Agent dots
+      agentMeshes.forEach(function(ag,i){
+        ag.angle+=ag.speed*0.003;
+        var orbitRpx=baseR*ag.orbitR;
+        var ax=cx+Math.cos(ag.angle)*orbitRpx;
+        var ay=cy+Math.sin(ag.angle)*orbitRpx*0.35*Math.sin(ag.tilt+time*0.1);
+        ag.x=ax; ag.y=ay;
+
+        var isA=(ag.id===activeId);
+        var dotR=isA?4.5:3;
+        if(isA) dotR+=Math.sin(time*5)*1.5;
+
+        // Glow
+        var gg=orbCtx.createRadialGradient(ax,ay,0,ax,ay,dotR*3);
+        gg.addColorStop(0,ag.color+'cc');
+        gg.addColorStop(1,'transparent');
+        orbCtx.fillStyle=gg;
+        orbCtx.beginPath();
+        orbCtx.arc(ax,ay,dotR*3,0,Math.PI*2);
+        orbCtx.fill();
+
+        // Dot
+        orbCtx.fillStyle=ag.color;
+        orbCtx.beginPath();
+        orbCtx.arc(ax,ay,dotR,0,Math.PI*2);
+        orbCtx.fill();
+
+        // Connection line
+        orbCtx.strokeStyle=colA(0.06);
+        orbCtx.lineWidth=0.8;
+        orbCtx.beginPath();
+        orbCtx.moveTo(cx,cy);
+        orbCtx.lineTo(ax,ay);
+        orbCtx.stroke();
+
+        // Label
+        var lel=labelEls[i];
+        lel.style.left=ax+'px';
+        lel.style.top=(ay+14)+'px';
+        lel.style.opacity='0.7';
+        lel.classList.add('visible');
+      });
+
+      // Beam
+      if(beamActive){
+        beamProg+=0.03;
+        var tAg=agentMeshes[beamIdx];
+        var bx=cx+(tAg.x-cx)*Math.min(beamProg,1);
+        var by=cy+(tAg.y-cy)*Math.min(beamProg,1);
+        var bOp=beamProg<0.5?beamProg*2*0.6:(1-beamProg)*2*0.6;
+        orbCtx.strokeStyle=beamColor.replace(')',','+bOp+')').replace('rgb','rgba');
+        orbCtx.lineWidth=1.5;
+        orbCtx.beginPath();
+        orbCtx.moveTo(cx,cy);
+        orbCtx.lineTo(bx,by);
+        orbCtx.stroke();
+        if(beamProg>=1) beamActive=false;
+      }
+    }
+
     function animate(){
-      requestAnimationFrame(animate);time+=.016;drawBg();
+      requestAnimationFrame(animate);
+      time+=0.016;
+      drawBg();
       cs.wO=ease(cs.wO,ts.wO,.04);cs.fO=ease(cs.fO,ts.fO,.04);
-      cs.h1=ease(cs.h1,ts.h1,.04);cs.h2=ease(cs.h2,ts.h2,.04);cs.h3=ease(cs.h3,ts.h3,.04);
+      cs.h1=ease(cs.h1,ts.h1,.04);cs.h2=ease(cs.h2,ts.h2,.04);
+      cs.h3=ease(cs.h3,ts.h3,.04);
       cs.amp=ease(cs.amp,ts.amp,.04);cs.sp=ease(cs.sp,ts.sp,.04);
       cs.ry=ease(cs.ry,ts.ry,.04);cs.rx=ease(cs.rx,ts.rx,.04);
-      wColObj.lerp(wColTgt,.05);
-      wireMat.opacity=cs.wO;wireMat.color.copy(wColObj);
-      fillMat.opacity=cs.fO;
-      halo1.material.opacity=cs.h1;halo1.material.color.copy(wColObj);
-      halo2.material.opacity=cs.h2;halo3.material.opacity=cs.h3;
-      ptLight.color.copy(wColObj);ptLight.intensity=cs.h1*20;
-      const pa=posData.array,t2=time*cs.sp;
-      for(let i=0;i<vertCount;i++){
-        const ox=origPos[i*3],oy=origPos[i*3+1],oz=origPos[i*3+2];
-        const n1=simplex.noise3D(ox*1.4+t2*.3,oy*1.4+t2*.2,oz*1.4+t2*.4);
-        const n2=simplex.noise3D(ox*2.8+t2*.5,oy*2.8+t2*.4,oz*2.8+t2*.6)*.5;
-        const n3=simplex.noise3D(ox*5.5+t2*.8,oy*5.5+t2*.7,oz*5.5+t2*.9)*.25;
-        const r=1+((n1+n2+n3)/1.75)*cs.amp;
-        pa[i*3]=ox*r;pa[i*3+1]=oy*r;pa[i*3+2]=oz*r;
-      }
-      posData.needsUpdate=true;orbGeo.computeVertexNormals();wireGeo.attributes.position.needsUpdate=true;
-      fillMesh.rotation.y+=cs.ry;fillMesh.rotation.x+=cs.rx;
-      wireObj.rotation.y=fillMesh.rotation.y;wireObj.rotation.x=fillMesh.rotation.x;
-      halo1.rotation.y=-time*.001;halo2.rotation.y=time*.0008;
-      lineGroup.clear();
-      const lm=new THREE.LineBasicMaterial({color:wColObj.getHex(),transparent:true,opacity:.07});
-      agentMeshes.forEach((ag,i)=>{
-        ag.angle+=ag.speed*.003;
-        const x=Math.cos(ag.angle)*ag.orbitR;
-        const z=Math.sin(ag.angle)*ag.orbitR*Math.cos(ag.tilt);
-        const y=Math.sin(ag.angle)*ag.orbitR*Math.sin(ag.tilt)*.4;
-        ag.mesh.position.set(x,y,z);
-        const isA=ag.id===activeId;
-        ag.mesh.scale.setScalar(isA?1+Math.sin(time*5)*.6:1+Math.sin(time*2+i)*.15);
-        ag.gm.opacity=isA?.5+Math.sin(time*5)*.2:.22;
-        const lg=new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0,0,0),new THREE.Vector3(x,y,z)]);
-        lineGroup.add(new THREE.Line(lg,lm));
-        const v=new THREE.Vector3(x,y,z).project(camera);
-        const sx=(v.x*.5+.5)*window.innerWidth,sy=(-v.y*.5+.5)*window.innerHeight;
-        const lel=labelEls[i];
-        if(v.z<1){const a=Math.max(0,Math.min(1,1-Math.max(0,v.z)*2));lel.style.left=sx+'px';lel.style.top=sy+'px';lel.style.opacity=a.toFixed(3);lel.classList.add('visible');}
-        else{lel.style.opacity='0';}
-      });
-      if(beamActive){
-        beamProg+=.025;
-        const end=agentMeshes[beamIdx].mesh.position.clone().multiplyScalar(Math.min(beamProg,1));
-        beam.geometry.setFromPoints([new THREE.Vector3(0,0,0),end]);
-        beam.geometry.attributes.position.needsUpdate=true;
-        beamMat.opacity=beamProg<.5?beamProg*2*.7:(1-beamProg)*2*.7;
-        if(beamProg>=1){beamActive=false;beamMat.opacity=0;}
-      }
-      renderer.render(scene,camera);
+      drawOrb();
     }
     animate();
 
-    window.addEventListener('resize',()=>{
-      renderer.setSize(window.innerWidth,window.innerHeight,false);
-      camera.aspect=window.innerWidth/window.innerHeight;camera.updateProjectionMatrix();initBg();
+    window.addEventListener('resize',function(){
+      resizeOrb();
+      initBg();
     });
 
     // ── iOS-safe audio (Trillion pattern) ──────────────────────────────
