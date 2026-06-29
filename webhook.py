@@ -22,6 +22,28 @@ STRIPE_WEBHOOK_SECRET = os.environ.get("STRIPE_WEBHOOK_SECRET", "")
 STRIPE_SECRET_KEY     = os.environ.get("STRIPE_SECRET_KEY", "")
 LOVABLE_INBOUND_URL   = os.environ.get("LOVABLE_INBOUND_URL", "")
 DEEPGRAM_API_KEY      = os.environ.get("DEEPGRAM_API_KEY", "")
+ORION_PIN             = os.environ.get("ORION_PIN", "")  # e.g. "1984" — set in Railway
+
+# Rate limiting store — keyed by IP
+_rate_store = {}
+RATE_LIMIT  = 30   # max requests per minute per IP
+RATE_WINDOW = 60   # seconds
+
+def check_rate_limit(ip):
+    now = time.time()
+    bucket = _rate_store.setdefault(ip, [])
+    _rate_store[ip] = [t for t in bucket if now - t < RATE_WINDOW]
+    if len(_rate_store[ip]) >= RATE_LIMIT:
+        return False
+    _rate_store[ip].append(now)
+    return True
+
+def verify_pin(req):
+    """Check PIN from header or JSON body. Returns True if PIN not set (open) or matches."""
+    if not ORION_PIN:
+        return True
+    pin = req.headers.get("X-Orion-Pin","") or (req.get_json(silent=True) or {}).get("pin","")
+    return pin == ORION_PIN
 
 AGENT_VOICES = {
     "orion": "onwK4e9ZLuTAKqWW03F9",
@@ -40,6 +62,31 @@ CELEBRATED_IDS    = set()
 CELEBRATION_TTL   = 86400
 PENDING_EVENTS    = []
 MAX_EVENTS        = 50
+AUDIT_LOG         = []   # in-memory ring buffer, persisted to Supabase
+
+def log_audit(event_type, agent=None, content=None, tool=None, meta=None):
+    """Permanent audit trail of every board action."""
+    entry = {
+        "ts":         datetime.utcnow().isoformat(),
+        "type":       event_type,   # conversation|tool_call|platform_event|decision
+        "agent":      agent,
+        "content":    str(content or "")[:500],
+        "tool":       tool,
+        "meta":       meta or {},
+        "session":    None,         # filled in by chat_api
+    }
+    AUDIT_LOG.append(entry)
+    if len(AUDIT_LOG) > 500: AUDIT_LOG.pop(0)
+    # Persist to Supabase audit table if configured
+    if SUPABASE_URL and SUPABASE_KEY:
+        try:
+            requests.post(
+                SUPABASE_URL + "/rest/v1/orion_audit",
+                headers={"apikey": SUPABASE_KEY,
+                         "Authorization": "Bearer " + SUPABASE_KEY,
+                         "Content-Type": "application/json"},
+                json=entry, timeout=3)
+        except: pass
 
 def _prune_celebrations():
     now = time.time()
@@ -65,20 +112,76 @@ def make_celebration(pid, amount, currency, label):
             "label": label, "tier": tier, "message": msgs[tier],
             "ts": time.time(), "seen": False}
 
+# Event severity and agent routing — intelligent triage
+EVENT_ROUTING = {
+    "order.failed":          {"severity": "high",   "agents": ["flux", "relay"],    "emoji": "🔴"},
+    "restaurant.offline":    {"severity": "high",   "agents": ["flux", "sterling"], "emoji": "🔴"},
+    "complaint.raised":      {"severity": "high",   "agents": ["relay", "sterling"],"emoji": "🔴"},
+    "payment.failed":        {"severity": "high",   "agents": ["ledger", "flux"],   "emoji": "🔴"},
+    "driver.rejected":       {"severity": "medium", "agents": ["flux"],             "emoji": "🟡"},
+    "restaurant.onboarded":  {"severity": "low",    "agents": ["atlas", "sterling"],"emoji": "🟢"},
+    "incident.opened":       {"severity": "high",   "agents": ["relay", "forge"],   "emoji": "🔴"},
+    "order.created":         {"severity": "low",    "agents": ["flux"],             "emoji": "🟢"},
+    "driver.online":         {"severity": "low",    "agents": ["flux"],             "emoji": "🟢"},
+}
+SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2}
+
 def store_platform_event(event_type, data):
-    PENDING_EVENTS.append({"type": event_type, "data": data,
-                           "ts": datetime.utcnow().isoformat(), "seen": False})
+    routing  = EVENT_ROUTING.get(event_type, {"severity": "low", "agents": [], "emoji": "⚪"})
+    severity = routing["severity"]
+    event = {
+        "type":      event_type,
+        "data":      data,
+        "ts":        datetime.utcnow().isoformat(),
+        "seen":      False,
+        "severity":  severity,
+        "agents":    routing["agents"],
+        "emoji":     routing["emoji"],
+        "id":        str(int(time.time() * 1000)),
+    }
+    PENDING_EVENTS.append(event)
+    # Keep sorted by severity so high-priority events surface first
+    PENDING_EVENTS.sort(key=lambda e: (SEVERITY_ORDER.get(e["severity"], 2), e["ts"]))
     if len(PENDING_EVENTS) > MAX_EVENTS:
-        PENDING_EVENTS.pop(0)
+        PENDING_EVENTS.pop()
+    log_audit("platform_event", content=event_type, meta={"severity": severity, "data": str(data)[:200]})
 
 def build_event_context():
+    """Returns prioritised unseen events, high severity first."""
     unseen = [e for e in PENDING_EVENTS if not e["seen"]]
     if not unseen: return ""
-    lines = ["Recent platform events:"]
-    for e in unseen[-5:]:
-        lines.append("  - " + e["type"] + ": " + str(e["data"])[:100])
+    lines = ["LIVE PLATFORM EVENTS (prioritised by severity):"]
+    for e in unseen[:8]:
+        emoji    = e.get("emoji", "")
+        severity = e.get("severity", "low").upper()
+        agents   = ", ".join(e.get("agents", [])) or "board"
+        lines.append("  {} [{}] {} — {} (routed to: {})".format(
+            emoji, severity, e["type"], str(e["data"])[:80], agents))
         e["seen"] = True
     return "\n".join(lines)
+
+def log_decision(agent, text, mem):
+    """Extract and track board decisions for follow-up."""
+    decision_signals = ["will ", "by ", "thursday", "friday", "monday",
+                        "this week", "next week", "closing", "onboard",
+                        "build", "launch", "target", "commit", "deadline"]
+    tl = text.lower()
+    if sum(1 for s in decision_signals if s in tl) >= 2:
+        decisions = mem.setdefault("decisions", [])
+        decisions.append({
+            "ts":     datetime.utcnow().isoformat(),
+            "agent":  agent,
+            "text":   text[:300],
+            "status": "open",
+            "session": mem.get("session_count", 0),
+        })
+        mem["decisions"] = decisions[-50:]  # keep last 50 decisions
+
+def get_open_decisions(mem):
+    """Return open decisions for board briefing."""
+    decisions = mem.get("decisions", [])
+    open_d = [d for d in decisions if d.get("status") == "open"]
+    return open_d[-10:]  # most recent 10 open decisions
 
 # ── Memory — persists to Supabase if configured, local file fallback ──────────
 MEMORY_PATH     = Path("/tmp/orion_memory.json")
@@ -239,9 +342,10 @@ def build_memory_block(mem):
 
 def build_proactive_insights(mem):
     insights = []
-    sc = mem.get("session_count", 0)
-    facts = mem.get("facts", [])
+    sc           = mem.get("session_count", 0)
+    facts        = mem.get("facts", [])
     last_updated = mem.get("updated", "")
+
     if last_updated and sc > 1:
         try:
             last = datetime.fromisoformat(last_updated.replace("Z",""))
@@ -249,10 +353,12 @@ def build_proactive_insights(mem):
             if days >= 3:
                 insights.append("Owner has not checked in for {} days.".format(days))
         except: pass
+
     for f in facts[-20:]:
         if "failed" in f["fact"].lower() and "payment" in f["fact"].lower():
             insights.append("Payment failures in memory. Flux should offer to pull the data.")
             break
+
     last_onboard_ts = None
     for f in reversed(facts):
         if "onboard" in f["fact"].lower() or "restaurant" in f["fact"].lower():
@@ -260,12 +366,57 @@ def build_proactive_insights(mem):
             break
     if last_onboard_ts and sc > 3:
         try:
-            lo = datetime.fromisoformat(last_onboard_ts)
+            lo   = datetime.fromisoformat(last_onboard_ts)
             days = (datetime.utcnow() - lo).days
             if days >= 7:
-                insights.append("No restaurant activity in memory for {} days. Atlas should flag this.".format(days))
+                insights.append("No restaurant activity for {} days. Atlas should flag this.".format(days))
         except: pass
+
+    # High severity events not yet addressed
+    high = [e for e in PENDING_EVENTS if e.get("severity") == "high" and not e.get("addressed")]
+    if high:
+        insights.append("{} high-severity platform events need attention.".format(len(high)))
+
     return "\n".join(insights) if insights else ""
+
+def build_board_briefing(mem):
+    """
+    Opening briefing for each session — what changed since last time.
+    Delivered as the first context block so agents start informed.
+    """
+    sc   = mem.get("session_count", 0)
+    if sc <= 1:
+        return ""  # No briefing on first session
+
+    parts = ["BOARD BRIEFING — SESSION {}:".format(sc)]
+
+    # Open decisions from last session
+    open_d = get_open_decisions(mem)
+    if open_d:
+        parts.append("OPEN DECISIONS ({} pending):".format(len(open_d)))
+        for d in open_d[-5:]:
+            parts.append("  - [{}] {}: {}".format(d["agent"].upper(), d["ts"][:10], d["text"][:150]))
+
+    # High severity unaddressed events
+    high_events = [e for e in PENDING_EVENTS if e.get("severity") == "high"]
+    if high_events:
+        parts.append("HIGH PRIORITY EVENTS ({} open):".format(len(high_events)))
+        for e in high_events[-3:]:
+            parts.append("  - {} {} — {}".format(e.get("emoji",""), e["type"], str(e["data"])[:80]))
+
+    # Recent autonomous research findings
+    agent_kb = mem.get("agent_knowledge", {})
+    auto_findings = []
+    for agent_id, facts in agent_kb.items():
+        for f in reversed(facts):
+            if f.get("source") == "autonomous":
+                auto_findings.append("  - [{}] {}".format(agent_id.upper(), f["fact"][:150]))
+                break  # one per agent
+    if auto_findings:
+        parts.append("AUTONOMOUS RESEARCH SINCE LAST SESSION:")
+        parts.extend(auto_findings[:5])
+
+    return "\n".join(parts) if len(parts) > 1 else ""
 
 # ── System prompt ─────────────────────────────────────────────────────────────
 BASE_SYSTEM_PROMPT = """You are Orion, the AI operating system for DirectOrder.uk.
@@ -343,7 +494,13 @@ RESPONSE FORMAT:
 - Crisis or major decision: 3-4 agents
 
 Return ONLY valid JSON, no markdown, no preamble:
-{"turns": [{"agent": "atlas", "text": "..."}, {"agent": "scout", "text": "..."}]}
+{"turns": [{"agent": "atlas", "text": "...", "confidence": "high"}, {"agent": "scout", "text": "...", "confidence": "medium"}]}
+
+CONFIDENCE LEVELS — mandatory on every turn:
+- "high": agent is certain, has data or direct knowledge
+- "medium": agent believes this but would want to verify
+- "low": agent is reasoning from limited information and flags this explicitly
+Scout almost always says low unless he has confirmed intel. Ledger says low when he is missing financial data. Nova says low when requirements are undefined.
 
 ABSOLUTE PERSONALITY LOCK:
 You are NOT a helpful AI assistant. You are a board of senior executives.
@@ -1198,24 +1355,38 @@ def chat_api():
         bh   = data.get("history",[])
         mem  = load_memory()
         mem["session_count"] = mem.get("session_count",0)+1
+        # Rate limiting
+        client_ip = request.headers.get("X-Forwarded-For", request.remote_addr or "unknown").split(",")[0].strip()
+        if not check_rate_limit(client_ip):
+            return jsonify({"turns":[{"agent":"orion","text":"Rate limit reached. Please wait a moment.","confidence":"high"}]}), 429
+
+        # PIN auth
+        if not verify_pin(request):
+            return jsonify({"turns":[{"agent":"orion","text":"Authentication required.","confidence":"high"}]}), 401
+
         # Agents research their domains autonomously (every 3 sessions)
         run_proactive_research(mem)
 
         mb   = build_memory_block(mem)
         ec   = build_event_context()
         pi   = build_proactive_insights(mem)
+        bb   = build_board_briefing(mem)
         sysp = BASE_SYSTEM_PROMPT
+        if bb: sysp += "\n\nBOARD BRIEFING FOR THIS SESSION:\n"+bb
         if mb: sysp += "\n\nMEMORY FROM PREVIOUS SESSIONS:\n"+mb
         if ec: sysp += "\n\nLIVE PLATFORM EVENTS RIGHT NOW:\n"+ec
-        if pi: sysp += "\n\nPROACTIVE BOARD SIGNALS (mention these naturally if relevant):\n"+pi
+        if pi: sysp += "\n\nPROACTIVE BOARD SIGNALS (surface naturally):\n"+pi
+        log_audit("conversation_start", meta={"session": mem.get("session_count",0), "ip": client_ip})
+
         if bh and bh[-1].get("role")=="user":
-            # Count how many turns in this conversation
             turn_n = sum(1 for m in bh if m.get("role")=="assistant")
-            cue = " [stay in character, be direct, your own voice"
+            cue    = " [stay in character, be direct, your own voice"
             if turn_n > 0:
                 cue += "; agents may reference what was said earlier in this conversation"
             if mem.get("facts"):
                 cue += "; memory contains past decisions — reference them if relevant"
+            if get_open_decisions(mem):
+                cue += "; there are open decisions from previous sessions worth referencing"
             cue += "]"
             bh[-1]["content"] += cue
         msgs   = bh if bh else mem.get("history",[])[-20:]
@@ -1243,6 +1414,8 @@ def chat_api():
             for tu in tool_uses:
                 result, sq2 = handle_tool(tu, mem)
                 if sq2: sq=sq2
+                log_audit("tool_call", tool=tu.name, content=str(result)[:200],
+                          meta={"session": mem.get("session_count",0)})
                 tool_results.append({"type":"tool_result","tool_use_id":tu.id,"content":result})
             msgs.append({"role":"assistant","content":resp.content})
             msgs.append({"role":"user","content":tool_results})
@@ -1260,7 +1433,17 @@ def chat_api():
         msgs.append({"role":"assistant","content":full})
         mem["history"]=[m for m in msgs if isinstance(m.get("content"),str)]
         extract_facts(full,mem)
-        extract_session_reflection(turns,mem)  # agents log what they learned
+        extract_session_reflection(turns,mem)
+
+        # Log each agent turn to audit trail + track decisions
+        for turn in turns:
+            log_audit("agent_response",
+                      agent=turn.get("agent"),
+                      content=turn.get("text",""),
+                      meta={"confidence": turn.get("confidence","high"),
+                            "session": mem.get("session_count",0)})
+            log_decision(turn.get("agent",""), turn.get("text",""), mem)
+
         save_memory(mem)
         return jsonify({"turns":turns,"searched":sq})
     except Exception as e:
@@ -1352,15 +1535,73 @@ def celebrations_test():
     return jsonify({"queued":cel})
 
 @app.route("/memory")
-def view_memory(): return jsonify(load_memory())
+def view_memory():
+    if ORION_PIN and request.headers.get("X-Orion-Pin","") != ORION_PIN:
+        return jsonify({"error":"Unauthorized"}), 401
+    return jsonify(load_memory())
 
 @app.route("/memory/clear", methods=["POST"])
 def clear_memory():
-    save_memory({"history":[],"facts":[],"session_count":0})
+    if ORION_PIN and request.headers.get("X-Orion-Pin","") != ORION_PIN:
+        return jsonify({"error":"Unauthorized"}), 401
+    save_memory({"history":[],"facts":[],"session_count":0,"decisions":[],"reflections":[],"agent_knowledge":{}})
+    AUDIT_LOG.clear()
     return jsonify({"status":"cleared"})
 
 @app.route("/platform/events")
-def platform_events(): return jsonify({"events":PENDING_EVENTS[-20:]})
+def platform_events():
+    events = sorted(PENDING_EVENTS[-20:],
+                    key=lambda e: (SEVERITY_ORDER.get(e.get("severity","low"),2), e.get("ts","")))
+    return jsonify({"events": events})
+
+@app.route("/audit")
+def audit_log():
+    """Full audit trail of all board activity."""
+    if ORION_PIN and request.headers.get("X-Orion-Pin","") != ORION_PIN:
+        return jsonify({"error":"Unauthorized"}), 401
+    limit = int(request.args.get("limit", 50))
+    event_type = request.args.get("type","")
+    log = AUDIT_LOG[-limit:] if not event_type else [e for e in AUDIT_LOG if e.get("type")==event_type][-limit:]
+    return jsonify({"audit": log, "total": len(AUDIT_LOG)})
+
+@app.route("/decisions")
+def decisions():
+    """All tracked board decisions with status."""
+    if ORION_PIN and request.headers.get("X-Orion-Pin","") != ORION_PIN:
+        return jsonify({"error":"Unauthorized"}), 401
+    mem    = load_memory()
+    all_d  = mem.get("decisions", [])
+    status = request.args.get("status","")
+    if status:
+        all_d = [d for d in all_d if d.get("status") == status]
+    return jsonify({"decisions": all_d[-50:], "open": len(get_open_decisions(mem))})
+
+@app.route("/decisions/<decision_ts>/close", methods=["POST"])
+def close_decision(decision_ts):
+    """Mark a decision as done."""
+    if ORION_PIN and request.headers.get("X-Orion-Pin","") != ORION_PIN:
+        return jsonify({"error":"Unauthorized"}), 401
+    mem = load_memory()
+    for d in mem.get("decisions", []):
+        if d.get("ts","").startswith(decision_ts[:16]):
+            d["status"] = "done"
+            d["closed"] = datetime.utcnow().isoformat()
+    save_memory(mem)
+    return jsonify({"status":"closed"})
+
+@app.route("/briefing")
+def briefing():
+    """Get current board briefing without starting a session."""
+    if ORION_PIN and request.headers.get("X-Orion-Pin","") != ORION_PIN:
+        return jsonify({"error":"Unauthorized"}), 401
+    mem = load_memory()
+    return jsonify({
+        "briefing":        build_board_briefing(mem),
+        "open_decisions":  get_open_decisions(mem),
+        "high_events":     [e for e in PENDING_EVENTS if e.get("severity")=="high"],
+        "session_count":   mem.get("session_count",0),
+        "proactive":       build_proactive_insights(mem),
+    })
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT",8080))
