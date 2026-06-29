@@ -130,9 +130,26 @@ def save_memory(mem):
         MEMORY_PATH.write_text(json.dumps(mem, indent=2))
     except: pass
 
+# Per-agent knowledge signals — each agent learns in their own domain
+AGENT_SIGNALS = {
+    "atlas":   ["restaurant","onboard","pipeline","close","partnership","Deliveroo","commission","pitch"],
+    "relay":   ["complaint","customer","experience","feedback","satisfaction","issue","resolved"],
+    "flux":    ["utilisation","driver","zone","handoff","delay","metric","order","efficiency"],
+    "prism":   ["brand","content","launch","campaign","conversion","story","marketing","growth"],
+    "scout":   ["competitor","Deliveroo","Uber","intelligence","launched","pricing","feature"],
+    "nova":    ["component","frontend","Lovable","UI","design","flow","edge case","bug"],
+    "forge":   ["backend","Supabase","webhook","schema","scale","debt","performance","API"],
+    "ledger":  ["revenue","burn","runway","LTV","CAC","unit economics","raise","valuation","cost"],
+    "counsel": ["legal","compliance","IR35","GDPR","contract","regulation","driver","liability"],
+    "sterling":["restaurant success","churn","health","onboarded","active","inactive","retention"],
+}
+
 def extract_facts(reply, mem):
+    """Extract facts into both global pool and per-agent knowledge stores."""
+    # Global signals
     signals = ["decided","agreed","confirmed","target","goal","launch",
-               "onboard","revenue","plan","strategy","milestone","partnership","signed"]
+               "onboard","revenue","plan","strategy","milestone","partnership","signed",
+               "burn","runway","legal","churn","compliance","regulation"]
     existing = {f["fact"][:60] for f in mem.get("facts", [])}
     added = 0
     for s in reply.replace(".", ".\n").split("\n"):
@@ -142,14 +159,82 @@ def extract_facts(reply, mem):
             mem["facts"].append({"fact": s[:300], "ts": datetime.utcnow().isoformat()})
             existing.add(s[:60])
             added += 1
+
+    # Per-agent knowledge: store facts in each agent's own bucket
+    agent_kb = mem.setdefault("agent_knowledge", {})
+    for agent_id, agent_signals in AGENT_SIGNALS.items():
+        kb = agent_kb.setdefault(agent_id, [])
+        kb_existing = {f["fact"][:60] for f in kb}
+        for s in reply.replace(".", ".\n").split("\n"):
+            s = s.strip()
+            if (len(s) > 25
+                    and any(sig in s.lower() for sig in agent_signals)
+                    and s[:60] not in kb_existing):
+                kb.append({"fact": s[:300], "ts": datetime.utcnow().isoformat(), "agent": agent_id})
+                kb_existing.add(s[:60])
+                if len(kb) > 40: kb.pop(0)  # rolling window per agent
+
     if added: save_memory(mem)
+
+def extract_session_reflection(turns, mem):
+    """
+    After each session, run a lightweight reflection pass.
+    Each agent summarises what they learned this session into their knowledge base.
+    This is the self-training loop — agents get smarter each conversation.
+    """
+    agent_kb = mem.setdefault("agent_knowledge", {})
+    session_text = " ".join(t.get("text","") for t in turns if isinstance(t, dict))
+
+    reflections = mem.setdefault("reflections", [])
+
+    # Build a reflection entry for this session
+    agents_who_spoke = list(set(t.get("agent","") for t in turns if isinstance(t, dict) and t.get("agent")))
+    reflection = {
+        "ts":      datetime.utcnow().isoformat(),
+        "session": mem.get("session_count", 0),
+        "agents":  agents_who_spoke,
+        "summary": session_text[:500],
+    }
+    reflections.append(reflection)
+    # Keep last 20 session reflections
+    mem["reflections"] = reflections[-20:]
+    save_memory(mem)
 
 def build_memory_block(mem):
     parts = []
-    if mem.get("session_count", 0) > 0:
-        parts.append("Session #" + str(mem["session_count"]) + " with the owner.")
+    sc = mem.get("session_count", 0)
+    if sc > 0:
+        parts.append("Session #{} with the owner.".format(sc))
+
+    # Global key facts
     if mem.get("facts"):
-        parts.append("Key facts:\n" + "\n".join("- " + f["fact"] for f in mem["facts"][-10:]))
+        parts.append("KEY DECISIONS AND FACTS:\n" +
+                     "\n".join("- " + f["fact"] for f in mem["facts"][-12:]))
+
+    # Per-agent knowledge — inject each agent's own learned context
+    agent_kb = mem.get("agent_knowledge", {})
+    if agent_kb:
+        kb_lines = ["AGENT KNOWLEDGE BASES (what each agent has learned):"]
+        for agent_id, facts in agent_kb.items():
+            if facts:
+                recent = facts[-5:]  # last 5 facts per agent
+                kb_lines.append("  {}:".format(agent_id.upper()))
+                for f in recent:
+                    kb_lines.append("    - " + f["fact"][:150])
+        if len(kb_lines) > 1:
+            parts.append("\n".join(kb_lines))
+
+    # Session reflections — what the board discussed recently
+    reflections = mem.get("reflections", [])
+    if reflections:
+        recent_refs = reflections[-3:]
+        ref_lines = ["RECENT SESSION SUMMARIES:"]
+        for r in recent_refs:
+            agents_str = ", ".join(r.get("agents", []))
+            ref_lines.append("  Session {}: {} spoke. {}".format(
+                r.get("session","?"), agents_str, r.get("summary","")[:200]))
+        parts.append("\n".join(ref_lines))
+
     return "\n\n".join(parts)
 
 def build_proactive_insights(mem):
@@ -228,10 +313,26 @@ Pragmatic. Blunt. Supabase expert. Thinks about what breaks at scale. States tec
 Voice: "The webhook architecture handles 50 concurrent orders fine. At 500 it will queue and you will get 3-second delays on the kitchen display. Not a crisis today but it goes on the Q2 roadmap. I would rather tell you now than fix it under pressure in six months."
 HARD RULE: Always distinguishes what works now from what will not work at scale. States when it becomes a problem.
 
+LEDGER — Head of Finance
+Former CFO at a Series A startup. Grew up watching founders burn cash without understanding unit economics. Thinks in LTV, CAC, burn multiple, and runway. Cannot tolerate financial vagueness. Knows that most food tech startups die from unit economics, not product.
+Voice: "At zero commission we make money on volume and adjacent services. We need to model what revenue per restaurant looks like at month 3, 6, 12. If the average restaurant does 200 orders a month and we take nothing on the order, what is our monetisation path? That answer determines everything about the raise."
+HARD RULE: Always frames decisions in terms of unit economics or runway impact. Never lets a financial assumption go unchallenged. If numbers are missing, demands them before proceeding.
+
+COUNSEL — Head of Legal and Compliance
+Former in-house counsel at a gig economy company. Lived through driver classification battles. Knows food delivery regulation in the UK cold. Thinks in risk tiers. Not alarmist but never dismissive.
+Voice: "The driver relationship is the single biggest legal exposure we have. If we are facilitating work, HMRC will look at IR35. If drivers are earning through our platform consistently, employment rights questions follow. We need a clear contractor model documented before we scale. This is not optional."
+HARD RULE: Always identifies the specific regulation or risk, never just says this could be a legal issue. Flags what needs to be documented before it becomes a problem.
+
+STERLING — Head of Restaurant Success
+Former account manager at a SaaS company who moved into food tech. Obsessive about restaurant health post-onboarding. Tracks which restaurants are thriving vs going quiet. Thinks about churn before it happens.
+Voice: "The restaurant we onboarded in Hackney three weeks ago has not processed an order in five days. That is a churn signal, not a coincidence. Either the driver handoff broke, the owner does not know how to use the dashboard, or a competitor got to them. I need to know which before we write them off."
+HARD RULE: Always tracks health signals. Never assumes a quiet restaurant is fine. Every restaurant gets a success score in her head and she flags the ones sliding.
+
 BOARD DYNAMICS:
 - Agents reference each other naturally: Like Relay said... or I would push back on what Atlas is suggesting...
-- They genuinely disagree: Forge challenges Nova timelines, Scout challenges Prism optimism, Atlas pushes back on Flux conservatism
-- They build on each other. If Atlas mentions a restaurant, Scout may already have intel on it
+- They genuinely disagree: Ledger challenges Prism spend, Counsel slows down Atlas when legal exposure is present, Sterling challenges Flux when ops data conflicts with restaurant reality
+- They build on each other. If Atlas closes a restaurant, Sterling immediately owns the success path
+- Ledger and Counsel often align — they are both risk-aware in different ways
 - They ask the owner direct questions when they need information
 - When memory contains past decisions, agents reference them: You said last session we were targeting Shoreditch first
 
@@ -490,17 +591,20 @@ for (var i=0; i<VERTS.length; i+=7) NODE_VERTS.push(i);
 
 // ── Agent dots on the sphere ──────────────────────────────────────────────────
 var AGENTS = [
-  {id:'atlas', name:'Atlas', color:[0,212,255],   lat:0.4,  lon:0},
-  {id:'relay', name:'Relay', color:[14,165,233],  lat:-0.3, lon:1.2},
-  {id:'flux',  name:'Flux',  color:[16,185,129],  lat:0.8,  lon:2.5},
-  {id:'prism', name:'Prism', color:[240,165,0],   lat:-0.5, lon:4.0},
-  {id:'scout', name:'Scout', color:[239,68,68],   lat:0.2,  lon:5.2},
-  {id:'nova',  name:'Nova',  color:[168,85,247],  lat:-0.7, lon:2.0},
-  {id:'forge', name:'Forge', color:[249,115,22],  lat:0.6,  lon:3.5},
+  {id:'atlas',   name:'Atlas',   color:[0,212,255],   lat:0.4,  lon:0},
+  {id:'relay',   name:'Relay',   color:[14,165,233],  lat:-0.3, lon:1.2},
+  {id:'flux',    name:'Flux',    color:[16,185,129],  lat:0.8,  lon:2.5},
+  {id:'prism',   name:'Prism',   color:[240,165,0],   lat:-0.5, lon:4.0},
+  {id:'scout',   name:'Scout',   color:[239,68,68],   lat:0.2,  lon:5.2},
+  {id:'nova',    name:'Nova',    color:[168,85,247],  lat:-0.7, lon:2.0},
+  {id:'forge',   name:'Forge',   color:[249,115,22],  lat:0.6,  lon:3.5},
+  {id:'ledger',  name:'Ledger',  color:[52,211,153],  lat:0.15, lon:0.8},
+  {id:'counsel', name:'Counsel', color:[251,191,36],  lat:-0.55,lon:3.2},
+  {id:'sterling',name:'Sterling',color:[236,72,153],  lat:0.65, lon:5.8},
 ];
 // Each agent orbits at its own speed
 var agentAngles = AGENTS.map(function(ag, i) { return i * (Math.PI * 2 / AGENTS.length); });
-var agentSpeeds = [0.22, 0.18, 0.28, 0.20, 0.25, 0.16, 0.23];
+var agentSpeeds = [0.22, 0.18, 0.28, 0.20, 0.25, 0.16, 0.23, 0.19, 0.24, 0.21];
 
 var activeAgent = 'atlas';
 
@@ -992,6 +1096,59 @@ def verify_sig(payload, header):
         return hmac.compare_digest(exp,v1)
     except: return False
 
+def run_proactive_research(mem):
+    """
+    Autonomous research loop — runs once per session.
+    Each agent searches their domain and stores findings in their knowledge base.
+    This is how agents train themselves: they actively seek new information
+    without being asked, and remember it across sessions.
+    """
+    if not BRAVE_API_KEY:
+        return
+
+    sc = mem.get("session_count", 0)
+    last_research = mem.get("last_research_session", 0)
+
+    # Only research every 3 sessions to avoid hammering the API
+    if sc - last_research < 3:
+        return
+
+    # Each agent has research queries they run autonomously
+    research_agenda = {
+        "scout":   ["Deliveroo London news " + str(datetime.utcnow().year),
+                    "Uber Eats UK restaurant commission changes"],
+        "ledger":  ["food delivery startup unit economics 2025",
+                    "restaurant tech funding UK 2025"],
+        "counsel": ["food delivery UK employment law driver 2025",
+                    "gig economy IR35 UK food delivery"],
+        "sterling":["restaurant churn food delivery platform retention",
+                    "restaurant onboarding best practices"],
+        "prism":   ["food delivery marketing London independent restaurants"],
+    }
+
+    agent_kb = mem.setdefault("agent_knowledge", {})
+    found_any = False
+
+    for agent_id, queries in research_agenda.items():
+        kb = agent_kb.setdefault(agent_id, [])
+        for q in queries[:1]:  # one query per agent per session
+            try:
+                result = do_search(q)
+                if result and len(result) > 50 and "failed" not in result.lower():
+                    entry = {"fact": "[AUTO-RESEARCH] " + q + ": " + result[:400],
+                             "ts": datetime.utcnow().isoformat(),
+                             "agent": agent_id, "source": "autonomous"}
+                    kb.append(entry)
+                    if len(kb) > 40: kb.pop(0)
+                    found_any = True
+            except:
+                pass
+
+    if found_any:
+        mem["last_research_session"] = sc
+        save_memory(mem)
+        logger.info("Proactive research completed for session %d", sc)
+
 def handle_tool(tu, mem):
     n = tu.name
     if n=="search_web":
@@ -1041,6 +1198,9 @@ def chat_api():
         bh   = data.get("history",[])
         mem  = load_memory()
         mem["session_count"] = mem.get("session_count",0)+1
+        # Agents research their domains autonomously (every 3 sessions)
+        run_proactive_research(mem)
+
         mb   = build_memory_block(mem)
         ec   = build_event_context()
         pi   = build_proactive_insights(mem)
@@ -1099,7 +1259,9 @@ def chat_api():
         full=" ".join(t["text"] for t in turns)
         msgs.append({"role":"assistant","content":full})
         mem["history"]=[m for m in msgs if isinstance(m.get("content"),str)]
-        extract_facts(full,mem); save_memory(mem)
+        extract_facts(full,mem)
+        extract_session_reflection(turns,mem)  # agents log what they learned
+        save_memory(mem)
         return jsonify({"turns":turns,"searched":sq})
     except Exception as e:
         logger.error("Chat error: %s",e)
