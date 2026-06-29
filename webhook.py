@@ -833,7 +833,7 @@ document.getElementById('inp').addEventListener('keydown',function(e){
 
 setState('idle');
 
-// ── Proactive opening — board speaks first ────────────────────────────────
+// ── Proactive opening - board speaks first ────────────────────────────────
 (function openSession() {
   // Small delay so the orb renders before the board speaks
   setTimeout(function() {
@@ -881,7 +881,7 @@ def do_search(query):
             params={"q":query,"count":6},timeout=10)
         results = r.json().get("web",{}).get("results",[])
         if not results: return "No results found for: " + query
-        # Clean structured format — no raw URLs cluttering agent context
+        # Clean structured format - no raw URLs cluttering agent context
         lines = ["Search results for: " + query]
         for i, x in enumerate(results[:5], 1):
             title = x.get("title","").strip()
@@ -889,7 +889,7 @@ def do_search(query):
             src   = x.get("url","").split("/")[2] if "/" in x.get("url","") else ""  # domain only
             age   = x.get("age","")
             line  = "[{}] {}".format(i, title)
-            if desc:  line += " — " + desc[:180]
+            if desc:  line += " - " + desc[:180]
             if src:   line += " (Source: {})".format(src)
             if age:   line += " [{}]".format(age)
             lines.append(line)
@@ -1054,7 +1054,7 @@ def make_cached_system(sysp):
     return [{"type": "text", "text": sysp, "cache_control": {"type": "ephemeral"}}]
 
 def make_cached_messages(msgs):
-    # Mark the last user message for caching — caches the stable conversation prefix.
+    # Mark the last user message for caching - caches the stable conversation prefix.
     if not msgs: return msgs
     result = list(msgs)
     for i in range(len(result) - 1, -1, -1):
@@ -1082,7 +1082,7 @@ def health():
 @app.route("/session/open", methods=["POST"])
 def session_open():
     """
-    Called when the app loads. Returns a proactive opening from the board —
+    Called when the app loads. Returns a proactive opening from the board -
     whoever has the most relevant thing to say opens the session.
     This is the board meeting starting before you speak.
     """
@@ -1178,10 +1178,10 @@ def chat_api():
         if bh and bh[-1].get("role")=="user":
             turn_n = sum(1 for m in bh if m.get("role")=="assistant")
             sc     = mem.get("session_count", 1)
-            # Rotate cues so they don't become wallpaper — cycle through 6 variants
+            # Rotate cues so they don't become wallpaper - cycle through 6 variants
             cue_variants = [
                 "stay in character, be direct, use your own voice and first name",
-                "respond as yourself — specific, direct, no corporate language",
+                "respond as yourself - specific, direct, no corporate language",
                 "be the person you are, not a job title. disagree if you have grounds to",
                 "use your own voice. if another agent said something you'd push back on, do it",
                 "stay in character. ask the owner a direct question if you need information",
