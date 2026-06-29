@@ -1771,6 +1771,58 @@ def health():
     mem = load_memory()
     return jsonify({"status":"Orion online","session_count":mem.get("session_count",0)})
 
+@app.route("/memory/diag")
+def memory_diag():
+    """Diagnose why memory is or is not persisting."""
+    result = {
+        "supabase_url_set":  bool(SUPABASE_URL),
+        "supabase_key_set":  bool(SUPABASE_KEY),
+        "supabase_url":      (SUPABASE_URL[:40] + "...") if SUPABASE_URL else None,
+        "table":             MEMORY_TABLE,
+        "row_id":            MEMORY_ROW_ID,
+    }
+    if not (SUPABASE_URL and SUPABASE_KEY):
+        result["problem"] = "Supabase env vars not set - memory only in /tmp which Railway wipes on restart"
+        result["fix"] = "Set SUPABASE_URL and SUPABASE_SERVICE_KEY in Railway"
+        return jsonify(result)
+    # Try a read
+    try:
+        r = requests.get(
+            SUPABASE_URL+"/rest/v1/"+MEMORY_TABLE,
+            headers={"apikey":SUPABASE_KEY,"Authorization":"Bearer "+SUPABASE_KEY},
+            params={"id":"eq."+MEMORY_ROW_ID,"select":"data"}, timeout=5)
+        result["read_status"] = r.status_code
+        if r.ok:
+            rows = r.json()
+            result["read_ok"] = True
+            result["row_exists"] = len(rows) > 0
+            if rows:
+                data = rows[0].get("data",{})
+                result["stored_session_count"] = data.get("session_count",0)
+                result["stored_facts"] = len(data.get("facts",[]))
+        else:
+            result["read_error"] = r.text[:300]
+            if r.status_code == 404 or "does not exist" in r.text.lower():
+                result["problem"] = "Table orion_memory does not exist in Supabase"
+                result["fix"] = "Create the table - see SQL below"
+                result["sql"] = "CREATE TABLE orion_memory (id text PRIMARY KEY, data jsonb, updated_at timestamptz DEFAULT now());"
+    except Exception as e:
+        result["read_exception"] = str(e)
+    # Try a write
+    try:
+        w = requests.post(
+            SUPABASE_URL+"/rest/v1/"+MEMORY_TABLE,
+            headers={"apikey":SUPABASE_KEY,"Authorization":"Bearer "+SUPABASE_KEY,
+                     "Content-Type":"application/json","Prefer":"resolution=merge-duplicates"},
+            json={"id":"diag_test","data":{"test":True,"ts":datetime.utcnow().isoformat()}}, timeout=5)
+        result["write_status"] = w.status_code
+        result["write_ok"] = w.ok
+        if not w.ok:
+            result["write_error"] = w.text[:300]
+    except Exception as e:
+        result["write_exception"] = str(e)
+    return jsonify(result)
+
 @app.route("/session/open", methods=["POST"])
 def session_open():
     """
