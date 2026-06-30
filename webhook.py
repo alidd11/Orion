@@ -285,6 +285,45 @@ AGENT_SIGNALS = {
     "sterling":["restaurant success","churn","health","onboarded","active","inactive","retention"],
 }
 
+# ─────────────────────────────────────────────────────────────────────────────
+# ECLIPSERBLX BOARD - Roblox asset marketplace. Separate roster, own identities.
+# Agent ids are namespaced with the same slots so the orb/voices reuse cleanly,
+# but each maps to a different person with a marketplace specialty.
+# ─────────────────────────────────────────────────────────────────────────────
+ECLIPSE_EDGE_VOICES = {
+    "atlas":   "en-GB-RyanNeural",      # Kojo - seller relations
+    "relay":   "en-GB-SoniaNeural",     # Mei - buyer experience
+    "flux":    "en-GB-ThomasNeural",    # Viktor - marketplace ops
+    "prism":   "en-GB-MaisieNeural",    # Indie - growth
+    "scout":   "en-GB-AlfieNeural",     # Reuben - platform risk (watches Roblox)
+    "nova":    "en-GB-LibbyNeural",     # Tara - frontend
+    "forge":   "en-GB-EthanNeural",     # Deshawn - backend
+    "ledger":  "en-GB-OliviaNeural",    # Helena - finance/monetisation
+    "counsel": "en-GB-ElliotNeural",    # Idris - legal/IP
+    "sterling":"en-GB-HollieNeural",    # Bex - trust & safety / community
+    "orion":   "en-GB-RyanNeural",
+}
+
+ECLIPSE_SIGNALS = {
+    "atlas":   ["seller","creator","store","listing","supply","asset","upload","catalogue"],
+    "relay":   ["buyer","purchase","checkout","refund","experience","rating","review","support"],
+    "flux":    ["marketplace","transaction","search","discovery","fraud","fake","quality","catalogue"],
+    "prism":   ["growth","acquisition","conversion","funnel","campaign","viral","retention","demand"],
+    "scout":   ["Roblox","platform","policy","API","TOS","risk","ban","compliance","downstream"],
+    "nova":    ["component","frontend","UI","listing page","design","flow","edge case","bug"],
+    "forge":   ["backend","Supabase","webhook","schema","scale","payment","API","performance"],
+    "ledger":  ["revenue","take rate","payout","Robux","monetisation","fee","margin","GMV"],
+    "counsel": ["IP","copyright","stolen","DMCA","legal","contract","seller agreement","liability"],
+    "sterling":["trust","safety","moderation","scam","report","community","abuse","stolen asset"],
+}
+
+# Per-company roster selector
+def company_signals(company_id):
+    return ECLIPSE_SIGNALS if company_id == "eclipse" else AGENT_SIGNALS
+
+def company_edge_voices(company_id):
+    return ECLIPSE_EDGE_VOICES if company_id == "eclipse" else EDGE_VOICES
+
 def extract_facts(reply, mem):
     signals = ["decided","agreed","confirmed","target","goal","launch",
                "onboard","revenue","plan","strategy","milestone","partnership","signed",
