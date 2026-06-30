@@ -26,6 +26,22 @@ ORION_WEBHOOK_SECRET  = os.environ.get("ORION_WEBHOOK_SECRET", "")  # for outbou
 SUPABASE_URL          = os.environ.get("SUPABASE_URL", "")
 SUPABASE_KEY          = os.environ.get("SUPABASE_SERVICE_KEY", "")
 
+# Microsoft Edge neural voices (free, realistic) - one distinct UK voice per agent.
+# Matched to each agent's gender and personality.
+EDGE_VOICES = {
+    "atlas":   "en-GB-RyanNeural",      # Marcus - confident male
+    "relay":   "en-GB-SoniaNeural",     # Priya - clear calm female
+    "flux":    "en-GB-ThomasNeural",    # Daniel - precise male
+    "prism":   "en-GB-MaisieNeural",    # Zara - energetic younger female
+    "scout":   "en-GB-AlfieNeural",     # James - flat controlled male
+    "nova":    "en-GB-LibbyNeural",     # Sofia - bright female
+    "forge":   "en-GB-EthanNeural",     # Ben - direct male
+    "ledger":  "en-GB-OliviaNeural",    # Catherine - measured female
+    "counsel": "en-GB-ElliotNeural",    # Tariq - formal male
+    "sterling":"en-GB-HollieNeural",    # Amara - warm female
+    "orion":   "en-GB-RyanNeural",
+}
+
 AGENT_VOICES = {
     "orion":   "onwK4e9ZLuTAKqWW03F9",
     "atlas":   "JBFqnCBsd6RMkjVDRZzb",
@@ -2107,35 +2123,61 @@ def chat_api():
         return jsonify({"turns":[{"agent":"orion","text":"Error: "+str(e)}]})
 
 @app.route("/speak", methods=["POST"])
-def speak():
-    if not ELEVENLABS_API_KEY:
-        logger.error("Speak: no ELEVENLABS_API_KEY set")
-        return jsonify({"error":"no_api_key"}), 503
+def generate_edge_tts(text, voice):
+    """Generate realistic speech via Microsoft Edge neural voices (free, no API key)."""
+    import asyncio, edge_tts, io
+    async def _gen():
+        communicate = edge_tts.Communicate(text, voice)
+        buf = io.BytesIO()
+        async for chunk in communicate.stream():
+            if chunk["type"] == "audio":
+                buf.write(chunk["data"])
+        return buf.getvalue()
     try:
-        data     = request.get_json()
-        text     = data.get("text","")[:2000]
-        agent_id = data.get("agent_id","orion")
-        voice_id = AGENT_VOICES.get(agent_id, AGENT_VOICES["orion"])
-        r = requests.post(
-            "https://api.elevenlabs.io/v1/text-to-speech/"+voice_id,
-            headers={"xi-api-key":ELEVENLABS_API_KEY,"Content-Type":"application/json"},
-            json={"text":text,"model_id":"eleven_turbo_v2_5",
-                  "voice_settings":{"stability":0.4,"similarity_boost":0.8,"style":0.4,"use_speaker_boost":True}},
-            timeout=30)
-        # Check if ElevenLabs actually returned audio, not an error
-        if not r.ok:
-            logger.error("ElevenLabs error %d for agent %s voice %s: %s",
-                         r.status_code, agent_id, voice_id, r.text[:300])
-            return jsonify({"error":"elevenlabs_error","status":r.status_code,
-                            "detail":r.text[:300],"voice_id":voice_id}), 502
-        ctype = r.headers.get("content-type","")
-        if "audio" not in ctype and len(r.content) < 200:
-            logger.error("ElevenLabs returned non-audio: %s", r.text[:300])
-            return jsonify({"error":"not_audio","detail":r.text[:300]}), 502
-        return Response(r.content, mimetype="audio/mpeg")
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        audio = loop.run_until_complete(_gen())
+        loop.close()
+        return audio
     except Exception as e:
-        logger.error("Speak error: %s",e)
-        return jsonify({"error":"exception","detail":str(e)}), 500
+        logger.error("edge-tts failed: %s", e)
+        return None
+
+def speak():
+    data     = request.get_json()
+    text     = data.get("text","")[:2000]
+    agent_id = data.get("agent_id","orion")
+
+    # Tier 1: ElevenLabs premium (if key set and has credits)
+    if ELEVENLABS_API_KEY:
+        try:
+            voice_id = AGENT_VOICES.get(agent_id, AGENT_VOICES["orion"])
+            r = requests.post(
+                "https://api.elevenlabs.io/v1/text-to-speech/"+voice_id,
+                headers={"xi-api-key":ELEVENLABS_API_KEY,"Content-Type":"application/json"},
+                json={"text":text,"model_id":"eleven_turbo_v2_5",
+                      "voice_settings":{"stability":0.4,"similarity_boost":0.8,"style":0.4,"use_speaker_boost":True}},
+                timeout=30)
+            if r.ok and ("audio" in r.headers.get("content-type","") or len(r.content) > 1000):
+                resp = Response(r.content, mimetype="audio/mpeg")
+                resp.headers["X-Voice-Source"] = "elevenlabs"
+                return resp
+            else:
+                logger.info("ElevenLabs unavailable (status %d), falling back to edge-tts", r.status_code)
+        except Exception as e:
+            logger.info("ElevenLabs error (%s), falling back to edge-tts", e)
+
+    # Tier 2: Edge neural voices (free, realistic)
+    edge_voice = EDGE_VOICES.get(agent_id, EDGE_VOICES["orion"])
+    audio = generate_edge_tts(text, edge_voice)
+    if audio and len(audio) > 500:
+        resp = Response(audio, mimetype="audio/mpeg")
+        resp.headers["X-Voice-Source"] = "edge"
+        return resp
+
+    # Tier 3: signal client to use browser TTS
+    logger.warning("All server TTS failed for agent %s - client will use browser voice", agent_id)
+    return jsonify({"error":"use_browser_tts"}), 502
 
 @app.route("/speak/test")
 def speak_test():
