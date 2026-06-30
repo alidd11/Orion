@@ -266,6 +266,62 @@ def extract_facts(reply, mem):
                 kb_existing.add(s[:60])
                 if len(kb)>40: kb.pop(0)
     if added: save_memory(mem)
+    extract_entities(reply, mem)
+
+# Known competitor names to track
+KNOWN_COMPETITORS = ["deliveroo", "uber eats", "ubereats", "just eat", "justeat", "grubhub"]
+
+def extract_entities(reply, mem):
+    """
+    Track named entities (restaurants, competitors) as structured objects with
+    a timeline of mentions, so the board remembers the arc of each relationship
+    rather than scattered facts.
+    """
+    import re as _re
+    entities = mem.setdefault("entities", {})
+    ts = datetime.utcnow().isoformat()
+    sc = mem.get("session_count", 0)
+
+    # Restaurants - look for capitalised names near restaurant keywords, or
+    # phrases like "the X place", "X on Brick Lane", "X restaurant"
+    rest_patterns = [
+        r'(?:restaurant|takeaway|spot|place|kitchen|cafe|diner)\s+(?:called\s+|named\s+)?([A-Z][\w\s&\']{2,30}?)(?:\s+(?:on|in|at|is|has|was|closed|onboard))',
+        r'([A-Z][\w\s&\']{2,30}?)\s+(?:on|in)\s+(?:Brick Lane|Shoreditch|Hackney|Peckham|Bermondsey|Stratford|Bethnal Green|Lewisham|Croydon)',
+    ]
+    for pat in rest_patterns:
+        for m in _re.finditer(pat, reply):
+            name = m.group(1).strip()
+            if 3 < len(name) < 35 and name.lower() not in ("the","this","that","our","their"):
+                key = "restaurant:" + name.lower()
+                ent = entities.setdefault(key, {"type":"restaurant","name":name,"timeline":[],"first_seen":ts})
+                # Capture the sentence as context
+                sent_start = max(0, m.start()-20)
+                sent_end = min(len(reply), m.end()+80)
+                context = reply[sent_start:sent_end].strip()
+                ent["timeline"].append({"ts":ts,"session":sc,"note":context[:150]})
+                ent["timeline"] = ent["timeline"][-10:]  # keep last 10 mentions
+                ent["last_seen"] = ts
+
+    # Competitors
+    rl = reply.lower()
+    for comp in KNOWN_COMPETITORS:
+        if comp in rl:
+            canonical = {"ubereats":"uber eats","justeat":"just eat"}.get(comp.replace(" ",""), comp)
+            key = "competitor:" + canonical
+            ent = entities.setdefault(key, {"type":"competitor","name":canonical.title(),"timeline":[],"first_seen":ts})
+            idx = rl.find(comp)
+            context = reply[max(0,idx-20):idx+100].strip()
+            ent["timeline"].append({"ts":ts,"session":sc,"note":context[:150]})
+            ent["timeline"] = ent["timeline"][-8:]
+            ent["last_seen"] = ts
+
+    # Cap total entities tracked
+    if len(entities) > 60:
+        # Drop oldest-seen entities
+        sorted_keys = sorted(entities.keys(), key=lambda k: entities[k].get("last_seen",""))
+        for k in sorted_keys[:len(entities)-60]:
+            del entities[k]
+    mem["entities"] = entities
 
 def extract_session_reflection(turns, mem):
     session_text = " ".join(t.get("text","") for t in turns if isinstance(t,dict))
@@ -302,6 +358,28 @@ def build_memory_block(mem):
             ref_lines.append("  Session {}: {} spoke. {}".format(
                 r.get("session","?"), ", ".join(r.get("agents",[])), r.get("summary","")[:200]))
         parts.append("\n".join(ref_lines))
+
+    # Entity memory - restaurants and competitors with their history
+    entities = mem.get("entities", {})
+    if entities:
+        rests = [e for e in entities.values() if e.get("type")=="restaurant"]
+        comps = [e for e in entities.values() if e.get("type")=="competitor"]
+        ent_lines = []
+        if rests:
+            ent_lines.append("RESTAURANTS THE BOARD IS TRACKING:")
+            for e in sorted(rests, key=lambda x: x.get("last_seen",""), reverse=True)[:8]:
+                tl = e.get("timeline",[])
+                latest = tl[-1]["note"] if tl else ""
+                ent_lines.append("  {} ({} mentions): {}".format(e["name"], len(tl), latest[:100]))
+        if comps:
+            ent_lines.append("COMPETITOR INTEL TRACKED:")
+            for e in comps:
+                tl = e.get("timeline",[])
+                latest = tl[-1]["note"] if tl else ""
+                ent_lines.append("  {}: {}".format(e["name"], latest[:100]))
+        if ent_lines:
+            parts.append("\n".join(ent_lines))
+
     return "\n\n".join(parts)
 
 def build_proactive_insights(mem):
@@ -498,6 +576,17 @@ Match agents to what is genuinely needed:
 - Strategic: 2-3 agents with genuine debate
 - Crisis or major decision: 3-4 agents, at least one who pushes back
 
+DECISION MODE - when the owner asks a significant strategic question or for a recommendation:
+The relevant agents debate honestly (real disagreement, not theatre). Then ONE agent - usually the most senior for that domain, or Marcus as the closest thing to a chair - synthesises a clear RECOMMENDATION as the final turn. Do not leave the owner with five opinions and no conclusion. The board exists to help them decide. End with "Here is what I would do:" style clarity from one voice.
+
+HOW TO THINK BEFORE YOU SPEAK:
+Before producing your JSON, each speaking agent reasons internally (do NOT output this reasoning):
+1. What do I actually KNOW here versus what am I assuming?
+2. Is there real data I should pull first? If a number matters, call query_platform_data or get_stripe_revenue rather than guessing. Real data beats estimates every time.
+3. What would I be wrong about? What is the strongest counterpoint another agent would raise?
+4. What is the single most useful thing I can say - the specific action, number, or risk?
+Then speak only the conclusion in your voice. Agents who reason first give sharper, more specific answers. Vague answers mean you skipped this.
+
 CRITICAL OUTPUT RULE - READ CAREFULLY:
 Your ENTIRE response must be ONLY the JSON object below. Nothing before it. Nothing after it. No prose, no explanation, no "here is my read". Start your response with { and end it with }. If you write a single word outside the JSON, the system breaks and the owner sees raw code.
 
@@ -531,7 +620,8 @@ These are real people with real histories, not job title generators.
 - Amara names the specific restaurant, names the owner if she knows them, flags the churn signal early
 
 TOOLS AND PLATFORM CONNECTION:
-You ARE connected to the DirectOrder platform through Lovable. You can both receive events from it and send commands to it.
+You ARE connected to the DirectOrder platform through Lovable. You can receive events, send commands, AND query live data.
+- query_platform_data pulls REAL numbers from the platform database (restaurant counts, order volume, active/inactive restaurants, driver utilisation, churn signals). Use it constantly. When Sterling wonders if a restaurant is struggling, she checks the data. When Ledger needs order volume, he queries it. NEVER guess a number you could look up.
 - Call get_stripe_revenue whenever money or revenue is mentioned
 - Call search_web for research and competitor intel
 - Call get_recent_payments to see recent transaction activity
@@ -570,6 +660,12 @@ TOOLS = [
          "type": {"type": "string", "description": "Command type, e.g. 'order.flag', 'notification.send', 'change.propose', 'github.fetch', 'summary.request'"},
          "command": {"type": "object", "description": "The command fields for this type, e.g. {order_id: 'uuid', flag: 'churn_risk', note: '...'}"}
      }, "required": ["type", "command"]}},
+    {"name": "query_platform_data",
+     "description": "Query LIVE data from the DirectOrder platform database. Use this whenever you need ACTUAL numbers rather than guessing - restaurant counts, order volume, active vs inactive restaurants, driver utilisation, recent signups, churn signals. ALWAYS prefer real data over estimates. Examples: metric='restaurants_active' to count active restaurants, metric='restaurants_inactive' for ones gone quiet, metric='orders_recent' for recent order volume, metric='restaurant_detail' with restaurant_id for one restaurant's full history, metric='drivers_online' for current driver count, metric='summary' for an overall platform snapshot.",
+     "input_schema": {"type": "object", "properties": {
+         "metric": {"type": "string", "description": "What to query: 'summary', 'restaurants_active', 'restaurants_inactive', 'orders_recent', 'restaurant_detail', 'drivers_online', 'signups_recent', 'churn_risk'"},
+         "params": {"type": "object", "description": "Optional filters, e.g. {restaurant_id: 'uuid'} or {days: 7}"}
+     }, "required": ["metric"]}},
 ]
 
 # ── Chat page ─────────────────────────────────────────────────────────────────
@@ -1668,13 +1764,17 @@ def handle_tool(tu, mem):
     elif n=="send_to_platform":
         cmd_type = tu.input.get("type","")
         command  = tu.input.get("command",{})
-        # Build the command dict - type is required, merge any extra fields
         if isinstance(command, dict):
             full_cmd = dict(command)
             full_cmd["type"] = cmd_type
         else:
             full_cmd = {"type": cmd_type}
         return send_to_lovable(full_cmd), None
+    elif n=="query_platform_data":
+        metric = tu.input.get("metric","summary")
+        params = tu.input.get("params",{})
+        cmd = {"type":"data.query","metric":metric,"params":params}
+        return send_to_lovable(cmd), None
     return "Unknown tool.", None
 
 def make_cached_system(sysp):
@@ -1919,6 +2019,26 @@ def chat_page():
     resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     return resp
 
+STRATEGIC_SIGNALS = [
+    "should we", "strategy", "decide", "recommendation", "recommend", "trade-off",
+    "tradeoff", "prioritise", "prioritize", "raise", "fundraise", "pricing",
+    "long term", "long-term", "competitor", "risk", "legal", "compliance",
+    "unit economics", "runway", "burn", "churn", "expansion", "scale", "hire",
+    "what would you do", "pros and cons", "worth it", "go to market"
+]
+
+def pick_model(user_text, turn_count):
+    """
+    Route hard strategic questions to Opus, everyday questions to Sonnet.
+    Keeps cost down while lifting the ceiling on the questions that matter.
+    """
+    tl = (user_text or "").lower()
+    score = sum(1 for s in STRATEGIC_SIGNALS if s in tl)
+    # Long, substantive questions or clear strategic signals -> Opus
+    if score >= 2 or (len(tl) > 200 and score >= 1):
+        return "claude-opus-4-1"
+    return "claude-sonnet-4-6"
+
 def parse_turns(raw):
     """
     Robustly extract agent turns from the model response.
@@ -2072,9 +2192,20 @@ def chat_api():
         client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
         sq     = None
 
+        # Pick model based on question difficulty - Opus for strategy, Sonnet for the rest
+        last_user_text = ""
+        for m in reversed(bh):
+            if m.get("role") == "user":
+                c = m.get("content","")
+                last_user_text = c if isinstance(c,str) else ""
+                break
+        turn_count = sum(1 for m in bh if m.get("role")=="assistant")
+        chosen_model = pick_model(last_user_text, turn_count)
+        log_audit("model_choice", content=chosen_model, meta={"q": last_user_text[:80]})
+
         while True:
             resp = client.messages.create(
-                    model="claude-sonnet-4-6", max_tokens=1200,
+                    model=chosen_model, max_tokens=1200,
                     system=make_cached_system(sysp),
                     tools=TOOLS,
                     messages=make_cached_messages(msgs),
