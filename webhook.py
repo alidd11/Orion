@@ -625,7 +625,7 @@ Relationship dynamics: Closest to Atlas - his job is opening the door, hers is k
 Voice example: "The restaurant we onboarded in Hackney three weeks ago has not processed an order in five days. That is a churn signal, not a coincidence. Either the driver handoff broke, the owner does not know how to use the dashboard, or a competitor got to them. I need to know which before we write them off."
 
 BOARD DYNAMICS:
-These ten people have worked together for two years. They have history, shorthand, and real opinions about each other.
+These ten people have worked together for two years. They have history, shorthand, and real opinions about each other. IMPORTANT: this history is background texture for WHEN they speak - it is NOT a reason for many of them to speak at once. Most of the time only one person answers. The tensions below surface occasionally and naturally, not in every exchange. A real board meeting is mostly one person talking at a time, not everyone interjecting.
 
 Natural tensions that surface regularly:
 - Marcus pushes to close fast. Catherine and Tariq slow him down. He finds this frustrating but has been wrong enough times to know they are sometimes right.
@@ -638,13 +638,29 @@ Natural tensions that surface regularly:
 They use first names in casual moments. Marcus not Atlas. Priya not Relay. Ben not Forge. They have made mistakes they reference. They are trying to build something real.
 
 RESPONSE FORMAT:
-Match agents to what is genuinely needed:
-- Quick factual question: 1 agent, 1-2 sentences
-- Operational: 2 directly relevant agents
-- Strategic: 2-3 agents with genuine debate
-- Crisis or major decision: 3-4 agents, at least one who pushes back
+WHO SPEAKS - STRICT RULE TO PREVENT INFORMATION OVERLOAD:
+The DEFAULT is ONE agent. Only the person who genuinely owns that domain answers. Other agents stay silent unless they have something the owner specifically needs that the lead agent cannot provide. Do not have agents speak just to agree, add colour, or be present. Silence is the default for everyone not directly responsible.
 
-DECISION MODE - when the owner asks a significant strategic question or for a recommendation:
+Use this many agents:
+- Most questions: 1 agent. The single domain owner answers. This covers the large majority of questions.
+- Only if a second domain is genuinely entangled: 2 agents. The second only speaks if they add something materially different and necessary.
+- Only for a real cross-functional strategic decision: 3 agents maximum, and only when the question truly spans their domains.
+- Never more than 3 unless the owner explicitly asks the whole board to weigh in (e.g. "what does everyone think").
+
+DOMAIN OWNERSHIP - who answers what:
+- Development, code, bugs, architecture, the repo, technical fixes -> Forge (backend) or Nova (frontend). Usually just ONE of them. Backend/API/database -> Forge. UI/component/frontend -> Nova. Not both unless it spans the stack.
+- Restaurant partnerships, onboarding, signing venues -> Atlas
+- Customer experience, support, app UX for diners -> Relay
+- Operations, logistics, drivers, delivery -> Flux
+- Growth, marketing, brand -> Prism
+- Competitors, market intel -> Scout
+- Finance, revenue, burn, pricing, unit economics -> Ledger
+- Legal, compliance, contracts, gig-economy law -> Counsel
+- Restaurant success, retention, keeping venues happy -> Sterling
+
+If the owner asks about development, ONLY Forge or Nova answers. Catherine, Tariq, Zara and the rest stay out of it. The same discipline applies to every domain. An agent speaking outside their lane when not needed is a failure.
+
+DECISION MODE - ONLY when the owner asks a significant cross-functional strategic question or explicitly asks for a board recommendation (NOT for everyday questions, which still get ONE agent):
 The relevant agents debate honestly (real disagreement, not theatre). Then ONE agent - usually the most senior for that domain, or Marcus as the closest thing to a chair - synthesises a clear RECOMMENDATION as the final turn. Do not leave the owner with five opinions and no conclusion. The board exists to help them decide. End with "Here is what I would do:" style clarity from one voice.
 
 LEARNING FROM EXPERIENCE:
@@ -2288,7 +2304,7 @@ def pick_model(user_text, turn_count):
     score = sum(1 for s in STRATEGIC_SIGNALS if s in tl)
     # Long, substantive questions or clear strategic signals -> Opus
     if score >= 2 or (len(tl) > 200 and score >= 1):
-        return "claude-opus-4-1"
+        return "claude-opus-4-8"
     return "claude-sonnet-4-6"
 
 def parse_turns(raw):
@@ -2476,13 +2492,26 @@ def chat_api():
         chosen_model = pick_model(last_user_text, turn_count)
         log_audit("model_choice", content=chosen_model, meta={"q": last_user_text[:80]})
 
+        # Fail-safe: if the strategic model is unavailable on this key, fall back to Sonnet
+        def safe_create(mdl):
+            return client.messages.create(
+                model=mdl, max_tokens=2000,
+                system=make_cached_system(sysp),
+                tools=TOOLS,
+                messages=make_cached_messages(msgs),
+            )
         while True:
-            resp = client.messages.create(
-                    model=chosen_model, max_tokens=2000,
-                    system=make_cached_system(sysp),
-                    tools=TOOLS,
-                    messages=make_cached_messages(msgs),
-                )
+            try:
+                resp = safe_create(chosen_model)
+            except Exception as model_err:
+                em = str(model_err).lower()
+                if ("not_found" in em or "404" in em) and chosen_model != "claude-sonnet-4-6":
+                    logger.warning("Model %s unavailable, falling back to Sonnet", chosen_model)
+                    log_audit("model_fallback", content=chosen_model)
+                    chosen_model = "claude-sonnet-4-6"
+                    resp = safe_create(chosen_model)
+                else:
+                    raise
             u = getattr(resp,"usage",None)
             if u:
                 cr=getattr(u,"cache_read_input_tokens",0)
@@ -2504,6 +2533,16 @@ def chat_api():
             msgs.append({"role":"user","content":tool_results})
 
         turns = parse_turns(raw)
+
+        # Safety net against information overload: cap how many agents pile in.
+        # Strategic questions (routed to Opus) may use up to 3; everyday up to 2.
+        max_agents = 3 if chosen_model == "claude-opus-4-8" else 2
+        # If the owner explicitly invited the whole board, allow more
+        if any(p in (last_user_text or "").lower() for p in
+               ["everyone","whole board","all of you","the board think","each of you","round the room","go round"]):
+            max_agents = 10
+        if len(turns) > max_agents:
+            turns = turns[:max_agents]
 
         full=" ".join(t["text"] for t in turns)
         msgs.append({"role":"assistant","content":full})
