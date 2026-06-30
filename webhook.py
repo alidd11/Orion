@@ -929,11 +929,14 @@ function project(v, wave) {
   // Optional speaking wave deformation
   var r = 1;
   if (wave && speakAmp > 0.01) {
-    // Multiple sine waves at different frequencies create organic pulsing
-    var w1 = Math.sin(v[1]*4 + t*6)   * 0.06;
-    var w2 = Math.sin(v[0]*5 + t*4.5) * 0.04;
-    var w3 = Math.sin(v[2]*6 + t*7)   * 0.03;
-    r = 1 + (w1 + w2 + w3) * speakAmp;
+    // Multiple sine waves at different frequencies create organic pulsing.
+    // Larger amplitudes + a pulsing envelope make speaking feel alive.
+    var env = 0.7 + 0.3 * Math.sin(t * 9);  // fast pulse envelope
+    var w1 = Math.sin(v[1]*4 + t*7)   * 0.11;
+    var w2 = Math.sin(v[0]*5 + t*5.5) * 0.08;
+    var w3 = Math.sin(v[2]*6 + t*9)   * 0.06;
+    var w4 = Math.sin(v[0]*8 + v[1]*8 + t*12) * 0.04;  // high-freq shimmer
+    r = 1 + (w1 + w2 + w3 + w4) * speakAmp * env;
   }
   // Rotate around Y then X
   var cosY = Math.cos(rotY), sinY = Math.sin(rotY);
@@ -969,9 +972,10 @@ function draw() {
   ctx.fillRect(0, 0, W, H);
 
   // Nebula glow behind orb
+  var bloomPulse = 1 + speakAmp * (1.2 + 0.6 * Math.sin(t * 9));
   var ng = ctx.createRadialGradient(CX, CY, 0, CX, CY, R*1.6);
-  ng.addColorStop(0, 'rgba('+cr+','+cg+','+cb+',0.07)');
-  ng.addColorStop(0.5,'rgba('+cr+','+cg+','+cb+',0.03)');
+  ng.addColorStop(0, 'rgba('+cr+','+cg+','+cb+','+(0.07*bloomPulse)+')');
+  ng.addColorStop(0.5,'rgba('+cr+','+cg+','+cb+','+(0.03*bloomPulse)+')');
   ng.addColorStop(1, 'transparent');
   ctx.fillStyle = ng;
   ctx.fillRect(0, 0, W, H);
@@ -1034,9 +1038,11 @@ function draw() {
   });
 
   // Orb inner glow
+  // Brightness pulses with the speaking wave - orb glows when it talks
+  var glowPulse = 1 + speakAmp * (1.5 + 0.8 * Math.sin(t * 9));
   var ig = ctx.createRadialGradient(CX, CY-R*0.1, 0, CX, CY, R);
-  ig.addColorStop(0, 'rgba('+cr+','+cg+','+cb+',0.06)');
-  ig.addColorStop(0.5,'rgba('+cr+','+cg+','+cb+',0.03)');
+  ig.addColorStop(0, 'rgba('+cr+','+cg+','+cb+','+(0.06*glowPulse)+')');
+  ig.addColorStop(0.5,'rgba('+cr+','+cg+','+cb+','+(0.03*glowPulse)+')');
   ig.addColorStop(1, 'transparent');
   ctx.fillStyle = ig;
   ctx.beginPath();
@@ -1057,23 +1063,29 @@ function draw() {
     if (p.z < 0) return; // behind sphere
 
     var isActive = ag.id === activeAgent;
+    var speaking = isActive && speakAmp > 0.01;
     var dotR = isActive ? 6 : 4;
     var col = ag.color;
     var alpha = 0.6 + p.z * 0.4;
+    var glowMul = 0.5;
 
     if (isActive) {
-      // Pulse
-      dotR += Math.sin(t*5)*1.5;
+      // Strong pulse, even stronger when actually speaking
+      var pulseSpeed = speaking ? 9 : 5;
+      var pulseSize  = speaking ? (2.5 + 2.5 * speakAmp) : 1.5;
+      dotR += Math.sin(t*pulseSpeed) * pulseSize + (speaking ? 2 : 0);
       alpha = 1;
+      glowMul = speaking ? (0.9 + 0.5 * Math.sin(t*9)) : 0.6;
     }
 
-    // Glow
-    var gg = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, dotR*3);
-    gg.addColorStop(0, 'rgba('+col[0]+','+col[1]+','+col[2]+','+(alpha*0.5)+')');
+    // Glow - bigger and brighter when speaking
+    var glowR = speaking ? dotR*4.5 : dotR*3;
+    var gg = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, glowR);
+    gg.addColorStop(0, 'rgba('+col[0]+','+col[1]+','+col[2]+','+(alpha*glowMul)+')');
     gg.addColorStop(1, 'transparent');
     ctx.fillStyle = gg;
     ctx.beginPath();
-    ctx.arc(p.x, p.y, dotR*3, 0, Math.PI*2);
+    ctx.arc(p.x, p.y, glowR, 0, Math.PI*2);
     ctx.fill();
 
     // Dot
@@ -1082,9 +1094,11 @@ function draw() {
     ctx.arc(p.x, p.y, dotR, 0, Math.PI*2);
     ctx.fill();
 
-    // Line from centre to agent
-    ctx.strokeStyle = 'rgba('+col[0]+','+col[1]+','+col[2]+',0.15)';
-    ctx.lineWidth = 0.5;
+    // Line from centre to agent - lights up bright when speaking
+    var lineAlpha = speaking ? (0.4 + 0.4 * Math.sin(t*9)) : 0.15;
+    var lineWidth = speaking ? 1.5 : 0.5;
+    ctx.strokeStyle = 'rgba('+col[0]+','+col[1]+','+col[2]+','+lineAlpha+')';
+    ctx.lineWidth = lineWidth;
     ctx.beginPath();
     ctx.moveTo(CX, CY);
     ctx.lineTo(p.x, p.y);
