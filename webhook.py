@@ -685,7 +685,7 @@ CHAT_PAGE = """<!DOCTYPE html>
 html,body{width:100%;height:100%;overflow:hidden;background:#0E0F13}
 body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
 #c{position:fixed;top:0;left:0;width:100%;height:100%;z-index:1}
-#header{position:fixed;top:0;left:0;right:0;z-index:10;padding:20px 22px 0;display:flex;align-items:flex-start;justify-content:space-between;background:linear-gradient(180deg,rgba(3,3,7,.92) 0%,transparent 100%);pointer-events:none}
+#header{position:fixed;top:0;left:0;right:0;z-index:10;padding:14px 18px;display:flex;align-items:center;justify-content:space-between;background:rgba(14,15,19,0.35);backdrop-filter:blur(16px) saturate(1.2);-webkit-backdrop-filter:blur(16px) saturate(1.2);border-bottom:1px solid rgba(45,212,168,0.08);pointer-events:none}
 #logo{display:flex;align-items:center;gap:10px}
 #pulse{width:6px;height:6px;border-radius:50%;background:#2DD4A8;box-shadow:0 0 8px #2DD4A8;animation:blink 2s ease-in-out infinite;flex-shrink:0}
 @keyframes blink{0%,100%{opacity:1}50%{opacity:.2}}
@@ -704,6 +704,10 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
 #transcript::-webkit-scrollbar-track{background:transparent}
 #transcript::-webkit-scrollbar-thumb{background:rgba(45,212,168,.2);border-radius:2px}
 .tmsg{font-size:13px;line-height:1.65;font-weight:300;word-wrap:break-word;overflow-wrap:break-word}
+.tmsg.orion{position:relative;background:rgba(22,23,29,0.55);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid rgba(255,255,255,0.05);border-radius:12px;padding:14px 16px 14px 18px;overflow:hidden}
+.tmsg.orion::before{content:'';position:absolute;top:0;left:0;width:3px;height:100%;background:linear-gradient(180deg,#2DD4A8,rgba(45,212,168,0.2))}
+.tmsg.you{text-align:right;color:#c9a86a;padding:4px 2px}
+.tmsg.search{opacity:.6;font-size:11px;padding:2px}
 .tmsg.orion{color:#6ecfdf;padding-left:10px;border-left:1px solid #2DD4A825}
 .tmsg.user{color:#9a7830;text-align:right;padding-right:10px;border-right:1px solid #f0a50025}
 .tmsg.search{color:#1a3a45;font-size:10px;font-style:italic}
@@ -1084,7 +1088,20 @@ function draw() {
   curG += (tgtG-curG)*0.05;
   curB += (tgtB-curB)*0.05;
   var cr=Math.round(curR), cg=Math.round(curG), cb=Math.round(curB);
-  speakAmp += (speakTgt - speakAmp) * 0.06;
+  // Read real audio amplitude when an agent is speaking through the analyser
+  if (orbAnalyser && currentSource) {
+    orbAnalyser.getByteFrequencyData(orbAnalyserData);
+    var sum = 0;
+    for (var ai=0; ai<orbAnalyserData.length; ai++) sum += orbAnalyserData[ai];
+    var avg = sum / orbAnalyserData.length / 255;  // 0..1
+    voiceLevel += (avg * 2.2 - voiceLevel) * 0.3;   // smooth, amplified
+    voiceLevel = Math.max(0, Math.min(1.4, voiceLevel));
+  } else {
+    voiceLevel += (0 - voiceLevel) * 0.1;
+  }
+  // Blend timer-based speakTgt with real voice level - real audio takes over when present
+  var ampTarget = Math.max(speakTgt * 0.6, voiceLevel);
+  speakAmp += (ampTarget - speakAmp) * 0.12;
 
   // Rotate
   rotY += 0.003;
@@ -1300,6 +1317,7 @@ var audioQueue = [];
 var audioPlaying = false;
 
 var audioCtx = null;
+var currentSource=null, orbAnalyser=null, orbAnalyserData=null, voiceLevel=0;
 
 function unlockAudio() {
   // Always ensure AudioContext exists and is running (safe to call repeatedly)
@@ -1330,6 +1348,23 @@ function unlockAudio() {
 }
 document.addEventListener('touchstart', unlockAudio, {once:true});
 document.addEventListener('click', unlockAudio, {once:true});
+
+function stopAllAudio() {
+  // Stop browser speech synthesis
+  try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch(e){}
+  // Stop any playing AudioContext buffer source
+  try { if (currentSource) { currentSource.onended=null; currentSource.stop(); currentSource=null; } } catch(e){}
+  // Stop HTML audio
+  try { silEl.pause(); silEl.src=''; } catch(e){}
+  // Clear the queue and reset
+  audioQueue = [];
+  audioPlaying = false;
+  // Resume AudioContext for next use
+  if (audioCtx && audioCtx.state === 'suspended') { try { audioCtx.resume(); } catch(e){} }
+  setState('idle');
+  var sb = document.getElementById('speaking-bar');
+  if (sb) sb.style.display = 'none';
+}
 
 function playNext() {
   if (!audioQueue.length) {
@@ -1362,11 +1397,19 @@ function playNext() {
     audioCtx.decodeAudioData(item.bytes.slice(0), function(buffer) {
       var source = audioCtx.createBufferSource();
       source.buffer = buffer;
-      source.connect(audioCtx.destination);
-      source.onended = function() { setTimeout(playNext, 350); };
+      // UPGRADE 5: voice-reactive orb - route audio through an analyser
+      // so the orb brightness follows the actual amplitude of the speech.
+      if (!orbAnalyser) {
+        orbAnalyser = audioCtx.createAnalyser();
+        orbAnalyser.fftSize = 256;
+        orbAnalyserData = new Uint8Array(orbAnalyser.frequencyBinCount);
+        orbAnalyser.connect(audioCtx.destination);
+      }
+      source.connect(orbAnalyser);
+      currentSource = source;
+      source.onended = function() { currentSource=null; setTimeout(playNext, 350); };
       source.start(0);
     }, function(e) {
-      // Decode failed - fall back to HTML audio
       console.warn('decodeAudioData failed:', e);
       playWithHtmlAudio(item.bytes);
     });
@@ -1507,10 +1550,8 @@ document.getElementById('mic').addEventListener('click', function(){
   if(isRecording){
     var t=accTx.trim(); stopRec(); if(t) sendMsg(t);
   } else {
-    silEl.pause(); silEl.src='';
-    audioQueue=[]; audioPlaying=false;
-    setState('idle');
-    document.getElementById('speaking-bar').style.display='none';
+    // INTERRUPT: kill any agent currently speaking the moment you tap to talk
+    stopAllAudio();
     accTx=''; finalTx='';
     if(rec){
       try { rec.start(); }
@@ -2045,9 +2086,31 @@ def session_open():
 
         context = "\n\n".join(context_parts) if context_parts else ""
 
+        # Detect morning briefing opportunity - new day + gap since last session
+        now = datetime.utcnow()
+        hour = now.hour
+        last_seen_str = mem.get("last_session_time","")
+        is_new_day = False
+        hours_gap = 999
+        if last_seen_str:
+            try:
+                last_seen = datetime.fromisoformat(last_seen_str)
+                hours_gap = (now - last_seen).total_seconds() / 3600
+                is_new_day = last_seen.date() != now.date()
+            except: pass
+        mem["last_session_time"] = now.isoformat()
+        # Morning = first session of a new day, or 6+ hours since last visit
+        is_morning_briefing = (is_new_day or hours_gap >= 6) and sc > 0
+
         if sc == 0:
             opening_instruction = """This is the very first session. Marcus should open with a brief, warm but direct welcome.
 He introduces himself and says who else is on the board. Keep it under 3 sentences. No corporate language."""
+        elif is_morning_briefing:
+            opening_instruction = """The owner has just opened Orion for the first time today - this is a MORNING BRIEFING.
+The most relevant board member (or Marcus as chair) delivers a proper briefing: what happened since the owner was last here,
+what the board has been tracking, any overnight platform events, and the single most important thing to focus on today.
+Pull real data with query_platform_data if numbers matter. Be specific and useful - this is the daily catch-up a real
+chief of staff would give. 3-4 sentences, can be 2 agents if genuinely warranted. Lead with what matters most."""
         elif context:
             opening_instruction = """The owner has just opened Orion. Based on the briefing and events below, 
 the most relevant board member opens the session proactively with what they most need to flag.
