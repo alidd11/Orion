@@ -668,6 +668,7 @@ The JSON format:
 {"turns": [{"agent": "atlas", "text": "...", "confidence": "high"}, {"agent": "scout", "text": "...", "confidence": "medium"}]}
 
 Each agent's full response goes inside their "text" field. Multiple agents = multiple objects in the turns array. Do NOT concatenate agents into one text field. Do NOT put JSON inside a text field.
+KEEP EACH TURN TIGHT: aim for 2-4 sentences per agent, 6 maximum even for a briefing. Spoken word - the owner is listening, not reading an essay. If you have a lot to say, say the most important thing well rather than everything at length. Long rambling turns get cut off mid-sentence.
 
 CONFIDENCE LEVELS - mandatory on every turn:
 - "high": agent is certain, has data or direct knowledge
@@ -2327,18 +2328,28 @@ def parse_turns(raw):
                 return _clean_turns(turns)
         except: pass
 
-    # Last resort: try to find individual {"agent":..., "text":...} objects
-    agent_objs = _re.findall(r'\{\s*"agent"\s*:\s*"(\w+)"\s*,\s*"text"\s*:\s*"((?:[^"\\]|\\.)*)"', cr)
-    if agent_objs:
-        result = []
-        for agent, text in agent_objs:
-            clean_text = text.replace('\\"', '"').replace('\\n', ' ')
-            result.append({"agent": agent, "text": clean_text, "confidence": "medium"})
-        if result:
-            return result
+    # Salvage individual agent objects, INCLUDING a truncated final one.
+    # This handles responses cut off by max_tokens mid-stream.
+    result = []
+    for m in _re.finditer(r'\{\s*"agent"\s*:\s*"(\w+)"\s*,\s*"text"\s*:\s*"((?:[^"\\]|\\.)*)"', cr):
+        agent, text = m.group(1), m.group(2)
+        clean_text = text.replace('\\"', '"').replace('\\n', ' ').strip()
+        result.append({"agent": agent, "text": clean_text, "confidence": "medium"})
+    # Check for a trailing TRUNCATED object whose text was never closed
+    trunc = _re.search(r'\{\s*"agent"\s*:\s*"(\w+)"\s*,\s*"text"\s*:\s*"((?:[^"\\]|\\.)*)$', cr)
+    if trunc:
+        agent, text = trunc.group(1), trunc.group(2)
+        cleaned = text.replace('\\"', '"').replace('\\n', ' ').strip()
+        if cleaned and (not result or result[-1]["text"][:30] != cleaned[:30]):
+            result.append({"agent": agent, "text": cleaned, "confidence": "low"})
+    if result:
+        return _clean_turns(result)
 
-    # Complete failure - return raw text but strip any visible JSON fragments
-    clean = _re.sub(r'\{"turns".*', '', cr, flags=_re.DOTALL).strip()
+    # Total failure - strip JSON scaffolding so no raw JSON ever shows to the user
+    clean = _re.sub(r'^\s*\{?\s*"turns"\s*:\s*\[?', '', cr)
+    clean = _re.sub(r'"?\s*,?\s*"confidence"\s*:\s*"\w+"\s*\}?', '', clean)
+    clean = _re.sub(r'\{?\s*"agent"\s*:\s*"\w+"\s*,\s*"text"\s*:\s*"', ' ', clean)
+    clean = clean.replace('\\"', '"').replace('\\n', ' ').strip()
     if not clean:
         clean = cr
     return [{"agent":"orion","text":clean,"confidence":"low"}]
@@ -2467,7 +2478,7 @@ def chat_api():
 
         while True:
             resp = client.messages.create(
-                    model=chosen_model, max_tokens=1200,
+                    model=chosen_model, max_tokens=2000,
                     system=make_cached_system(sysp),
                     tools=TOOLS,
                     messages=make_cached_messages(msgs),
