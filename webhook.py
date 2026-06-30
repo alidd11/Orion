@@ -843,25 +843,29 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
 .tmsg.user{color:#9a7830;text-align:right;padding-right:10px;border-right:1px solid #f0a50025}
 .tmsg.search{color:#1a3a45;font-size:10px;font-style:italic}
 .tmeta{font-size:8px;letter-spacing:.12em;text-transform:uppercase;opacity:.28;margin-bottom:4px;display:block}
-#bottom{position:fixed;bottom:0;left:0;right:0;z-index:10;background:linear-gradient(0deg,rgba(3,3,7,.99) 70%,rgba(3,3,7,.7) 85%,transparent 100%);padding:0 0 28px}
+#bottom{position:fixed;bottom:0;left:0;right:0;z-index:10;background:linear-gradient(0deg,rgba(14,15,19,.98) 60%,rgba(14,15,19,.85) 80%,transparent 100%);padding:0 0 30px}
 #speaking-bar{display:none}
-#controls{display:flex;align-items:center;justify-content:center;gap:20px;padding:6px 0 0}
-#mic{position:relative;width:60px;height:60px;border-radius:50%;border:1px solid rgba(45,212,168,.3);background:rgba(45,212,168,.06);color:#2DD4A8;font-size:22px;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0;transition:all .3s;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+#controls{display:flex;align-items:center;justify-content:center;gap:28px;padding:8px 0 0}
+#mic{position:relative;width:72px;height:72px;border-radius:50%;border:1.5px solid rgba(45,212,168,.5);background:radial-gradient(circle at 50% 40%,rgba(45,212,168,.18),rgba(45,212,168,.05));color:#2DD4A8;font-size:28px;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0;box-shadow:0 0 20px rgba(45,212,168,.25),inset 0 0 12px rgba(45,212,168,.1);transition:all .3s cubic-bezier(0.16,1,0.3,1);-webkit-tap-highlight-color:transparent;touch-action:manipulation}
 #mic.recording{border-color:#2DD4A8;background:rgba(45,212,168,.12);box-shadow:0 0 24px rgba(45,212,168,.5)}
 #mic.recording::after{content:'';position:absolute;inset:-2px;border-radius:50%;border:2px solid rgba(45,212,168,.6);animation:micpulse 1.4s cubic-bezier(0.16,1,0.3,1) infinite}
 @keyframes micpulse{0%{transform:scale(1);opacity:.8}100%{transform:scale(1.35);opacity:0}}
+#mic:active{transform:scale(0.94)}
 #mic.recording{border-color:rgba(239,68,68,.65);background:rgba(239,68,68,.1);color:#ef4444;animation:mpulse 1s ease-in-out infinite}
 @keyframes mpulse{0%{box-shadow:0 0 0 0 rgba(239,68,68,.35)}70%{box-shadow:0 0 0 14px rgba(239,68,68,0)}100%{box-shadow:0 0 0 0 rgba(239,68,68,0)}}
-#kb-btn{width:34px;height:34px;border-radius:50%;border:1px solid rgba(45,212,168,.1);background:transparent;color:#1a3545;font-size:14px;cursor:pointer;display:flex;align-items:center;justify-content:center;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+#kb-btn:active{transform:scale(0.9)}
+#kb-btn{width:40px;height:40px;border-radius:50%;border:1px solid rgba(45,212,168,.18);background:rgba(45,212,168,.03);color:rgba(45,212,168,.45);font-size:16px;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:all .3s cubic-bezier(0.16,1,0.3,1);-webkit-tap-highlight-color:transparent;touch-action:manipulation}
 #kb-btn.on{color:#2DD4A8;border-color:rgba(45,212,168,.35);background:rgba(45,212,168,.05)}
 #text-row{display:none;gap:8px;align-items:center;padding:8px 18px 0}
 #text-row.show{display:flex}
-#inp{flex:1;background:rgba(255,255,255,.025);border:1px solid rgba(45,212,168,.1);border-radius:22px;color:#7a9b95;padding:10px 16px;font-size:12px;font-family:'Inter',sans-serif;font-weight:300;outline:none}
+#inp:focus{border-color:rgba(45,212,168,.5)}
+#inp{flex:1;background:rgba(22,23,29,.55);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid rgba(45,212,168,.18);border-radius:24px;color:#cfe8e0;padding:13px 18px;font-size:13px;font-family:'Inter',sans-serif;font-weight:300;outline:none;transition:border-color .3s cubic-bezier(0.16,1,0.3,1)}
 #inp:focus{border-color:rgba(45,212,168,.26)}
 #inp::placeholder{color:#192e38}
-#snd{padding:10px 16px;border-radius:22px;border:1px solid rgba(45,212,168,.18);background:rgba(45,212,168,.05);color:#2DD4A8;font-size:10px;letter-spacing:.12em;cursor:pointer;font-weight:300;text-transform:uppercase;-webkit-tap-highlight-color:transparent}
+#snd:active{transform:scale(0.95)}
+#snd{padding:13px 20px;border-radius:24px;border:1px solid rgba(45,212,168,.35);background:rgba(45,212,168,.1);color:#2DD4A8;font-size:10px;letter-spacing:.15em;cursor:pointer;font-weight:400;text-transform:uppercase;transition:all .3s cubic-bezier(0.16,1,0.3,1);-webkit-tap-highlight-color:transparent}
 #snd:disabled{opacity:.2}
-#hint{text-align:center;font-size:8px;letter-spacing:.15em;color:#0d1e26;text-transform:uppercase;margin-top:6px}
+#hint{text-align:center;font-size:10px;letter-spacing:.2em;color:rgba(45,212,168,.45);text-transform:uppercase;margin-top:14px;font-weight:300}
 </style>
 </head>
 <body>
@@ -898,9 +902,9 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
   <div id="controls">
     <button id="kb-btn">&#9000;</button>
     <button id="mic">&#127908;</button>
-    <div style="width:34px"></div>
+    <div style="width:40px"></div>
   </div>
-  <div id="hint">Tap mic &nbsp;|&nbsp; Say &ldquo;Hey Orion&rdquo;</div>
+  <div id="hint">Tap to speak with your board</div>
 </div>
 
 <script>
@@ -1671,7 +1675,7 @@ function stopRec(){
   if(rec&&rec.abort) try{rec.abort();}catch(e){}
   document.getElementById('mic').classList.remove('recording');
   document.getElementById('mic').innerHTML='&#127908;';
-  centreLabel.textContent='Say \u201cHey Orion\u201d';
+  centreLabel.textContent='Listening';
   if(!hasMessages){centreLabel.style.opacity='1';hintEl.style.opacity='1';}
   if(STATE==='listening') setState('idle');
   finalTx=''; accTx='';
@@ -1779,7 +1783,7 @@ setState('idle');
       });
       // Hint that tapping unlocks voice
       var hint = document.getElementById('hint');
-      if (hint) hint.textContent = 'TAP MIC TO ENABLE VOICE';
+      if (hint) hint.textContent = 'VOICE ENABLED \u00b7 TAP TO SPEAK';
     }).catch(function(e) {
       console.log('Session open skipped:', e);
     });
