@@ -1106,6 +1106,8 @@ var rotY = 0, rotX = 0.18;
 var speakAmp = 0;    // 0=silent, 1=full wave - lerped smoothly
 var speakTgt = 0;
 var tgtRotY = 0;
+// Voice-reactive orb + audio playback state (used by draw and playNext)
+var currentSource = null, orbAnalyser = null, orbAnalyserData = null, voiceLevel = 0;
 
 // ── Stars ─────────────────────────────────────────────────────────────────────
 var STARS = [];
@@ -1397,7 +1399,6 @@ var audioQueue = [];
 var audioPlaying = false;
 
 var audioCtx = null;
-var currentSource=null, orbAnalyser=null, orbAnalyserData=null, voiceLevel=0;
 
 function unlockAudio() {
   // Always ensure AudioContext exists and is running (safe to call repeatedly)
