@@ -26,6 +26,38 @@ ORION_WEBHOOK_SECRET  = os.environ.get("ORION_WEBHOOK_SECRET", "")  # for outbou
 SUPABASE_URL          = os.environ.get("SUPABASE_URL", "")
 SUPABASE_KEY          = os.environ.get("SUPABASE_SERVICE_KEY", "")
 
+# EclipseRBLX platform connection (second company)
+ECLIPSE_INBOUND_URL    = os.environ.get("ECLIPSE_INBOUND_URL", "")
+ECLIPSE_WEBHOOK_SECRET = os.environ.get("ECLIPSE_WEBHOOK_SECRET", "")
+
+# ─────────────────────────────────────────────────────────────────────────────
+# HOLDING COMPANY STRUCTURE
+# Orion is the group chairman. Each business below is its own board with its own
+# platform connection and memory namespace. Add a new business = add an entry.
+# ─────────────────────────────────────────────────────────────────────────────
+COMPANIES = {
+    "directorder": {
+        "id": "directorder",
+        "name": "DirectOrder",
+        "tagline": "Zero-commission food ordering, London",
+        "inbound_url": LOVABLE_INBOUND_URL,
+        "webhook_secret": ORION_WEBHOOK_SECRET,
+        "memory_row": "main",   # existing DirectOrder memory row - unchanged
+    },
+    "eclipse": {
+        "id": "eclipse",
+        "name": "EclipseRBLX",
+        "tagline": "Roblox asset marketplace - buy and sell game assets",
+        "inbound_url": ECLIPSE_INBOUND_URL,
+        "webhook_secret": ECLIPSE_WEBHOOK_SECRET,
+        "memory_row": "eclipse",
+    },
+}
+DEFAULT_COMPANY = "directorder"
+
+def get_company(company_id):
+    return COMPANIES.get(company_id, COMPANIES[DEFAULT_COMPANY])
+
 # Microsoft Edge neural voices (free, realistic) - one distinct UK voice per agent.
 # Matched to each agent's gender and personality.
 EDGE_VOICES = {
@@ -192,13 +224,22 @@ MEMORY_PATH  = Path("/tmp/orion_memory.json")
 MEMORY_TABLE = "orion_memory"
 MEMORY_ROW_ID = "main"
 
-def load_memory():
+def _mem_row_for(company):
+    # Each company gets its own memory row; group chairman uses "group".
+    if company is None:
+        return MEMORY_ROW_ID  # legacy default = DirectOrder "main"
+    if company == "group":
+        return "group"
+    return get_company(company).get("memory_row", MEMORY_ROW_ID)
+
+def load_memory(company=None):
+    row_id = _mem_row_for(company)
     if SUPABASE_URL and SUPABASE_KEY:
         try:
             r = requests.get(
                 SUPABASE_URL+"/rest/v1/"+MEMORY_TABLE,
                 headers={"apikey":SUPABASE_KEY,"Authorization":"Bearer "+SUPABASE_KEY},
-                params={"id":"eq."+MEMORY_ROW_ID,"select":"data"}, timeout=5)
+                params={"id":"eq."+row_id,"select":"data"}, timeout=5)
             if r.ok:
                 rows = r.json()
                 if rows:
@@ -206,14 +247,16 @@ def load_memory():
         except Exception as e:
             logger.warning("Supabase load failed: %s", e)
     try:
-        if MEMORY_PATH.exists():
-            return json.loads(MEMORY_PATH.read_text())
+        path = MEMORY_PATH if row_id == MEMORY_ROW_ID else MEMORY_PATH.with_name("orion_memory_"+row_id+".json")
+        if path.exists():
+            return json.loads(path.read_text())
     except: pass
     return {"history":[],"facts":[],"session_count":0}
 
-def save_memory(mem):
-    mem["history"] = mem["history"][-40:]
-    mem["facts"]   = mem["facts"][-60:]
+def save_memory(mem, company=None):
+    row_id = _mem_row_for(company)
+    mem["history"] = mem.get("history",[])[-40:]
+    mem["facts"]   = mem.get("facts",[])[-60:]
     mem["updated"] = datetime.utcnow().isoformat()
     if SUPABASE_URL and SUPABASE_KEY:
         try:
@@ -221,11 +264,12 @@ def save_memory(mem):
                 SUPABASE_URL+"/rest/v1/"+MEMORY_TABLE,
                 headers={"apikey":SUPABASE_KEY,"Authorization":"Bearer "+SUPABASE_KEY,
                          "Content-Type":"application/json","Prefer":"resolution=merge-duplicates"},
-                json={"id":MEMORY_ROW_ID,"data":mem}, timeout=5)
+                json={"id":row_id,"data":mem}, timeout=5)
         except Exception as e:
             logger.warning("Supabase save failed: %s", e)
     try:
-        MEMORY_PATH.write_text(json.dumps(mem, indent=2))
+        path = MEMORY_PATH if row_id == MEMORY_ROW_ID else MEMORY_PATH.with_name("orion_memory_"+row_id+".json")
+        path.write_text(json.dumps(mem, indent=2))
     except: pass
 
 AGENT_SIGNALS = {
