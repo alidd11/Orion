@@ -1497,7 +1497,7 @@ if (rec) {
   rec.onstart = function(){
     isRecording=true; accTx=''; finalTx='';
     document.getElementById('mic').classList.add('recording');
-    document.getElementById('mic').textContent='\u23f9';
+    document.getElementById('mic').innerHTML='&#9209;';
     setState('listening');
   };
   rec.onresult = function(e){
@@ -1538,7 +1538,7 @@ function stopRec(){
   isRecording=false; clearTimeout(silTimer);
   if(rec&&rec.abort) try{rec.abort();}catch(e){}
   document.getElementById('mic').classList.remove('recording');
-  document.getElementById('mic').textContent='&#127908;';
+  document.getElementById('mic').innerHTML='&#127908;';
   centreLabel.textContent='Say \u201cHey Orion\u201d';
   if(!hasMessages){centreLabel.style.opacity='1';hintEl.style.opacity='1';}
   if(STATE==='listening') setState('idle');
