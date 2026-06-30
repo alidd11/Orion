@@ -1036,6 +1036,19 @@ for (var s=0; s<200; s++) {
   });
 }
 
+// Particle wisps that drift across the orb surface (Trillion-style energy motes)
+var WISPS = [];
+for (var w=0; w<40; w++) {
+  WISPS.push({
+    lat: (Math.random()-0.5) * Math.PI,
+    lon: Math.random() * Math.PI * 2,
+    speed: (0.002 + Math.random()*0.006) * (Math.random()<0.5?1:-1),
+    size: 0.8 + Math.random()*1.8,
+    phase: Math.random()*Math.PI*2,
+    drift: 0.0005 + Math.random()*0.001
+  });
+}
+
 // ── 3D projection ─────────────────────────────────────────────────────────────
 function project(v, wave) {
   // Optional speaking wave deformation
@@ -1079,20 +1092,12 @@ function draw() {
   if (STATE === 'processing')  rotY += 0.010;
   if (STATE === 'speaking')    rotY += 0.006;
 
-  // Background
+  // Background - solid base (NOT additive)
+  ctx.globalCompositeOperation = 'source-over';
   ctx.fillStyle = '#0E0F13';
   ctx.fillRect(0, 0, W, H);
 
-  // Nebula glow behind orb
-  var bloomPulse = 1 + speakAmp * (1.2 + 0.6 * Math.sin(t * 9));
-  var ng = ctx.createRadialGradient(CX, CY, 0, CX, CY, R*1.6);
-  ng.addColorStop(0, 'rgba('+cr+','+cg+','+cb+','+(0.07*bloomPulse)+')');
-  ng.addColorStop(0.5,'rgba('+cr+','+cg+','+cb+','+(0.03*bloomPulse)+')');
-  ng.addColorStop(1, 'transparent');
-  ctx.fillStyle = ng;
-  ctx.fillRect(0, 0, W, H);
-
-  // Stars
+  // Stars (normal blending, behind everything)
   STARS.forEach(function(s) {
     var o = s.o + Math.sin(t*s.sp*60+s.ph)*0.2;
     ctx.fillStyle = 'rgba(180,220,255,'+(Math.max(0,Math.min(1,o)))+')';
@@ -1100,6 +1105,25 @@ function draw() {
     ctx.arc(s.x*W, s.y*H, s.r, 0, Math.PI*2);
     ctx.fill();
   });
+
+  // ═══ FROM HERE ON: ADDITIVE BLENDING for luminous glow ═══
+  // This is the key to the Trillion look - overlapping light ADDS UP and blooms.
+  ctx.globalCompositeOperation = 'lighter';
+
+  // Multi-layer atmospheric bloom behind orb (3 stacked gradients = volumetric glow)
+  var bloomPulse = 1 + speakAmp * (1.0 + 0.6 * Math.sin(t * 9));
+  var idlePulse = 0.85 + 0.15 * Math.sin(t * 1.5);  // gentle breathing
+  function bloomLayer(radius, intensity) {
+    var g = ctx.createRadialGradient(CX, CY, 0, CX, CY, radius);
+    g.addColorStop(0,   'rgba('+cr+','+cg+','+cb+','+(intensity*bloomPulse*idlePulse)+')');
+    g.addColorStop(0.4, 'rgba('+cr+','+cg+','+cb+','+(intensity*0.5*bloomPulse*idlePulse)+')');
+    g.addColorStop(1,   'transparent');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+  }
+  bloomLayer(R*2.2, 0.04);   // wide soft halo
+  bloomLayer(R*1.5, 0.05);   // medium
+  bloomLayer(R*0.9, 0.06);   // tight core bloom
 
   // Project all vertices - with wave deformation when speaking
   var projected = VERTS.map(function(v) { return project(v, true); });
@@ -1111,68 +1135,98 @@ function draw() {
   });
   edgesWithZ.sort(function(a,b){return a.z-b.z});
 
-  // Draw edges - back half dimmer, front half brighter
+  // Draw edges - additive, depth-lit. Front edges glow brighter and stack.
   edgesWithZ.forEach(function(item) {
     var pa = projected[item.e[0]];
     var pb = projected[item.e[1]];
     var depth = (item.z + 1) / 2; // 0=back, 1=front
     var alpha = STATE === 'idle'
-      ? 0.06 + depth * 0.18
-      : 0.08 + depth * 0.25;
+      ? 0.03 + depth * 0.10
+      : 0.04 + depth * 0.14;
+    alpha *= (0.8 + 0.2*idlePulse);
     ctx.strokeStyle = 'rgba('+cr+','+cg+','+cb+','+alpha+')';
-    ctx.lineWidth = 0.5 + depth * 0.5;
+    ctx.lineWidth = 0.4 + depth * 0.7;
     ctx.beginPath();
     ctx.moveTo(pa.x, pa.y);
     ctx.lineTo(pb.x, pb.y);
     ctx.stroke();
   });
 
-  // Draw network nodes (bright dots at vertices)
+  // Particle wisps drifting on the sphere surface - bright additive motes
+  WISPS.forEach(function(wp) {
+    wp.lon += wp.speed;
+    wp.lat += Math.sin(t*0.5 + wp.phase) * wp.drift;
+    var vx = Math.cos(wp.lat)*Math.cos(wp.lon);
+    var vy = Math.sin(wp.lat);
+    var vz = Math.cos(wp.lat)*Math.sin(wp.lon);
+    var p = project([vx, vy, vz], true);
+    if (p.z < -0.2) return;
+    var depth = (p.z + 1) / 2;
+    var flick = 0.5 + 0.5*Math.sin(t*3 + wp.phase);
+    var wr = wp.size * (0.6 + depth*0.8) * (1 + speakAmp*0.6);
+    var wa = (0.15 + depth*0.35) * flick * (1 + speakAmp);
+    var wg = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, wr*4);
+    wg.addColorStop(0, 'rgba('+cr+','+cg+','+cb+','+wa+')');
+    wg.addColorStop(1, 'transparent');
+    ctx.fillStyle = wg;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, wr*4, 0, Math.PI*2);
+    ctx.fill();
+  });
+
+  // Network nodes - bright additive points with glow halos
   NODE_VERTS.forEach(function(idx) {
     var p = projected[idx];
-    if (p.z < -0.1) return; // skip back-facing
+    if (p.z < -0.1) return;
     var depth = (p.z + 1) / 2;
-    var nodeR = 1.5 + depth * 1.5;
-    var alpha = 0.3 + depth * 0.6;
-    // Glow
-    var grd = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, nodeR*3);
-    grd.addColorStop(0, 'rgba('+cr+','+cg+','+cb+','+(alpha*0.6)+')');
+    var nodeR = 1.3 + depth * 1.4;
+    var alpha = 0.25 + depth * 0.5;
+    var grd = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, nodeR*4);
+    grd.addColorStop(0, 'rgba('+cr+','+cg+','+cb+','+(alpha*0.5)+')');
     grd.addColorStop(1, 'transparent');
     ctx.fillStyle = grd;
     ctx.beginPath();
-    ctx.arc(p.x, p.y, nodeR*3, 0, Math.PI*2);
+    ctx.arc(p.x, p.y, nodeR*4, 0, Math.PI*2);
     ctx.fill();
-    // Dot
-    ctx.fillStyle = 'rgba('+cr+','+cg+','+cb+','+alpha+')';
+    ctx.fillStyle = 'rgba('+Math.min(255,cr+60)+','+Math.min(255,cg+60)+','+Math.min(255,cb+60)+','+alpha+')';
     ctx.beginPath();
     ctx.arc(p.x, p.y, nodeR, 0, Math.PI*2);
     ctx.fill();
   });
 
-  // Orb inner glow
-  // Brightness pulses with the speaking wave - orb glows when it talks
-  var glowPulse = 1 + speakAmp * (1.5 + 0.8 * Math.sin(t * 9));
+  // Orb inner core glow - the bright centre, pulses when speaking
+  var glowPulse = 1 + speakAmp * (1.3 + 0.7 * Math.sin(t * 9));
   var ig = ctx.createRadialGradient(CX, CY-R*0.1, 0, CX, CY, R);
-  ig.addColorStop(0, 'rgba('+cr+','+cg+','+cb+','+(0.06*glowPulse)+')');
-  ig.addColorStop(0.5,'rgba('+cr+','+cg+','+cb+','+(0.03*glowPulse)+')');
+  ig.addColorStop(0,   'rgba('+cr+','+cg+','+cb+','+(0.05*glowPulse*idlePulse)+')');
+  ig.addColorStop(0.5, 'rgba('+cr+','+cg+','+cb+','+(0.025*glowPulse)+')');
   ig.addColorStop(1, 'transparent');
   ctx.fillStyle = ig;
   ctx.beginPath();
   ctx.arc(CX, CY, R, 0, Math.PI*2);
   ctx.fill();
 
-  // Agent dots orbiting on sphere surface
+  // Bright hot core point
+  var coreR = R * (0.04 + speakAmp*0.03);
+  var coreG = ctx.createRadialGradient(CX, CY, 0, CX, CY, coreR*6);
+  var coreA = 0.25 + speakAmp*0.4;
+  coreG.addColorStop(0, 'rgba('+Math.min(255,cr+100)+','+Math.min(255,cg+100)+','+Math.min(255,cb+100)+','+coreA+')');
+  coreG.addColorStop(1, 'transparent');
+  ctx.fillStyle = coreG;
+  ctx.beginPath();
+  ctx.arc(CX, CY, coreR*6, 0, Math.PI*2);
+  ctx.fill();
+
+  // Agent dots orbiting on sphere surface (additive glow)
   AGENTS.forEach(function(ag, i) {
     agentAngles[i] += agentSpeeds[i] * 0.003;
     var a = agentAngles[i];
-    // Position on sphere surface
     var lat = ag.lat;
     var lon = a;
     var vx = Math.cos(lat)*Math.cos(lon);
     var vy = Math.sin(lat);
     var vz = Math.cos(lat)*Math.sin(lon);
     var p = project([vx, vy, vz]);
-    if (p.z < 0) return; // behind sphere
+    if (p.z < 0) return;
 
     var isActive = ag.id === activeAgent;
     var speaking = isActive && speakAmp > 0.01;
@@ -1182,7 +1236,6 @@ function draw() {
     var glowMul = 0.5;
 
     if (isActive) {
-      // Strong pulse, even stronger when actually speaking
       var pulseSpeed = speaking ? 9 : 5;
       var pulseSize  = speaking ? (2.5 + 2.5 * speakAmp) : 1.5;
       dotR += Math.sin(t*pulseSpeed) * pulseSize + (speaking ? 2 : 0);
@@ -1190,8 +1243,7 @@ function draw() {
       glowMul = speaking ? (0.9 + 0.5 * Math.sin(t*9)) : 0.6;
     }
 
-    // Glow - bigger and brighter when speaking
-    var glowR = speaking ? dotR*4.5 : dotR*3;
+    var glowR = speaking ? dotR*5 : dotR*3.5;
     var gg = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, glowR);
     gg.addColorStop(0, 'rgba('+col[0]+','+col[1]+','+col[2]+','+(alpha*glowMul)+')');
     gg.addColorStop(1, 'transparent');
@@ -1200,14 +1252,14 @@ function draw() {
     ctx.arc(p.x, p.y, glowR, 0, Math.PI*2);
     ctx.fill();
 
-    // Dot
-    ctx.fillStyle = 'rgba('+col[0]+','+col[1]+','+col[2]+','+alpha+')';
+    // Bright dot core
+    ctx.fillStyle = 'rgba('+Math.min(255,col[0]+80)+','+Math.min(255,col[1]+80)+','+Math.min(255,col[2]+80)+','+alpha+')';
     ctx.beginPath();
     ctx.arc(p.x, p.y, dotR, 0, Math.PI*2);
     ctx.fill();
 
-    // Line from centre to agent - lights up bright when speaking
-    var lineAlpha = speaking ? (0.4 + 0.4 * Math.sin(t*9)) : 0.15;
+    // Connecting line - lights up when speaking
+    var lineAlpha = speaking ? (0.3 + 0.4 * Math.sin(t*9)) : 0.10;
     var lineWidth = speaking ? 1.5 : 0.5;
     ctx.strokeStyle = 'rgba('+col[0]+','+col[1]+','+col[2]+','+lineAlpha+')';
     ctx.lineWidth = lineWidth;
@@ -1215,9 +1267,22 @@ function draw() {
     ctx.moveTo(CX, CY);
     ctx.lineTo(p.x, p.y);
     ctx.stroke();
+  });
 
-    // Label
-    ctx.fillStyle = 'rgba('+col[0]+','+col[1]+','+col[2]+',0.6)';
+  // ═══ BACK TO NORMAL BLENDING for text labels (text should not glow-stack) ═══
+  ctx.globalCompositeOperation = 'source-over';
+  AGENTS.forEach(function(ag, i) {
+    var a = agentAngles[i];
+    var lat = ag.lat, lon = a;
+    var vx = Math.cos(lat)*Math.cos(lon);
+    var vy = Math.sin(lat);
+    var vz = Math.cos(lat)*Math.sin(lon);
+    var p = project([vx, vy, vz]);
+    if (p.z < 0) return;
+    var isActive = ag.id === activeAgent;
+    var col = ag.color;
+    var dotR = isActive ? 8 : 4;
+    ctx.fillStyle = 'rgba('+col[0]+','+col[1]+','+col[2]+','+(isActive?0.9:0.55)+')';
     ctx.font = '300 8px Inter,system-ui,sans-serif';
     ctx.letterSpacing = '0.1em';
     ctx.textAlign = 'center';
