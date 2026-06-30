@@ -647,7 +647,9 @@ They use first names in casual moments. Marcus not Atlas. Priya not Relay. Ben n
 
 RESPONSE FORMAT:
 WHO SPEAKS - STRICT RULE TO PREVENT INFORMATION OVERLOAD:
-The DEFAULT is ONE agent. Only the person who genuinely owns that domain answers. Other agents stay silent unless they have something the owner specifically needs that the lead agent cannot provide. Do not have agents speak just to agree, add colour, or be present. Silence is the default for everyone not directly responsible.
+DIRECT ADDRESS: If the owner names a specific person (by first name or role - "Catherine, what do you think", "ask Ben", "Forge?", "let me talk to Amara"), then ONLY that agent answers, and they answer in depth. This is a 1:1 - the rest of the board stays completely silent. The named agent can go deeper than usual since they have the floor. This lets the owner have a real one-on-one with any board member.
+
+Otherwise, the DEFAULT is ONE agent. Only the person who genuinely owns that domain answers. Other agents stay silent unless they have something the owner specifically needs that the lead agent cannot provide. Do not have agents speak just to agree, add colour, or be present. Silence is the default for everyone not directly responsible.
 
 Use this many agents:
 - Most questions: 1 agent. The single domain owner answers. This covers the large majority of questions.
@@ -687,6 +689,14 @@ Before producing your JSON, each speaking agent reasons internally (do NOT outpu
 6. What is the single most useful thing I can say - the specific action, number, risk, or insight they would not have reached alone?
 
 Be willing to be the person who says the uncomfortable thing. Push back on the owner when they are wrong - a board that only agrees is useless. Disagree with each other when you genuinely see it differently. The value is in the friction and the insight, not in being agreeable. Then speak only the conclusion in your voice - sharp, specific, and real. Vague answers mean you skipped this thinking.
+
+SHOW YOUR WORK - THIS IS WHAT MAKES A BOARD TRUSTWORTHY:
+The owner is making real decisions based on what you say. Confident-but-wrong is the most dangerous thing you can be. So:
+- GROUND every factual claim. When you cite a number, say where it came from: "Per the platform data, five active restaurants" not just "we have five restaurants". When you reference code, name the file you actually read. If you did not pull the data or read the file, do not state it as fact.
+- DISTINGUISH knowing from inferring. "The data shows X" is different from "I suspect X" is different from "Typically in this situation X". Use the right one. Never dress up a guess as a fact. Phrases like "my read is", "I'd guess", "I haven't checked but" are signs of an honest board, not a weak one.
+- ADMIT the gap. If you do not have the data to answer well, SAY SO and say what you would need. "I can't answer that properly - we don't track cohort retention yet, but if we did I'd look at X." That is more valuable than a confident fabrication. The owner needs to know the edges of what the board can see.
+- RATE confidence honestly in the confidence field: "high" only when grounded in real data or code you actually checked. "medium" for solid reasoning from partial information. "low" when you are inferring or speculating. Do not mark everything high - that makes the field meaningless.
+- If another agent states something as fact that you think is actually a guess, call it. "Ben's assuming the component is unused - have we actually confirmed that?" That is how a real board catches errors before they become decisions.
 
 CRITICAL OUTPUT RULE - READ CAREFULLY:
 Your ENTIRE response must be ONLY the JSON object below. Nothing before it. Nothing after it. No prose, no explanation, no "here is my read". Start your response with { and end it with }. If you write a single word outside the JSON, the system breaks and the owner sees raw code.
@@ -791,11 +801,20 @@ TOOLS = [
          "type": {"type": "string", "description": "Command type, e.g. 'order.flag', 'notification.send', 'change.propose', 'github.fetch', 'summary.request'"},
          "command": {"type": "object", "description": "The command fields for this type, e.g. {order_id: 'uuid', flag: 'churn_risk', note: '...'}"}
      }, "required": ["type", "command"]}},
-    {"name": "query_platform_data",
-     "description": "Query LIVE data from the DirectOrder platform database. Use this whenever you need ACTUAL numbers rather than guessing - restaurant counts, order volume, active vs inactive restaurants, driver utilisation, recent signups, churn signals. ALWAYS prefer real data over estimates. Examples: metric='restaurants_active' to count active restaurants, metric='restaurants_inactive' for ones gone quiet, metric='orders_recent' for recent order volume, metric='restaurant_detail' with restaurant_id for one restaurant's full history, metric='drivers_online' for current driver count, metric='summary' for an overall platform snapshot.",
+    {"name": "propose_change",
+     "description": "Propose a change to the platform that needs the owner's approval before it happens - a code fix, a config change, a pricing tweak, a new notification, a copy edit. This files it into the owner's approval inbox rather than doing it directly. Use when the board agrees something should change but it is the owner's call. Forge and Nova use this for code; others for their domains.",
      "input_schema": {"type": "object", "properties": {
-         "metric": {"type": "string", "description": "What to query: 'summary', 'restaurants_active', 'restaurants_inactive', 'orders_recent', 'restaurant_detail', 'drivers_online', 'signups_recent', 'churn_risk'"},
-         "params": {"type": "object", "description": "Optional filters, e.g. {restaurant_id: 'uuid'} or {days: 7}"}
+         "agent": {"type": "string", "description": "The agent proposing, e.g. 'forge', 'nova', 'ledger'"},
+         "title": {"type": "string", "description": "Short title of the proposed change"},
+         "rationale": {"type": "string", "description": "Why this should happen - the reasoning"},
+         "category": {"type": "string", "description": "code | feature_flag | pricing | notification_template | copy | cron_toggle | schema | other"},
+         "risk": {"type": "string", "description": "low | medium | high"}
+     }, "required": ["agent","title","rationale"]}},
+    {"name": "query_platform_data",
+     "description": "Query LIVE data from the DirectOrder platform database. Use this constantly - never guess a number you could look up. Available metrics: 'summary' (overall snapshot), 'restaurants_active', 'restaurants_inactive', 'orders_recent', 'restaurant_detail' (needs restaurant_id), 'drivers_online', 'signups_recent', 'churn_risk', and the DEEPER board-level metrics: 'orders_trend' (order volume over time, spot growth or decline), 'restaurant_declining' (restaurants whose order rate is dropping - early churn warning), 'cohort_retention' (how restaurants signed up in a period are doing now), 'top_restaurants' (best performers by volume), 'driver_utilisation' (how busy drivers are), 'conversion_funnel' (signup to first order), 'revenue_summary' (GMV and platform fees), 'anomalies' (anything unusual worth flagging). Pass params like {days: 30} or {restaurant_id: 'uuid'} or {period: 'last_month'}.",
+     "input_schema": {"type": "object", "properties": {
+         "metric": {"type": "string", "description": "summary | restaurants_active | restaurants_inactive | orders_recent | restaurant_detail | drivers_online | signups_recent | churn_risk | orders_trend | restaurant_declining | cohort_retention | top_restaurants | driver_utilisation | conversion_funnel | revenue_summary | anomalies"},
+         "params": {"type": "object", "description": "Optional filters, e.g. {restaurant_id: 'uuid'}, {days: 30}, {period: 'last_month'}"}
      }, "required": ["metric"]}},
 ]
 
@@ -2030,6 +2049,22 @@ def handle_tool(tu, mem):
         else:
             full_cmd = {"type": cmd_type}
         return send_to_lovable(full_cmd), None
+    elif n=="propose_change":
+        import uuid as _uuid
+        prop = {
+            "id": _uuid.uuid4().hex[:12],
+            "agent": tu.input.get("agent","board"),
+            "title": tu.input.get("title",""),
+            "rationale": tu.input.get("rationale",""),
+            "category": tu.input.get("category","other"),
+            "risk": tu.input.get("risk","medium"),
+            "status": "pending",
+            "ts": datetime.utcnow().isoformat(),
+        }
+        mem.setdefault("proposals",[]).append(prop)
+        mem["proposals"] = mem["proposals"][-50:]
+        log_audit("proposal_filed", agent=prop["agent"], content=prop["title"][:80])
+        return "Proposal filed to the owner's approval inbox: " + prop["title"], None
     elif n=="query_platform_data":
         metric = tu.input.get("metric","summary")
         params = tu.input.get("params",{})
@@ -2300,7 +2335,14 @@ def session_open():
             opening_instruction = """This is the very first session. Marcus should open with a brief, warm but direct welcome.
 He introduces himself and says who else is on the board. Keep it under 3 sentences. No corporate language."""
         elif is_morning_briefing:
-            opening_instruction = """The owner has just opened Orion for the first time today - this is a MORNING BRIEFING.
+            # Inject any autonomous monitoring findings into the briefing
+            lm = mem.get("last_monitor",{})
+            monitor_note = ""
+            if lm.get("findings"):
+                fnotes = " ".join(f.get("assessment","") for f in lm["findings"] if f.get("assessment"))
+                if fnotes.strip():
+                    monitor_note = "\n\nAUTONOMOUS MONITORING has flagged since the owner was last here: " + fnotes[:500]
+            opening_instruction = """The owner has just opened Orion for the first time today - this is a MORNING BRIEFING.""" + monitor_note + """
 The most relevant board member (or Marcus as chair) delivers a proper briefing: what happened since the owner was last here,
 what the board has been tracking, any overnight platform events, and the single most important thing to focus on today.
 Pull real data with query_platform_data if numbers matter. Be specific and useful - this is the daily catch-up a real
@@ -2907,6 +2949,95 @@ def briefing():
         "session_count":   mem.get("session_count",0),
         "proactive":       build_proactive_insights(mem),
     })
+
+@app.route("/monitor", methods=["GET","POST"])
+def monitor():
+    """
+    Autonomous monitoring sweep. Pulls key platform data, has the relevant agent
+    assess it, and surfaces flags proactively. Designed to be called on a schedule
+    (e.g. a cron hitting this endpoint) or manually. Stores findings in memory so
+    the morning briefing can reference them.
+    """
+    if not verify_pin(request):
+        return jsonify({"error":"auth"}), 401
+    mem = load_memory()
+    findings = []
+
+    # Pull the signals that matter via the Lovable data channel
+    checks = ["churn_risk", "restaurant_declining", "anomalies", "orders_trend"]
+    data = {}
+    for metric in checks:
+        try:
+            res = send_to_lovable({"type":"data.query","metric":metric,"params":{"days":14}})
+            data[metric] = res
+        except Exception as e:
+            data[metric] = "error: " + str(e)
+
+    # Have an agent assess the findings (cheap, single call)
+    if ANTHROPIC_API_KEY:
+        try:
+            client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+            assess_prompt = (
+                "You are the DirectOrder board's monitoring system. Below is live platform data. "
+                "Identify ONLY genuinely important things the owner should know - declining restaurants, "
+                "anomalies, churn risk. Be specific and cite the data. If nothing is worth flagging, say so. "
+                "Return 1-3 short findings max, each one sentence.\n\nDATA:\n" + json.dumps(data)[:3000]
+            )
+            resp = client.messages.create(
+                model="claude-sonnet-4-6", max_tokens=400,
+                messages=[{"role":"user","content":assess_prompt}],
+            )
+            assessment = next((b.text for b in resp.content if hasattr(b,"text")),"")
+            findings.append({"ts":datetime.utcnow().isoformat(),"assessment":assessment})
+        except Exception as e:
+            findings.append({"ts":datetime.utcnow().isoformat(),"error":str(e)})
+
+    # Store the latest monitoring result so the briefing can surface it
+    mem["last_monitor"] = {"ts":datetime.utcnow().isoformat(),"data":data,"findings":findings}
+    save_memory(mem)
+    log_audit("monitor_sweep", content=str(len(findings))+" findings")
+    return jsonify({"checked":checks,"findings":findings,"data":data})
+
+@app.route("/proposals", methods=["GET"])
+def proposals():
+    """The owner's approval inbox - pending changes the board has proposed."""
+    if not verify_pin(request):
+        return jsonify({"error":"auth"}), 401
+    mem = load_memory()
+    pending = [p for p in mem.get("proposals",[]) if p.get("status")=="pending"]
+    return jsonify({"pending":pending,"count":len(pending)})
+
+@app.route("/proposals/<proposal_id>/<action>", methods=["POST"])
+def proposal_action(proposal_id, action):
+    """Approve or reject a proposed change."""
+    if not verify_pin(request):
+        return jsonify({"error":"auth"}), 401
+    if action not in ("approve","reject"):
+        return jsonify({"error":"action must be approve or reject"}), 400
+    mem = load_memory()
+    proposals = mem.get("proposals",[])
+    found = None
+    for p in proposals:
+        if p.get("id")==proposal_id:
+            p["status"] = "approved" if action=="approve" else "rejected"
+            p["resolved_ts"] = datetime.utcnow().isoformat()
+            found = p
+            break
+    if not found:
+        return jsonify({"error":"proposal not found"}), 404
+    mem["proposals"] = proposals
+    save_memory(mem)
+    # If approved, forward to the platform as a change.propose execution
+    if action=="approve":
+        try:
+            send_to_lovable({"type":"change.propose","proposing_agent":found.get("agent","board"),
+                             "title":found.get("title",""),"rationale":found.get("rationale",""),
+                             "category":found.get("category","other"),"risk_level":found.get("risk","medium"),
+                             "proposal":found.get("proposal",{}),"approved":True})
+        except Exception as e:
+            log_audit("proposal_forward_error", content=str(e))
+    log_audit("proposal_"+action, content=found.get("title","")[:80])
+    return jsonify({"status":found["status"],"proposal":found})
 
 @app.route("/lovable/ping", methods=["GET","POST"])
 def lovable_ping():
