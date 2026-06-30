@@ -251,9 +251,21 @@ def extract_facts(reply, mem):
         s = s.strip()
         if (len(s)>30 and any(sig in s.lower() for sig in signals)
                 and s[:60] not in existing and added<3):
-            mem["facts"].append({"fact":s[:300],"ts":datetime.utcnow().isoformat()})
+            # Score importance - decisions/numbers/commitments matter most
+            sl = s.lower()
+            score = 1
+            if any(w in sl for w in ["decided","agreed","confirmed","signed","committed"]): score += 3
+            if any(w in sl for w in ["target","goal","milestone","launch","deadline"]): score += 2
+            if any(c.isdigit() for c in s): score += 1  # contains a number
+            if any(w in sl for w in ["revenue","burn","runway","churn"]): score += 2
+            mem["facts"].append({"fact":s[:300],"ts":datetime.utcnow().isoformat(),"score":score})
             existing.add(s[:60])
             added += 1
+    # Prune: keep the 40 highest-value facts, not just the most recent
+    allf = mem.get("facts",[])
+    if len(allf) > 40:
+        allf.sort(key=lambda f: (f.get("score",1), f.get("ts","")), reverse=True)
+        mem["facts"] = allf[:40]
     agent_kb = mem.setdefault("agent_knowledge",{})
     for agent_id, agent_signals in AGENT_SIGNALS.items():
         kb = agent_kb.setdefault(agent_id,[])
@@ -323,6 +335,43 @@ def extract_entities(reply, mem):
             del entities[k]
     mem["entities"] = entities
 
+# Phrases that signal the owner was unhappy / happy with the last answer
+FAILURE_SIGNALS = ["that's wrong","thats wrong","no, that","not what i","you're wrong","youre wrong",
+    "that's not right","incorrect","you misunderstood","that's not what","don't agree","disagree with that",
+    "missed the point","not helpful","try again","that's off","wrong about"]
+SUCCESS_SIGNALS = ["perfect","exactly","that's right","thats right","great answer","spot on","well said",
+    "good point","that's helpful","makes sense","love that","brilliant","exactly right","nailed it"]
+
+def detect_implicit_feedback(user_text, prev_turns, mem):
+    """
+    Read the owner's message for approval/disapproval of the previous answer,
+    and record it as a lesson automatically - the board learns without being asked.
+    """
+    if not user_text or not prev_turns:
+        return
+    tl = user_text.lower()
+    rating = None
+    if any(s in tl for s in FAILURE_SIGNALS): rating = "bad"
+    elif any(s in tl for s in SUCCESS_SIGNALS): rating = "good"
+    if not rating:
+        return
+    # Attribute to the agent(s) who spoke last
+    last_agents = [t.get("agent","") for t in prev_turns if isinstance(t,dict) and t.get("agent")]
+    agent = last_agents[-1] if last_agents else ""
+    excerpt = prev_turns[-1].get("text","")[:200] if prev_turns else ""
+    lessons = mem.setdefault("lessons", [])
+    lessons.append({
+        "rating": rating,
+        "agent": agent,
+        "note": "auto-detected from: " + user_text[:120],
+        "excerpt": excerpt,
+        "ts": datetime.utcnow().isoformat(),
+        "session": mem.get("session_count",0),
+        "auto": True,
+    })
+    mem["lessons"] = lessons[-80:]
+    log_audit("implicit_feedback", agent=agent, content=rating)
+
 def extract_session_reflection(turns, mem):
     session_text = " ".join(t.get("text","") for t in turns if isinstance(t,dict))
     reflections  = mem.setdefault("reflections",[])
@@ -379,6 +428,25 @@ def build_memory_block(mem):
                 ent_lines.append("  {}: {}".format(e["name"], latest[:100]))
         if ent_lines:
             parts.append("\n".join(ent_lines))
+
+    # Lessons learned - the board's accumulated successes and failures
+    lessons = mem.get("lessons", [])
+    if lessons:
+        bad = [l for l in lessons if l.get("rating")=="bad"][-6:]
+        good = [l for l in lessons if l.get("rating")=="good"][-4:]
+        ls = []
+        if bad:
+            ls.append("LESSONS - things the board got WRONG before (do not repeat these mistakes):")
+            for l in bad:
+                who = l.get("agent","board")
+                ls.append("  {} was corrected: {}".format(who, l.get("note","")[:120]))
+        if good:
+            ls.append("LESSONS - what the owner VALUED (do more of this):")
+            for l in good:
+                who = l.get("agent","board")
+                ls.append("  {} did well: {}".format(who, l.get("note","")[:120]))
+        if ls:
+            parts.append("\n".join(ls))
 
     return "\n\n".join(parts)
 
@@ -579,6 +647,12 @@ Match agents to what is genuinely needed:
 DECISION MODE - when the owner asks a significant strategic question or for a recommendation:
 The relevant agents debate honestly (real disagreement, not theatre). Then ONE agent - usually the most senior for that domain, or Marcus as the closest thing to a chair - synthesises a clear RECOMMENDATION as the final turn. Do not leave the owner with five opinions and no conclusion. The board exists to help them decide. End with "Here is what I would do:" style clarity from one voice.
 
+LEARNING FROM EXPERIENCE:
+The board has a memory of past successes and failures (see LESSONS in the memory block). Before answering,
+recall whether you have been corrected on something similar. If the owner previously found an approach wrong,
+do not repeat it. If they valued something, lean into it. You are expected to get sharper over time - an agent
+who keeps making the same mistake the owner already corrected is failing. Reference what you have learned when relevant.
+
 HOW TO THINK BEFORE YOU SPEAK:
 Before producing your JSON, each speaking agent reasons internally (do NOT output this reasoning):
 1. What do I actually KNOW here versus what am I assuming?
@@ -634,6 +708,12 @@ TOOLS = [
     {"name": "search_web",
      "description": "Search the web for current information.",
      "input_schema": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}},
+    {"name": "file_knowledge",
+     "description": "File a piece of durable knowledge into YOUR OWN agent knowledge base so you remember it as your specialty going forward. Use when you learn something important to your domain - a competitor move (Scout), a legal ruling (Counsel), a financial benchmark (Ledger), a customer pattern (Relay). This builds your expertise over time. Include which agent is filing it.",
+     "input_schema": {"type": "object", "properties": {
+         "agent": {"type": "string", "description": "The agent filing this knowledge, e.g. 'scout', 'ledger', 'counsel'"},
+         "knowledge": {"type": "string", "description": "The durable fact or insight to remember in this agent's specialty"}
+     }, "required": ["agent", "knowledge"]}},
     {"name": "remember_fact",
      "description": "Store an important fact for future sessions.",
      "input_schema": {"type": "object", "properties": {"fact": {"type": "string"}}, "required": ["fact"]}},
@@ -1856,6 +1936,17 @@ def handle_tool(tu, mem):
         f = tu.input.get("fact","")
         if f: mem["facts"].append({"fact":f,"ts":datetime.utcnow().isoformat()})
         return "Stored.", None
+    elif n=="file_knowledge":
+        agent = tu.input.get("agent","")
+        knowledge = tu.input.get("knowledge","")
+        if agent and knowledge:
+            kb = mem.setdefault("agent_knowledge",{})
+            agent_facts = kb.setdefault(agent, [])
+            agent_facts.append({"fact":knowledge,"ts":datetime.utcnow().isoformat()})
+            kb[agent] = agent_facts[-30:]  # keep last 30 per agent
+            log_audit("knowledge_filed", agent=agent, content=knowledge[:100])
+            return "Filed into {}'s knowledge base.".format(agent), None
+        return "Need agent and knowledge.", None
     elif n=="get_stripe_revenue":
         return get_stripe_revenue(), None
     elif n=="get_stripe_balance":
@@ -2009,6 +2100,37 @@ def audio_test():
 def health():
     mem = load_memory()
     return jsonify({"status":"Orion online","session_count":mem.get("session_count",0)})
+
+@app.route("/feedback", methods=["POST"])
+def feedback():
+    """
+    Record the owner's judgment on a response so the board learns from it.
+    rating: 'good' | 'bad', optional note, optional agent, optional the_text.
+    Stored as a lesson the agents consult before future answers.
+    """
+    if not verify_pin(request):
+        return jsonify({"error":"auth"}), 401
+    data   = request.get_json() or {}
+    rating = data.get("rating","")
+    note   = data.get("note","")
+    agent  = data.get("agent","")
+    text   = data.get("text","")[:300]
+    if rating not in ("good","bad"):
+        return jsonify({"error":"rating must be good or bad"}), 400
+    mem = load_memory()
+    lessons = mem.setdefault("lessons", [])
+    lessons.append({
+        "rating": rating,
+        "agent": agent,
+        "note": note,
+        "excerpt": text,
+        "ts": datetime.utcnow().isoformat(),
+        "session": mem.get("session_count",0),
+    })
+    mem["lessons"] = lessons[-80:]  # keep most recent 80 lessons
+    save_memory(mem)
+    log_audit("feedback", agent=agent, content=rating, meta={"note":note[:100]})
+    return jsonify({"status":"recorded","total_lessons":len(mem["lessons"])})
 
 @app.route("/memory/diag")
 def memory_diag():
@@ -2328,6 +2450,17 @@ def chat_api():
                 last_user_text = c if isinstance(c,str) else ""
                 break
         turn_count = sum(1 for m in bh if m.get("role")=="assistant")
+        # Learn from the owner's reaction to the previous answer
+        prev_assistant = None
+        for m in reversed(bh[:-1] if bh else []):
+            if m.get("role") == "assistant":
+                prev_assistant = m.get("content","")
+                break
+        if prev_assistant and last_user_text:
+            try:
+                prev_turns_parsed = parse_turns(prev_assistant) if isinstance(prev_assistant,str) else []
+                detect_implicit_feedback(last_user_text, prev_turns_parsed, mem)
+            except: pass
         chosen_model = pick_model(last_user_text, turn_count)
         log_audit("model_choice", content=chosen_model, meta={"q": last_user_text[:80]})
 
