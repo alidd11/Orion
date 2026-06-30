@@ -762,6 +762,9 @@ You ARE connected to the DirectOrder platform through Lovable. You can receive e
 - Call get_recent_payments to see recent transaction activity
 - Call get_failed_payments when discussing payment issues
 - Call get_platform_events to check live platform activity
+THE CODE CHANGE WORKFLOW - how the board actually ships fixes:
+When the board identifies a code fix or improvement, the flow is: (1) Forge or Nova reads the actual files with github.fetch so the proposal is grounded in real code, (2) the board agrees the specific change, (3) propose_change files a COMPLETE, paste-ready spec, (4) the owner drops that spec into Lovable which writes the code, (5) it syncs to GitHub and the owner reviews and merges. Your job in that chain is steps 1-3: read the real code, agree the change, and write a spec so precise that Lovable can implement it without guessing. A vague proposal wastes everyone's time. A precise one gets shipped.
+
 - Call send_to_platform to take real action. Real command types: order.update_status, order.flag, notification.send, summary.request, change.propose (for code/config changes needing owner approval - Ben/Forge and Sofia/Nova use this), github.fetch (to read the actual repo - kind can be tree, file, search_code, or commits). When the owner asks you to DO something or to look at the actual code, use this tool. Forge and Nova can read the real codebase via github.fetch before giving technical opinions.
 You are NOT isolated. You can act on the platform. Never tell the owner you cannot communicate with Lovable or the platform - you can, through send_to_platform. Never guess financial figures."""
 
@@ -802,14 +805,17 @@ TOOLS = [
          "command": {"type": "object", "description": "The command fields for this type, e.g. {order_id: 'uuid', flag: 'churn_risk', note: '...'}"}
      }, "required": ["type", "command"]}},
     {"name": "propose_change",
-     "description": "Propose a change to the platform that needs the owner's approval before it happens - a code fix, a config change, a pricing tweak, a new notification, a copy edit. This files it into the owner's approval inbox rather than doing it directly. Use when the board agrees something should change but it is the owner's call. Forge and Nova use this for code; others for their domains.",
+     "description": "Propose a concrete change to the platform for the owner to action in Lovable and merge in GitHub. Use when the board agrees on a specific fix or improvement. CRITICAL: write a COMPLETE, paste-ready spec - Lovable (the codegen tool) or the owner will act on this directly, so it must be specific enough to implement without guesswork. Before proposing a code change, use github.fetch to read the actual files involved so your spec references real files and real code, not assumptions. Forge and Nova use this for code; others for their domains.",
      "input_schema": {"type": "object", "properties": {
          "agent": {"type": "string", "description": "The agent proposing, e.g. 'forge', 'nova', 'ledger'"},
-         "title": {"type": "string", "description": "Short title of the proposed change"},
-         "rationale": {"type": "string", "description": "Why this should happen - the reasoning"},
+         "title": {"type": "string", "description": "Short, specific title of the change"},
+         "rationale": {"type": "string", "description": "Why this should happen - the reasoning and the problem it solves"},
          "category": {"type": "string", "description": "code | feature_flag | pricing | notification_template | copy | cron_toggle | schema | other"},
-         "risk": {"type": "string", "description": "low | medium | high"}
-     }, "required": ["agent","title","rationale"]}},
+         "risk": {"type": "string", "description": "low | medium | high"},
+         "files_affected": {"type": "string", "description": "For code changes: the specific files that need to change, e.g. 'src/components/DriverInboxTab.tsx, src/hooks/useDriverNotifications.ts'. Read them with github.fetch first so these are real paths."},
+         "spec": {"type": "string", "description": "The COMPLETE implementation spec, written so Lovable or the owner can act on it directly. Be precise: what to change, where, and how. For code: describe the exact change (what to add/remove/modify and the logic). For copy/config: give the exact new value. This is the paste-ready instruction - vague specs are useless."},
+         "acceptance": {"type": "string", "description": "How to know the change worked - the observable result once it is done."}
+     }, "required": ["agent","title","rationale","spec"]}},
     {"name": "query_platform_data",
      "description": "Query LIVE data from the DirectOrder platform database. Use this constantly - never guess a number you could look up. Available metrics: 'summary' (overall snapshot), 'restaurants_active', 'restaurants_inactive', 'orders_recent', 'restaurant_detail' (needs restaurant_id), 'drivers_online', 'signups_recent', 'churn_risk', and the DEEPER board-level metrics: 'orders_trend' (order volume over time, spot growth or decline), 'restaurant_declining' (restaurants whose order rate is dropping - early churn warning), 'cohort_retention' (how restaurants signed up in a period are doing now), 'top_restaurants' (best performers by volume), 'driver_utilisation' (how busy drivers are), 'conversion_funnel' (signup to first order), 'revenue_summary' (GMV and platform fees), 'anomalies' (anything unusual worth flagging). Pass params like {days: 30} or {restaurant_id: 'uuid'} or {period: 'last_month'}.",
      "input_schema": {"type": "object", "properties": {
@@ -2051,20 +2057,40 @@ def handle_tool(tu, mem):
         return send_to_lovable(full_cmd), None
     elif n=="propose_change":
         import uuid as _uuid
+        agent = tu.input.get("agent","board")
+        title = tu.input.get("title","")
+        rationale = tu.input.get("rationale","")
+        category = tu.input.get("category","other")
+        risk = tu.input.get("risk","medium")
+        files_affected = tu.input.get("files_affected","")
+        spec = tu.input.get("spec","")
+        acceptance = tu.input.get("acceptance","")
+        # Build a clean, paste-ready block the owner can drop straight into Lovable
+        lovable_block = "CHANGE REQUEST FROM ORION BOARD\n"
+        lovable_block += "Title: " + title + "\n"
+        if category: lovable_block += "Type: " + category + "\n"
+        if files_affected: lovable_block += "Files: " + files_affected + "\n"
+        lovable_block += "\nWhat to do:\n" + spec + "\n"
+        if rationale: lovable_block += "\nWhy:\n" + rationale + "\n"
+        if acceptance: lovable_block += "\nDone when:\n" + acceptance + "\n"
         prop = {
             "id": _uuid.uuid4().hex[:12],
-            "agent": tu.input.get("agent","board"),
-            "title": tu.input.get("title",""),
-            "rationale": tu.input.get("rationale",""),
-            "category": tu.input.get("category","other"),
-            "risk": tu.input.get("risk","medium"),
+            "agent": agent,
+            "title": title,
+            "rationale": rationale,
+            "category": category,
+            "risk": risk,
+            "files_affected": files_affected,
+            "spec": spec,
+            "acceptance": acceptance,
+            "lovable_block": lovable_block,
             "status": "pending",
             "ts": datetime.utcnow().isoformat(),
         }
         mem.setdefault("proposals",[]).append(prop)
         mem["proposals"] = mem["proposals"][-50:]
-        log_audit("proposal_filed", agent=prop["agent"], content=prop["title"][:80])
-        return "Proposal filed to the owner's approval inbox: " + prop["title"], None
+        log_audit("proposal_filed", agent=agent, content=title[:80])
+        return "Proposal filed to the owner's approval inbox with a paste-ready spec for Lovable: " + title, None
     elif n=="query_platform_data":
         metric = tu.input.get("metric","summary")
         params = tu.input.get("params",{})
@@ -3006,6 +3032,17 @@ def proposals():
     mem = load_memory()
     pending = [p for p in mem.get("proposals",[]) if p.get("status")=="pending"]
     return jsonify({"pending":pending,"count":len(pending)})
+
+@app.route("/proposals/<proposal_id>/block", methods=["GET"])
+def proposal_block(proposal_id):
+    """Get the paste-ready Lovable spec for a proposal as plain text."""
+    if not verify_pin(request):
+        return jsonify({"error":"auth"}), 401
+    mem = load_memory()
+    for p in mem.get("proposals",[]):
+        if p.get("id")==proposal_id:
+            return Response(p.get("lovable_block","(no spec)"), mimetype="text/plain")
+    return jsonify({"error":"not found"}), 404
 
 @app.route("/proposals/<proposal_id>/<action>", methods=["POST"])
 def proposal_action(proposal_id, action):
