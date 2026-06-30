@@ -1719,6 +1719,13 @@ function sendMsg(text){
     method:'POST', headers:{'Content-Type':'application/json'},
     body:JSON.stringify({history:history,voice:true})
   }).then(function(r){return r.json();}).then(function(data){
+    // Tier 5: graceful sign-off - the board lets the conversation end
+    if(data.signoff){
+      setState('idle');
+      var hint=document.getElementById('hint');
+      if(hint) hint.textContent='STANDING BY';
+      return;
+    }
     if(data.searched) addMsg('search',data.searched);
     var turns=data.turns||[];
     if(!turns.length){setState('idle');return;}
@@ -2026,10 +2033,19 @@ def handle_tool(tu, mem):
         return send_to_lovable(cmd), None
     return "Unknown tool.", None
 
-def make_cached_system(sysp):
-    # Wrap system prompt with cache_control so Anthropic caches it for 5 min.
-    # At 3000+ words this saves ~80% of input token cost after the first call.
-    return [{"type": "text", "text": sysp, "cache_control": {"type": "ephemeral"}}]
+def make_cached_system(sysp, stable=None):
+    # Tier 3 caching: cache the STABLE prefix (BASE_SYSTEM_PROMPT) which never
+    # changes turn to turn, and put DYNAMIC content (memory, events, time) in a
+    # second uncached block AFTER it. This keeps the cached prefix identical so
+    # the cache actually hits, instead of being invalidated every turn.
+    if stable is None:
+        # Backward-compatible single-block behaviour
+        return [{"type": "text", "text": sysp, "cache_control": {"type": "ephemeral"}}]
+    blocks = [{"type": "text", "text": stable, "cache_control": {"type": "ephemeral"}}]
+    dynamic = sysp[len(stable):] if sysp.startswith(stable) else sysp
+    if dynamic.strip():
+        blocks.append({"type": "text", "text": dynamic})
+    return blocks
 
 def make_cached_messages(msgs):
     # Mark the last user message for caching - caches the stable conversation prefix.
@@ -2423,6 +2439,65 @@ def _clean_turns(turns):
         return [{"agent":"orion","text":"(empty response)","confidence":"low"}]
     return result
 
+# ─────────────────────────────────────────────────────────────────────────────
+# Tier 5: Know when to stop. Detect a genuine conversational sign-off and stay
+# silent, the way a person would - no manufactured "you're welcome" last word.
+# Conservative by design: anything that looks like a question, command, or new
+# information gets a normal reply. Bias hard toward replying when unsure.
+# ─────────────────────────────────────────────────────────────────────────────
+SIGNOFF_PHRASES = [
+    "thanks", "thank you", "cheers", "got it", "sounds good", "will do",
+    "perfect", "cool", "bye", "goodbye", "see you", "later", "right on",
+    "nice one", "appreciate it", "good stuff", "ok thanks", "okay thanks",
+    "that's all", "thats all", "all good", "we're good", "were good", "i'm good",
+    "im good", "that helps", "that's helpful", "thats helpful", "good to know",
+    "makes sense", "understood", "noted", "fair enough", "lovely", "brilliant thanks",
+]
+# Anything in here VETOES the sign-off - the person wants something back
+SIGNOFF_VETO = [
+    "?", "can you", "could you", "would you", "how about", "what about",
+    "one more", "another", "also", "and ", "but ", "what's", "whats", "what is",
+    "how ", "why ", "when ", "where ", "who ", "which ", "should ", "send ",
+    "make ", "create ", "add ", "remove ", "change ", "update ", "check ",
+    "tell me", "show me", "give me", "find ", "look ", "pull ", "draft ",
+    "let's", "lets ", "i need", "i want", "can we", "do we", "is there",
+    "are there", "remind", "schedule", "flag ", "let me know",
+]
+
+def is_signoff(user_text, history):
+    """
+    Return True only if this turn is clearly a conversational ending.
+    Conservative: defaults to False (reply normally) whenever unsure.
+    """
+    if not user_text:
+        return False
+    t = user_text.strip().lower()
+    # Strip trailing punctuation for matching (but a ? is a veto, checked below)
+    has_question = "?" in t
+    if has_question:
+        return False
+    # Must have actually been in a conversation - never swallow the first message
+    assistant_turns = sum(1 for m in (history or []) if m.get("role") == "assistant")
+    if assistant_turns == 0:
+        return False
+    # Any veto phrase present means they want a reply
+    for v in SIGNOFF_VETO:
+        if v in t:
+            return False
+    # Keep it short - real goodbyes are brief. Long utterances are almost always
+    # leading into something, even if they start with "great" or "thanks".
+    word_count = len(t.split())
+    if word_count > 6:
+        return False
+    # A sign-off phrase must actually be present
+    has_signoff = any(p in t for p in SIGNOFF_PHRASES)
+    if not has_signoff:
+        return False
+    # "great"/"cool"/"ok" alone or with "I'll ..." is a sign-off; with new info it is not.
+    # Already filtered vetoes and length, so at this point a short phrase with a
+    # sign-off word and no veto is safe to treat as an ending.
+    return True
+
 @app.route("/chat", methods=["POST"])
 def chat_api():
     if not ANTHROPIC_API_KEY:
@@ -2448,6 +2523,7 @@ def chat_api():
         ec   = build_event_context()
         pi   = build_proactive_insights(mem)
         bb   = build_board_briefing(mem)
+        stable_prefix = BASE_SYSTEM_PROMPT
         sysp = BASE_SYSTEM_PROMPT
         if bb: sysp += "\n\nBOARD BRIEFING FOR THIS SESSION:\n"+bb
         if mb: sysp += "\n\nMEMORY FROM PREVIOUS SESSIONS:\n"+mb
@@ -2512,6 +2588,13 @@ def chat_api():
                 last_user_text = c if isinstance(c,str) else ""
                 break
         turn_count = sum(1 for m in bh if m.get("role")=="assistant")
+
+        # Tier 5: if this is a clear sign-off, end gracefully - no last word.
+        if is_signoff(last_user_text, bh):
+            save_memory(mem)
+            log_audit("signoff", content=last_user_text[:60])
+            return jsonify({"turns": [], "signoff": True})
+
         # Learn from the owner's reaction to the previous answer
         prev_assistant = None
         for m in reversed(bh[:-1] if bh else []):
@@ -2530,7 +2613,7 @@ def chat_api():
         def safe_create(mdl):
             return client.messages.create(
                 model=mdl, max_tokens=2000,
-                system=make_cached_system(sysp),
+                system=make_cached_system(sysp, stable=stable_prefix),
                 tools=TOOLS,
                 messages=make_cached_messages(msgs),
             )
