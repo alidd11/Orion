@@ -1392,7 +1392,9 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
 
 <script>
 (function() {
-  var currentCompany = 'directorder';
+  var currentCompany = null;  // no company assumed until the owner actually says something -
+  // the backend's resolve_company() infers this from what is ACTUALLY said, rather than the
+  // client silently pre-declaring DirectOrder before the owner has spoken at all
   var continuousVoice = false;  // once true, JARVIS keeps listening after each reply - no re-tap needed
   var companyName = 'DirectOrder';
 'use strict';
