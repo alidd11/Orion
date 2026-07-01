@@ -2988,19 +2988,18 @@ def session_open():
     if not ANTHROPIC_API_KEY:
         return jsonify({"turns":[]})
     try:
-        mem = load_memory()
-        bb  = build_board_briefing(mem)
-        pi  = build_proactive_insights(mem)
-        ec  = build_event_context()
+        # The greeting is JARVIS as overall chief of staff, BEFORE the owner
+        # has said which company they mean - it must not be biased toward
+        # any one company's data. Uses the neutral "group" memory row purely
+        # for session tracking (session count, last-seen time), NOT for
+        # business content - board_briefing/proactive_insights are
+        # deliberately NOT pulled here anymore, since those are always
+        # company-specific and were the actual source of DirectOrder content
+        # leaking into every greeting regardless of what the owner wanted to
+        # talk about. Company-specific context belongs in the MAIN chat
+        # once the owner has actually said what they want to work on.
+        mem = load_memory("group")
         sc  = mem.get("session_count", 0)
-
-        # Build opening prompt
-        context_parts = []
-        if bb:  context_parts.append("BOARD BRIEFING:\n" + bb)
-        if ec:  context_parts.append("LIVE EVENTS:\n" + ec)
-        if pi:  context_parts.append("SIGNALS:\n" + pi)
-
-        context = "\n\n".join(context_parts) if context_parts else ""
 
         # Detect morning briefing opportunity - new day + gap since last session
         now = datetime.utcnow()
@@ -3015,6 +3014,11 @@ def session_open():
                 is_new_day = last_seen.date() != now.date()
             except: pass
         mem["last_session_time"] = now.isoformat()
+        mem["session_count"] = sc + 1
+        save_memory(mem, "group")  # persist last-seen time and session count -
+        # this was never actually being saved before, which meant "away note"
+        # and morning-briefing detection were reading stale/empty data on
+        # every single greeting regardless of the company-bias fix above.
         # Morning = first session of a new day, or 6+ hours since last visit
         is_morning_briefing = (is_new_day or hours_gap >= 6) and sc > 0
 
@@ -3043,7 +3047,11 @@ def session_open():
         monitor_note = ""
         skip_phrases = ["nothing worth flagging", "nothing to report", "no findings", "all quiet", "looks fine", "no issues"]
         for _cid in COMPANIES:
-            _cmem = mem if _cid == DEFAULT_COMPANY else load_memory(_cid)
+            # Always load each company's OWN memory row fresh here - mem is
+            # now the neutral "group" row (see the company-bias fix above),
+            # not any one company's, so there is no shortcut to reuse it for
+            # any company anymore.
+            _cmem = load_memory(None if _cid == "directorder" else _cid)
             lm = _cmem.get("last_monitor", {})
             lm_ts = lm.get("ts", "")
             if not lm_ts:
