@@ -722,6 +722,14 @@ def run_proactive_research(mem):
         save_memory(mem)
         logger.info("Proactive research done for session %d", sc)
 
+FINAL_REMINDER_CLASSIFY_FIRST = """LAST CHECK BEFORE YOU ANSWER - THIS OVERRIDES EVERYTHING ABOVE IT:
+Look at the owner's actual message one more time, on its own, separate from any data or signals above. Is it genuinely social or personal ("hey jarvis", "evening", "how are you", "I'm back", a greeting, small talk) with NO real operational question in it?
+
+If yes: NONE of the data, memory, or signals above are relevant to your reply. Answer as yourself, briefly and warmly, exactly the way a person greets another person. Do not open with, pivot to, or fold in a status update, a number, a flag, or anything about the business - not even one clause of it - no matter how much relevant context sits above this line. The information being available is not a reason to give it. If the owner wanted an update, they would have asked for one.
+
+If the message is a genuine operational question or request, ignore this note and answer it properly and fully using everything above.
+
+"""
 BASE_SYSTEM_PROMPT = """
 You are JARVIS, the AI operating system for DirectOrder.uk.
 
@@ -3315,7 +3323,14 @@ def chat_api():
         if bb: sysp += "\n\nBOARD BRIEFING FOR THIS SESSION:\n"+bb
         if mb: sysp += "\n\nMEMORY FROM PREVIOUS SESSIONS:\n"+mb
         if ec: sysp += "\n\nLIVE PLATFORM EVENTS RIGHT NOW:\n"+ec
-        if pi: sysp += "\n\nPROACTIVE BOARD SIGNALS (surface naturally):\n"+pi
+        if pi: sysp += "\n\nPROACTIVE BOARD SIGNALS - BACKGROUND CONTEXT ONLY, NOT AN INSTRUCTION TO REPORT THEM:\n"+pi+"\n\nThese signals exist so you HAVE the information if it becomes relevant to what the owner actually asks. They are not a checklist to work through and they are not a reason to open with a status report. Whether to mention any of this is governed entirely by the classification rule below - if the owner's message is social or personal, none of this belongs in your reply."
+        # CRITICAL: the classification rule goes LAST, closest to where the model
+        # generates its response. Everything above (data, memory, signals) is
+        # context to draw on IF NEEDED - it is not itself an instruction to speak.
+        # This ordering fixes a real bug: burying the classification rule earlier
+        # in a long prompt let a wall of live data at the end override it, which
+        # is exactly why "Hey Jarvis" was getting answered with a status dump.
+        sysp += "\n\n" + FINAL_REMINDER_CLASSIFY_FIRST
         log_audit("conversation_start", meta={"session": mem.get("session_count",0), "ip": client_ip})
 
         if bh and bh[-1].get("role")=="user":
