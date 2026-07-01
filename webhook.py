@@ -324,7 +324,7 @@ def company_signals(company_id):
 def company_edge_voices(company_id):
     return ECLIPSE_EDGE_VOICES if company_id == "eclipse" else EDGE_VOICES
 
-def extract_facts(reply, mem):
+def extract_facts(reply, mem, company=None):
     signals = ["decided","agreed","confirmed","target","goal","launch",
                "onboard","revenue","plan","strategy","milestone","partnership","signed",
                "burn","runway","legal","churn","compliance","regulation"]
@@ -345,19 +345,33 @@ def extract_facts(reply, mem):
     if len(allf) > 40:
         allf.sort(key=lambda f: (f.get("score",1), f.get("ts","")), reverse=True)
         mem["facts"] = allf[:40]
+    # Per-agent knowledge base: same update-in-place logic as the main facts
+    # store, scoped per agent, so an agent's knowledge doesn't accumulate stale
+    # duplicates either. Cap 25 not 40 - a specialist needs their sharpest recent
+    # knowledge, not an ever-growing dump.
     agent_kb = mem.setdefault("agent_knowledge",{})
-    for agent_id, agent_signals in AGENT_SIGNALS.items():
+    signal_table = company_signals(company) if company else AGENT_SIGNALS
+    for agent_id, agent_signals in signal_table.items():
         kb = agent_kb.setdefault(agent_id,[])
-        kb_existing = {f["fact"][:60] for f in kb}
         for s in reply.replace(".",".\n").split("\n"):
             s = s.strip()
-            if (len(s)>25 and any(sig in s.lower() for sig in agent_signals)
-                    and s[:60] not in kb_existing):
-                kb.append({"fact":s[:300],"ts":datetime.utcnow().isoformat(),"agent":agent_id})
-                kb_existing.add(s[:60])
-                if len(kb)>40: kb.pop(0)
+            if len(s)>25 and any(sig in s.lower() for sig in agent_signals):
+                key = _fact_subject_key(s)
+                matched = False
+                if key:
+                    for existing in kb:
+                        if existing.get("subject_key") == key:
+                            existing["fact"] = s[:300]
+                            existing["ts"] = datetime.utcnow().isoformat()
+                            matched = True
+                            break
+                if not matched:
+                    kb.append({"fact":s[:300],"ts":datetime.utcnow().isoformat(),"agent":agent_id,"subject_key":key})
+        if len(kb) > 25:
+            kb.sort(key=lambda f: f.get("ts",""), reverse=True)
+            agent_kb[agent_id] = kb[:25]
     if added: save_memory(mem)
-    extract_entities(reply, mem)
+    extract_entities(reply, mem, company)
 
 # Known competitor names to track
 KNOWN_COMPETITORS = ["deliveroo", "uber eats", "ubereats", "just eat", "justeat", "grubhub"]
@@ -419,59 +433,84 @@ def upsert_fact(mem, fact_text, agent="board", score=None):
                 return
     facts.append({"fact":fact_text[:300],"ts":now,"score":score,"agent":agent,"subject_key":key})
 
-def extract_entities(reply, mem):
+KNOWN_ECLIPSE_RISK_TERMS = ["roblox policy", "roblox tos", "roblox api", "dmca", "takedown",
+    "stolen asset", "asset theft", "chargeback", "robux"]
+
+def _dedup_append(timeline, ts, sc, context, cap):
+    """Shared helper: skip near-identical consecutive entries, cap the timeline length."""
+    if not timeline or timeline[-1]["note"][:60] != context[:60]:
+        timeline.append({"ts":ts,"session":sc,"note":context[:150]})
+    return timeline[-cap:]
+
+def extract_entities(reply, mem, company=None):
     """
-    Track named entities (restaurants, competitors) as structured objects with
-    a timeline of mentions, so the board remembers the arc of each relationship
-    rather than scattered facts.
+    Track named entities as structured objects with a timeline of mentions, so
+    the board remembers the arc of each relationship rather than scattered facts.
+    Company-aware: DirectOrder tracks restaurants/delivery competitors; EclipseRBLX
+    tracks sellers/creators and platform-risk terms relevant to a Roblox marketplace.
+    Each company gets patterns that actually match what its board talks about.
     """
     import re as _re
     entities = mem.setdefault("entities", {})
     ts = datetime.utcnow().isoformat()
     sc = mem.get("session_count", 0)
 
-    # Restaurants - look for capitalised names near restaurant keywords, or
-    # phrases like "the X place", "X on Brick Lane", "X restaurant"
-    rest_patterns = [
-        r'(?:restaurant|takeaway|spot|place|kitchen|cafe|diner)\s+(?:called\s+|named\s+)?([A-Z][\w\s&\']{2,30}?)(?:\s+(?:on|in|at|is|has|was|closed|onboard))',
-        r'([A-Z][\w\s&\']{2,30}?)\s+(?:on|in)\s+(?:Brick Lane|Shoreditch|Hackney|Peckham|Bermondsey|Stratford|Bethnal Green|Lewisham|Croydon)',
-    ]
-    for pat in rest_patterns:
-        for m in _re.finditer(pat, reply):
-            name = m.group(1).strip()
-            if 3 < len(name) < 35 and name.lower() not in ("the","this","that","our","their"):
-                key = "restaurant:" + name.lower()
-                ent = entities.setdefault(key, {"type":"restaurant","name":name,"timeline":[],"first_seen":ts})
-                # Capture the sentence as context
-                sent_start = max(0, m.start()-20)
-                sent_end = min(len(reply), m.end()+80)
-                context = reply[sent_start:sent_end].strip()
-                # Dedup: skip if this is near-identical to the most recent entry (same
-                # session noise), so the timeline reflects real developments, not repeats.
-                tl = ent["timeline"]
-                if not tl or tl[-1]["note"][:60] != context[:60]:
-                    tl.append({"ts":ts,"session":sc,"note":context[:150]})
-                    ent["timeline"] = tl[-10:]  # keep last 10 real mentions
+    if company == "eclipse":
+        # Sellers/creators/stores - "the seller X", "X's store", "creator called X"
+        seller_patterns = [
+            r'(?:seller|creator|store)\s+(?:called\s+|named\s+)?([A-Z][\w\s&\']{2,30}?)(?:\s+(?:is|has|was|listed|uploaded|reported))',
+            r'([A-Z][\w\s&\']{2,30}?)(?:\'s)?\s+(?:store|shop|listings)',
+        ]
+        for pat in seller_patterns:
+            for m in _re.finditer(pat, reply):
+                name = m.group(1).strip()
+                if 3 < len(name) < 35 and name.lower() not in ("the","this","that","our","their"):
+                    key = "seller:" + name.lower()
+                    ent = entities.setdefault(key, {"type":"seller","name":name,"timeline":[],"first_seen":ts})
+                    context = reply[max(0,m.start()-20):min(len(reply),m.end()+80)].strip()
+                    ent["timeline"] = _dedup_append(ent["timeline"], ts, sc, context, 10)
+                    ent["last_seen"] = ts
+        # Platform risk terms (Roblox policy/TOS/API/DMCA/stolen assets)
+        rl = reply.lower()
+        for term in KNOWN_ECLIPSE_RISK_TERMS:
+            if term in rl:
+                key = "risk:" + term
+                ent = entities.setdefault(key, {"type":"platform_risk","name":term.title(),"timeline":[],"first_seen":ts})
+                idx = rl.find(term)
+                context = reply[max(0,idx-20):idx+100].strip()
+                ent["timeline"] = _dedup_append(ent["timeline"], ts, sc, context, 8)
                 ent["last_seen"] = ts
+    else:
+        # DirectOrder: restaurants - look for capitalised names near restaurant
+        # keywords, or phrases like "X on Brick Lane", "X restaurant"
+        rest_patterns = [
+            r'(?:restaurant|takeaway|spot|place|kitchen|cafe|diner)\s+(?:called\s+|named\s+)?([A-Z][\w\s&\']{2,30}?)(?:\s+(?:on|in|at|is|has|was|closed|onboard))',
+            r'([A-Z][\w\s&\']{2,30}?)\s+(?:on|in)\s+(?:Brick Lane|Shoreditch|Hackney|Peckham|Bermondsey|Stratford|Bethnal Green|Lewisham|Croydon)',
+        ]
+        for pat in rest_patterns:
+            for m in _re.finditer(pat, reply):
+                name = m.group(1).strip()
+                if 3 < len(name) < 35 and name.lower() not in ("the","this","that","our","their"):
+                    key = "restaurant:" + name.lower()
+                    ent = entities.setdefault(key, {"type":"restaurant","name":name,"timeline":[],"first_seen":ts})
+                    context = reply[max(0,m.start()-20):min(len(reply),m.end()+80)].strip()
+                    ent["timeline"] = _dedup_append(ent["timeline"], ts, sc, context, 10)
+                    ent["last_seen"] = ts
 
-    # Competitors
-    rl = reply.lower()
-    for comp in KNOWN_COMPETITORS:
-        if comp in rl:
-            canonical = {"ubereats":"uber eats","justeat":"just eat"}.get(comp.replace(" ",""), comp)
-            key = "competitor:" + canonical
-            ent = entities.setdefault(key, {"type":"competitor","name":canonical.title(),"timeline":[],"first_seen":ts})
-            idx = rl.find(comp)
-            context = reply[max(0,idx-20):idx+100].strip()
-            tl = ent["timeline"]
-            if not tl or tl[-1]["note"][:60] != context[:60]:
-                tl.append({"ts":ts,"session":sc,"note":context[:150]})
-                ent["timeline"] = tl[-8:]
-            ent["last_seen"] = ts
+        # Delivery competitors
+        rl = reply.lower()
+        for comp in KNOWN_COMPETITORS:
+            if comp in rl:
+                canonical = {"ubereats":"uber eats","justeat":"just eat"}.get(comp.replace(" ",""), comp)
+                key = "competitor:" + canonical
+                ent = entities.setdefault(key, {"type":"competitor","name":canonical.title(),"timeline":[],"first_seen":ts})
+                idx = rl.find(comp)
+                context = reply[max(0,idx-20):idx+100].strip()
+                ent["timeline"] = _dedup_append(ent["timeline"], ts, sc, context, 8)
+                ent["last_seen"] = ts
 
     # Cap total entities tracked
     if len(entities) > 60:
-        # Drop oldest-seen entities
         sorted_keys = sorted(entities.keys(), key=lambda k: entities[k].get("last_seen",""))
         for k in sorted_keys[:len(entities)-60]:
             del entities[k]
@@ -556,24 +595,26 @@ def build_memory_block(mem):
                 r.get("session","?"), ", ".join(r.get("agents",[])), r.get("summary","")[:200]))
         parts.append("\n".join(ref_lines))
 
-    # Entity memory - restaurants and competitors with their history
+    # Entity memory - tracked entities with their history. Company-agnostic:
+    # DirectOrder produces restaurant/competitor entities, EclipseRBLX produces
+    # seller/platform_risk entities. Whatever types exist, surface them properly.
     entities = mem.get("entities", {})
     if entities:
-        rests = [e for e in entities.values() if e.get("type")=="restaurant"]
-        comps = [e for e in entities.values() if e.get("type")=="competitor"]
+        ENTITY_LABELS = {
+            "restaurant": "RESTAURANTS THE BOARD IS TRACKING",
+            "competitor": "COMPETITOR INTEL TRACKED",
+            "seller": "SELLERS/CREATORS THE BOARD IS TRACKING",
+            "platform_risk": "PLATFORM RISK SIGNALS TRACKED",
+        }
         ent_lines = []
-        if rests:
-            ent_lines.append("RESTAURANTS THE BOARD IS TRACKING:")
-            for e in sorted(rests, key=lambda x: x.get("last_seen",""), reverse=True)[:8]:
+        for etype, label in ENTITY_LABELS.items():
+            group = [e for e in entities.values() if e.get("type")==etype]
+            if not group: continue
+            ent_lines.append(label + ":")
+            for e in sorted(group, key=lambda x: x.get("last_seen",""), reverse=True)[:8]:
                 tl = e.get("timeline",[])
                 latest = tl[-1]["note"] if tl else ""
                 ent_lines.append("  {} ({} mentions): {}".format(e["name"], len(tl), latest[:100]))
-        if comps:
-            ent_lines.append("COMPETITOR INTEL TRACKED:")
-            for e in comps:
-                tl = e.get("timeline",[])
-                latest = tl[-1]["note"] if tl else ""
-                ent_lines.append("  {}: {}".format(e["name"], latest[:100]))
         if ent_lines:
             parts.append("\n".join(ent_lines))
 
@@ -3215,7 +3256,7 @@ def chat_api():
         full=" ".join(t["text"] for t in turns)
         msgs.append({"role":"assistant","content":full})
         mem["history"]=[m for m in msgs if isinstance(m.get("content"),str)]
-        extract_facts(full,mem)
+        extract_facts(full,mem,active_company)
         extract_session_reflection(turns,mem)
 
         # Log each agent turn to audit trail + track decisions
