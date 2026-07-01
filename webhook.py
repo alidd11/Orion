@@ -2716,13 +2716,22 @@ def get_failed_payments():
         lines.append("{}: {} failed - {}".format(ts, amt, reason))
     return "\n".join(lines) if lines else "No failed payments found."
 
-def verify_sig(payload, header):
-    if not HMAC_SECRET: return True
+def verify_sig(payload, header, secret=None):
+    """
+    Verifies a timestamped HMAC-SHA256 signature, matching Stripe's own
+    scheme: header is "t={unix_ts},v1={hex_hmac}", signed string is
+    "{ts}.{raw_body}". secret defaults to HMAC_SECRET (DirectOrder's) for
+    every existing caller that does not pass one explicitly - callers for
+    OTHER webhooks (like Discord's) must pass their own secret, or this
+    would silently verify against the wrong one.
+    """
+    use_secret = secret if secret is not None else HMAC_SECRET
+    if not use_secret: return True
     try:
         parts = dict(p.split("=",1) for p in header.split(","))
         ts = parts.get("t",""); v1 = parts.get("v1","")
         signed = ts+"."+payload.decode()
-        exp = hmac.new(HMAC_SECRET.encode(),signed.encode(),hashlib.sha256).hexdigest()
+        exp = hmac.new(use_secret.encode(),signed.encode(),hashlib.sha256).hexdigest()
         if abs(time.time()-int(ts))>300: return False
         return hmac.compare_digest(exp,v1)
     except: return False
@@ -3822,24 +3831,26 @@ def directorder_webhook():
 @app.route("/hooks/discord", methods=["POST"])
 def discord_webhook():
     """
-    Receives events from BotGhost's "Send an API Request" action, configured
-    on the member-join and member-leave events in the Eclipse Discord server.
-    BotGhost's visual builder cannot compute a real HMAC-SHA256 signature
-    (that requires actual scripting, which BotGhost's drag-and-drop action
-    blocks do not offer) - matching the timestamped HMAC scheme used by
-    DirectOrder's and Stripe's webhooks would be a real security IMPROVEMENT
-    on paper, but is not achievable with BotGhost as the sender, so it would
-    just silently reject every real event.
-    Instead this uses a simple shared-secret header check: BotGhost sends
-    the DISCORD_WEBHOOK_SECRET value directly as a header BotGhost's builder
-    CAN produce (a plain custom header field), and this compares it with a
-    constant-time comparison to avoid timing attacks. Genuine security, just
-    matched to what the actual sending tool can do rather than an unusable
-    scheme that looks stronger on paper.
+    Receives Discord member events forwarded from the bot connected via
+    Lovable - a real edge function, not a no-code builder, so this uses the
+    SAME timestamped HMAC-SHA256 scheme as DirectOrder's and Stripe's
+    webhooks (verify_sig), rather than the simpler shared-secret check that
+    was a deliberate workaround for BotGhost's drag-and-drop limitations.
+    A real backend can compute this properly, so there is no reason to use
+    the weaker scheme here.
+
+    EXPECTED FROM THE SENDER (the Lovable edge function):
+    - Header "X-Discord-Signature": "t={unix_timestamp},v1={hex_hmac_sha256}"
+      where the signed string is "{timestamp}.{raw_json_body}" and the HMAC
+      key is DISCORD_WEBHOOK_SECRET (must match this value in both places).
+      This is byte-for-byte the same scheme as verify_sig() below - copy its
+      logic in TypeScript/JavaScript on the Lovable side rather than
+      reinventing it, to avoid subtle signing mismatches.
+    - JSON body: {"type": "member_join" | "member_leave", "data": {...}}
     """
-    provided_secret = request.headers.get("X-Discord-Webhook-Secret", "")
-    if DISCORD_WEBHOOK_SECRET and not hmac.compare_digest(provided_secret, DISCORD_WEBHOOK_SECRET):
-        return jsonify({"error": "Invalid or missing webhook secret"}), 401
+    sig = request.headers.get("X-Discord-Signature", "")
+    if DISCORD_WEBHOOK_SECRET and not verify_sig(request.data, sig, secret=DISCORD_WEBHOOK_SECRET):
+        return jsonify({"error": "Invalid signature"}), 401
     payload = request.get_json() or {}
     event_type = payload.get("type", "unknown")  # e.g. member_join, member_leave, message_sent
     data = payload.get("data", payload)
