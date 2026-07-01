@@ -2856,7 +2856,7 @@ ECLIPSE_HINTS = ["eclipse","eclipserblx","roleplayhub","roblox","asset","marketp
 DIRECTORDER_HINTS = ["directorder","direct order","restaurant","delivery","driver","diner",
                      "deliveroo","uber eats","food","order","marcus","priya","daniel","zara",
                      "james","sofia","ben","catherine","tariq","amara"]
-GROUP_HINTS = ["both companies","both businesses","across both","portfolio","group level",
+GROUP_HINTS = ["both companies","both businesses","both doing","how are both","across both","both of them","portfolio","group level",
                "the group","whole group","compare the","each company","all companies",
                "which business","which company should","group strategy","holding company"]
 
@@ -2867,21 +2867,24 @@ def resolve_company(user_text, current_company):
     Sticky: defaults to current_company unless there is a clear signal otherwise.
     """
     t = (user_text or "").lower()
-    # Explicit switches win
+    # Group-level questions go to the chairman
     if any(g in t for g in GROUP_HINTS):
         return ("group", current_company != "group")
-    if "switch to eclipse" in t or "talk eclipse" in t or "eclipse board" in t:
+    # NAMING A COMPANY BY NAME is an explicit switch - one mention is enough.
+    eclipse_named = any(n in t for n in ["eclipse","eclipserblx","roleplayhub"])
+    directorder_named = "directorder" in t or "direct order" in t
+    if eclipse_named and not directorder_named:
         return ("eclipse", current_company != "eclipse")
-    if "switch to directorder" in t or "talk directorder" in t or "directorder board" in t:
+    if directorder_named and not eclipse_named:
         return ("directorder", current_company != "directorder")
-    # Strong inference from hint density
+    # Otherwise infer from domain vocabulary (lower threshold - one strong signal)
     ecl = sum(1 for h in ECLIPSE_HINTS if h in t)
     do  = sum(1 for h in DIRECTORDER_HINTS if h in t)
-    if ecl >= 2 and ecl > do:
+    if ecl >= 1 and ecl > do:
         return ("eclipse", current_company != "eclipse")
-    if do >= 2 and do > ecl:
+    if do >= 1 and do > ecl:
         return ("directorder", current_company != "directorder")
-    # Otherwise stay where we are (sticky)
+    # No signal - stay where we are (sticky)
     return (current_company or DEFAULT_COMPANY, False)
 
 def prompt_for_company(company_id):
