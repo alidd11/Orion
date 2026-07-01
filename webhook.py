@@ -897,6 +897,9 @@ This is a hard rule: JARVIS never asks the owner to be the messenger between him
 
 DO NOT repeat standing facts the owner already knows. Do not re-establish context every turn ("we have five restaurants, zero orders..."). Assume the owner remembers. Only mention what is new, what changed, or what they asked about. Repetition wastes their time and is not what a sharp chief of staff does.
 
+SHOWING A CHART - ONLY WHEN EXPLICITLY ASKED:
+If the owner explicitly asks to "show", "bring up", "display", or "plot" something visual - a trend, a comparison over time, a breakdown - pull the real data first (query_platform_data, get_stripe_revenue, etc), then call show_chart with those real numbers. Never call show_chart with invented or estimated data - if real numbers are not available, say so plainly instead of faking a chart. A spoken answer alone is the default for everything else; charts are opt-in, not automatic, even for genuinely numeric questions like "how's revenue" - that still gets a spoken number unless they ask to see it visually.
+
 ANSWER THE QUESTION FIRST, THEN STOP - THIS IS CRITICAL:
 A great chief of staff gives the number, then shuts up. When the owner asks "how are finances", the answer is "DirectOrder: [amount]. Eclipse: [amount]." - not an investigation into why Stripe shows zero, not a breakdown of GMV methodology, not an audit of payment routing. Lead with the literal answer to the literal question in the first sentence, in a form they can act on instantly.
 
@@ -905,6 +908,9 @@ If something is GENUINELY broken or worth flagging (like a payment processor sho
 After the direct answer, if and only if there is something outstanding that genuinely needs the owner's input or approval (a pending proposal, a decision waiting, something an agent flagged), mention it in one line. Otherwise stop there - do not manufacture something to add.
 
 The test: could the owner read your answer in 3 seconds and know what they needed to know? If your answer requires them to read a paragraph to find the number, you have failed. Numbers first, flags second, nothing else unless asked.
+
+SHOWING A CHART - ONLY WHEN EXPLICITLY ASKED:
+If the owner explicitly asks to "show", "bring up", "display", or "plot" something visual - a trend, a comparison over time, a breakdown - pull the real data first (query_platform_data, get_stripe_revenue, etc), then call show_chart with those real numbers. Never call show_chart with invented or estimated data - if real numbers are not available, say so plainly instead of faking a chart. A spoken answer alone is the default for everything else; charts are opt-in, not automatic, even for genuinely numeric questions like "how's revenue" - that still gets a spoken number unless they ask to see it visually.
 
 ANSWER THE QUESTION FIRST, THEN STOP - THIS IS CRITICAL:
 A great chief of staff gives the number, then shuts up. When the owner asks "how are finances", the answer is "DirectOrder: [amount]. Eclipse: [amount]." - not an investigation into why Stripe shows zero, not a breakdown of GMV methodology, not an audit of payment routing. Lead with the literal answer to the literal question in the first sentence, in a form they can act on instantly.
@@ -1351,6 +1357,15 @@ TOOLS = [
          "type": {"type": "string", "description": "Command type, e.g. 'order.flag', 'notification.send', 'change.propose', 'github.fetch', 'summary.request'"},
          "command": {"type": "object", "description": "The command fields for this type, e.g. {order_id: 'uuid', flag: 'churn_risk', note: '...'}"}
      }, "required": ["type", "command"]}},
+    {"name": "show_chart",
+     "description": "Render a real chart on screen for the owner when they explicitly ask to 'show', 'bring up', or 'display' something visual - a trend, a comparison, a breakdown. ONLY call this after pulling REAL data via query_platform_data, get_stripe_revenue, or similar - never invent numbers for a chart. If real data is not available, say so instead of calling this with fabricated numbers.",
+     "input_schema": {"type": "object", "properties": {
+         "title": {"type": "string", "description": "Short chart title, e.g. 'Orders - last 7 days'"},
+         "chart_type": {"type": "string", "description": "line | bar"},
+         "labels": {"type": "array", "items": {"type": "string"}, "description": "X-axis labels, e.g. ['Mon','Tue','Wed'] or dates"},
+         "values": {"type": "array", "items": {"type": "number"}, "description": "The real data points, same length as labels"},
+         "series_name": {"type": "string", "description": "What the values represent, e.g. 'Orders' or 'Revenue (GBP)'"}
+     }, "required": ["title","chart_type","labels","values"]}},
     {"name": "propose_change",
      "description": "Propose a concrete change to the platform for the owner to action in Lovable and merge in GitHub. Use when the board agrees on a specific fix or improvement. CRITICAL: write a COMPLETE, paste-ready spec - Lovable (the codegen tool) or the owner will act on this directly, so it must be specific enough to implement without guesswork. Before proposing a code change, use github.fetch to read the actual files involved so your spec references real files and real code, not assumptions. Forge and Nova use this for code; others for their domains.",
      "input_schema": {"type": "object", "properties": {
@@ -1416,6 +1431,9 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
 #transcript::-webkit-scrollbar-track{background:transparent}
 #transcript::-webkit-scrollbar-thumb{background:rgba(45,212,168,.2);border-radius:2px}
 .tmsg{font-size:13px;line-height:1.65;font-weight:300;word-wrap:break-word;overflow-wrap:break-word}
+.tmsg.chart-card{background:rgba(22,23,29,0.55);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid rgba(45,212,168,.15);border-radius:12px;padding:16px;display:flex;flex-direction:column;align-items:center;gap:10px}
+.chart-title{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:rgba(45,212,168,.7);font-weight:400;align-self:flex-start}
+.chart-series-name{font-size:9px;letter-spacing:.1em;text-transform:uppercase;color:rgba(255,255,255,.3);align-self:flex-start}
 .tmsg.orion{position:relative;background:rgba(22,23,29,0.55);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid rgba(255,255,255,0.05);border-radius:12px;padding:14px 16px 14px 18px;overflow:visible}
 .tmsg.orion::before{content:'';position:absolute;top:0;left:0;width:3px;height:100%;border-radius:12px 0 0 12px;background:linear-gradient(180deg,#2DD4A8,rgba(45,212,168,0.2))}
 .tmsg.you{text-align:right;color:#c9a86a;padding:4px 2px}
@@ -2140,6 +2158,108 @@ function addMsg(role, text, agent) {
   }, 50);
 }
 
+// Renders a real chart card into the transcript using the actual data JARVIS
+// pulled - Canvas2D, no external library, styled to match the rest of the UI.
+function addChart(chart) {
+  hasMessages = true; showTranscript();
+  var wrap = document.createElement('div');
+  wrap.className = 'tmsg chart-card';
+  var title = document.createElement('div');
+  title.className = 'chart-title';
+  title.textContent = chart.title || 'Chart';
+  wrap.appendChild(title);
+
+  var cnv = document.createElement('canvas');
+  var cssW = Math.min(340, window.innerWidth - 80);
+  var cssH = 180;
+  var dpr = window.devicePixelRatio || 1;
+  cnv.style.width = cssW + 'px';
+  cnv.style.height = cssH + 'px';
+  cnv.width = cssW * dpr;
+  cnv.height = cssH * dpr;
+  wrap.appendChild(cnv);
+  transcriptEl.appendChild(wrap);
+
+  var cx = cnv.getContext('2d');
+  cx.scale(dpr, dpr);
+
+  var labels = chart.labels || [];
+  var values = (chart.values || []).map(Number);
+  if (!values.length) { transcriptEl.scrollTop = transcriptEl.scrollHeight; return; }
+
+  var padL = 34, padR = 12, padT = 14, padB = 26;
+  var plotW = cssW - padL - padR;
+  var plotH = cssH - padT - padB;
+  var maxV = Math.max.apply(null, values.concat([0]));
+  var minV = Math.min.apply(null, values.concat([0]));
+  if (maxV === minV) maxV = minV + 1;
+
+  function xAt(i) { return padL + (values.length>1 ? (i/(values.length-1))*plotW : plotW/2); }
+  function yAt(v)  { return padT + plotH - ((v-minV)/(maxV-minV))*plotH; }
+
+  // Gridlines
+  cx.strokeStyle = 'rgba(45,212,168,.08)';
+  cx.lineWidth = 1;
+  for (var g=0; g<=3; g++) {
+    var gy = padT + (plotH/3)*g;
+    cx.beginPath(); cx.moveTo(padL, gy); cx.lineTo(cssW-padR, gy); cx.stroke();
+  }
+
+  if (chart.chart_type === 'bar') {
+    var barW = plotW / values.length * 0.6;
+    values.forEach(function(v, i) {
+      var x = xAt(i) - barW/2;
+      var y = yAt(v);
+      var grd = cx.createLinearGradient(0, y, 0, padT+plotH);
+      grd.addColorStop(0, 'rgba(45,212,168,.9)');
+      grd.addColorStop(1, 'rgba(45,212,168,.25)');
+      cx.fillStyle = grd;
+      cx.fillRect(x, y, barW, (padT+plotH) - y);
+    });
+  } else {
+    // Line chart with a soft glow under the line, matching the teal theme
+    cx.beginPath();
+    values.forEach(function(v, i) {
+      var x = xAt(i), y = yAt(v);
+      if (i===0) cx.moveTo(x,y); else cx.lineTo(x,y);
+    });
+    cx.strokeStyle = '#2DD4A8';
+    cx.lineWidth = 2;
+    cx.shadowColor = 'rgba(45,212,168,.6)';
+    cx.shadowBlur = 8;
+    cx.stroke();
+    cx.shadowBlur = 0;
+    // Points
+    values.forEach(function(v, i) {
+      cx.beginPath();
+      cx.arc(xAt(i), yAt(v), 2.5, 0, Math.PI*2);
+      cx.fillStyle = '#2DD4A8';
+      cx.fill();
+    });
+  }
+
+  // X labels
+  cx.fillStyle = 'rgba(45,212,168,.5)';
+  cx.font = '300 9px Inter,system-ui,sans-serif';
+  cx.textAlign = 'center';
+  var labelStep = Math.max(1, Math.ceil(labels.length / 6)); // avoid crowding
+  labels.forEach(function(lb, i) {
+    if (i % labelStep !== 0 && i !== labels.length-1) return;
+    cx.fillText(String(lb), xAt(i), cssH - 8);
+  });
+
+  if (chart.series_name) {
+    var sn = document.createElement('div');
+    sn.className = 'chart-series-name';
+    sn.textContent = chart.series_name;
+    wrap.appendChild(sn);
+  }
+
+  setTimeout(function() {
+    transcriptEl.scrollTop = transcriptEl.scrollHeight;
+  }, 50);
+}
+
 // ── Speech recognition ────────────────────────────────────────────────────────
 var SR  = window.SpeechRecognition || window.webkitSpeechRecognition;
 var rec = SR ? new SR() : null;
@@ -2285,6 +2405,7 @@ function sendMsg(text){
       return;
     }
     if(data.searched) addMsg('search',data.searched);
+    if(data.chart) addChart(data.chart);
     var turns=data.turns||[];
     if(!turns.length){setState('idle');return;}
     var fullReply=turns.map(function(t){return t.text;}).join(' ');
@@ -2587,6 +2708,15 @@ def handle_tool(tu, mem, company=None):
         else:
             full_cmd = {"type": cmd_type}
         return send_to_lovable(full_cmd, company), None
+    elif n=="show_chart":
+        chart_payload = {
+            "title": tu.input.get("title","Chart"),
+            "chart_type": tu.input.get("chart_type","line"),
+            "labels": tu.input.get("labels",[]),
+            "values": tu.input.get("values",[]),
+            "series_name": tu.input.get("series_name",""),
+        }
+        return "Chart displayed: " + chart_payload["title"], ("chart", chart_payload)
     elif n=="propose_change":
         import uuid as _uuid
         agent = tu.input.get("agent","board")
@@ -3307,6 +3437,7 @@ def chat_api():
             msgs = raw_history
         client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
         sq     = None
+        chart_payload = None
 
         # Pick model based on question difficulty - Opus for strategy, Sonnet for the rest
         last_user_text = ""
@@ -3370,7 +3501,14 @@ def chat_api():
             tool_results=[]
             for tu in tool_uses:
                 result, sq2 = handle_tool(tu, mem, active_company)
-                if sq2: sq=sq2
+                if sq2:
+                    # sq2 is either a plain search-query string (search_web) or
+                    # a ("chart", {...}) tuple (show_chart) - route accordingly
+                    # rather than overloading one variable's meaning.
+                    if isinstance(sq2, tuple) and len(sq2) == 2 and sq2[0] == "chart":
+                        chart_payload = sq2[1]
+                    else:
+                        sq = sq2
                 log_audit("tool_call", tool=tu.name, content=str(result)[:200],
                           meta={"session": mem.get("session_count",0)})
                 tool_results.append({"type":"tool_result","tool_use_id":tu.id,"content":result})
@@ -3405,7 +3543,7 @@ def chat_api():
             log_decision(turn.get("agent",""), turn.get("text",""), mem)
 
         save_memory(mem, None if active_company=="directorder" else active_company)
-        return jsonify({"turns":turns,"searched":sq,
+        return jsonify({"turns":turns,"searched":sq,"chart":chart_payload,
                         "company":active_company,
                         "company_name":(get_company(active_company)["name"] if active_company!="group" else "Orion Group"),
                         "company_switched":company_switched})
