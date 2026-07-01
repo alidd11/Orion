@@ -1414,12 +1414,12 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
 #state-txt{font-size:8px;letter-spacing:.2em;text-transform:uppercase;color:#2DD4A8;margin-top:3px;opacity:.6;transition:all .5s cubic-bezier(0.16,1,0.3,1)}
 #centre-label{position:fixed;bottom:160px;left:50%;transform:translateX(-50%);z-index:5;font-size:9px;letter-spacing:.3em;color:#0f2530;text-transform:uppercase;font-weight:300;pointer-events:none;white-space:nowrap;transition:opacity .6s cubic-bezier(0.16,1,0.3,1)}
 #agent-speaking{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:6;pointer-events:none;text-align:center;transition:opacity .4s cubic-bezier(0.16,1,0.3,1)}
-#jarvis-badge{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:220px;height:220px;border-radius:50%;z-index:5;pointer-events:none;
+#jarvis-badge{--ring-glow:.4;position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:220px;height:220px;border-radius:50%;z-index:5;pointer-events:none;
   border:1px solid rgba(45,212,168,.7);
-  box-shadow:0 0 50px rgba(45,212,168,.4),0 0 100px rgba(45,212,168,.18);
+  box-shadow:0 0 calc(40px + 40px*var(--ring-glow)) rgba(45,212,168,var(--ring-glow)),0 0 calc(80px + 80px*var(--ring-glow)) rgba(45,212,168,calc(var(--ring-glow)*0.5));
   background:transparent;
-  transition:box-shadow .5s cubic-bezier(0.16,1,0.3,1),border-color .5s cubic-bezier(0.16,1,0.3,1)}
-#jarvis-badge.speaking{border-color:rgba(45,212,168,1);box-shadow:0 0 70px rgba(45,212,168,.6),0 0 140px rgba(45,212,168,.3)}
+  transition:border-color .5s cubic-bezier(0.16,1,0.3,1)}
+#jarvis-badge.speaking{border-color:rgba(45,212,168,1)}
 #badge-clock{position:fixed;top:50%;left:50%;transform:translate(-50%,calc(-50% + 150px));z-index:5;text-align:center;pointer-events:none;transition:opacity .5s cubic-bezier(0.16,1,0.3,1)}
 #badge-time{font-size:26px;font-weight:300;letter-spacing:.08em;color:rgba(45,212,168,.85);text-shadow:0 0 16px rgba(45,212,168,.4)}
 #badge-date{font-size:9px;letter-spacing:.25em;text-transform:uppercase;color:rgba(45,212,168,.4);margin-top:4px}
@@ -1539,6 +1539,7 @@ window.addEventListener('resize', resize);
 // ── Clock ─────────────────────────────────────────────────────────────────────
 var clockEl     = document.getElementById('clock');
 var stateTxt    = document.getElementById('state-txt');
+var badgeEl     = document.getElementById('jarvis-badge');
 var badgeTimeEl = document.getElementById('badge-time');
 var badgeDateEl = document.getElementById('badge-date');
 function tickClock() {
@@ -1935,33 +1936,94 @@ function draw() {
   // glow below uses fixed screen-center coordinates (CX, CY), not vertex
   // projection, so no per-frame 3D projection work is needed anymore.
 
-  // Orb inner core glow - the bright centre, pulses when speaking
+  // ═══ LIVING CORE - this is what makes JARVIS feel alive, not a static glow ═══
+  // The old version was two perfectly symmetric, dead-centered circles that
+  // only grew or shrank uniformly - reads as flat no matter how bright. Real
+  // "alive" energy needs: off-center drift, multiple independent layers at
+  // different speeds, irregular flicker, and real distortion when speaking -
+  // not just one clean pulse.
+
+  // Slow independent drift of the glow's center - never perfectly still, even
+  // at idle. Two different sine frequencies per axis so it never repeats a
+  // simple back-and-forth; reads as gentle organic wander, not a metronome.
+  var driftX = Math.sin(t*0.31) * R*0.05 + Math.cos(t*0.17) * R*0.02;
+  var driftY = Math.cos(t*0.23) * R*0.04 + Math.sin(t*0.13) * R*0.02;
+  var coreCX = CX + driftX;
+  var coreCY = CY + driftY;
+
   var glowPulse = 1 + speakAmp * (1.3 + 0.7 * Math.sin(t * 9));
-  var ig = ctx.createRadialGradient(CX, CY-R*0.1, 0, CX, CY, R);
-  ig.addColorStop(0,   'rgba('+cr+','+cg+','+cb+','+(0.05*glowPulse*idlePulse)+')');
-  ig.addColorStop(0.5, 'rgba('+cr+','+cg+','+cb+','+(0.025*glowPulse)+')');
+
+  // Layer 1: wide outer bloom, slowest drift, largest and dimmest
+  var ig = ctx.createRadialGradient(coreCX, coreCY, 0, coreCX, coreCY, R*1.05);
+  ig.addColorStop(0,   'rgba('+cr+','+cg+','+cb+','+(0.055*glowPulse*idlePulse)+')');
+  ig.addColorStop(0.5, 'rgba('+cr+','+cg+','+cb+','+(0.026*glowPulse)+')');
   ig.addColorStop(1, 'transparent');
   ctx.fillStyle = ig;
   ctx.beginPath();
-  ctx.arc(CX, CY, R, 0, Math.PI*2);
+  ctx.arc(coreCX, coreCY, R*1.05, 0, Math.PI*2);
   ctx.fill();
 
-  // Bright hot core point
-  var coreR = R * (0.04 + speakAmp*0.03);
-  var coreG = ctx.createRadialGradient(CX, CY, 0, CX, CY, coreR*6);
-  var coreA = 0.25 + speakAmp*0.4;
-  coreG.addColorStop(0, 'rgba('+Math.min(255,cr+100)+','+Math.min(255,cg+100)+','+Math.min(255,cb+100)+','+coreA+')');
+  // Layer 2: a second bloom offset from the first, its own drift and phase -
+  // when they overlap unevenly it reads as real depth, not a flat disc.
+  var drift2X = Math.sin(t*0.19 + 2.1) * R*0.07;
+  var drift2Y = Math.cos(t*0.27 + 1.4) * R*0.06;
+  var g2 = ctx.createRadialGradient(CX+drift2X, CY+drift2Y, 0, CX+drift2X, CY+drift2Y, R*0.7);
+  g2.addColorStop(0, 'rgba('+cr+','+cg+','+cb+','+(0.04*glowPulse)+')');
+  g2.addColorStop(1, 'transparent');
+  ctx.fillStyle = g2;
+  ctx.beginPath();
+  ctx.arc(CX+drift2X, CY+drift2Y, R*0.7, 0, Math.PI*2);
+  ctx.fill();
+
+  // Irregular flicker on the bright hot core - real energy is never perfectly
+  // smooth. Layer a fast, slightly-random-feeling flicker on top of the
+  // speaking pulse using a few mismatched sine frequencies added together.
+  var flicker = 1 + 0.08*Math.sin(t*23) + 0.05*Math.sin(t*41+1.7) + 0.04*Math.sin(t*13+0.6);
+  var coreR = R * (0.045 + speakAmp*0.035) * flicker;
+  var coreG = ctx.createRadialGradient(coreCX, coreCY, 0, coreCX, coreCY, coreR*6);
+  var coreA = (0.25 + speakAmp*0.45) * flicker;
+  coreG.addColorStop(0,   'rgba('+Math.min(255,cr+110)+','+Math.min(255,cg+110)+','+Math.min(255,cb+110)+','+coreA+')');
+  coreG.addColorStop(0.4, 'rgba('+Math.min(255,cr+60)+','+Math.min(255,cg+60)+','+Math.min(255,cb+60)+','+(coreA*0.4)+')');
   coreG.addColorStop(1, 'transparent');
   ctx.fillStyle = coreG;
   ctx.beginPath();
-  ctx.arc(CX, CY, coreR*6, 0, Math.PI*2);
+  ctx.arc(coreCX, coreCY, coreR*6, 0, Math.PI*2);
   ctx.fill();
+
+  // Speaking-only: thin energy arcs that sweep around the core, giving real
+  // motion instead of a pulse - like something is actively processing, not
+  // just glowing brighter. Two arcs at different radii and speeds.
+  if (speakAmp > 0.05) {
+    [0, 1].forEach(function(idx) {
+      var arcR = R * (0.5 + idx*0.22);
+      var arcSpeed = idx===0 ? 2.2 : -1.6;
+      var arcStart = t * arcSpeed + idx*2.4;
+      var arcLen = 0.9 + 0.4*Math.sin(t*3 + idx);
+      ctx.beginPath();
+      ctx.arc(coreCX, coreCY, arcR, arcStart, arcStart + arcLen);
+      ctx.strokeStyle = 'rgba('+cr+','+cg+','+cb+','+(speakAmp*0.35)+')';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    });
+  }
 
   // Agent dots removed for single-badge mode. agentAngles/agentSpeeds still
   // advance quietly below in case any future feature wants them again, but
   // nothing from AGENTS is drawn on the canvas anymore - the badge and the
   // HTML name/role labels (showSpeakingAgent) carry that job instead.
   AGENTS.forEach(function(ag, i) { agentAngles[i] += agentSpeeds[i] * 0.003; });
+
+  // Badge ring itself breathes and reacts too, not just the glow behind it -
+  // driven by the SAME t/speakAmp/voiceLevel every frame so ring and core
+  // move together as one living thing, not two disconnected effects.
+  if (badgeEl) {
+    var ringBreath = 1 + 0.012*Math.sin(t*1.1) + 0.006*Math.sin(t*2.7+1.2);
+    var ringSpeak  = 1 + speakAmp * (0.045 + 0.02*Math.sin(t*7));
+    var ringScale  = ringBreath * ringSpeak;
+    var ringGlow   = 0.4 + 0.15*idlePulse + speakAmp*0.5 + voiceLevel*0.25;
+    badgeEl.style.transform = 'translate(-50%,-50%) scale(' + ringScale.toFixed(4) + ')';
+    badgeEl.style.setProperty('--ring-glow', ringGlow.toFixed(3));
+  }
 
   // Back to normal blending (kept even though no canvas labels are drawn
   // anymore, so any future additive layer someone adds above doesn't leak
