@@ -3,7 +3,7 @@ webhook.py - Orion - DirectOrder AI Board
 """
 
 import os, hmac, hashlib, json, logging, time, requests, uuid as _uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from collections import OrderedDict
 from flask import Flask, request, jsonify, Response
@@ -29,6 +29,13 @@ SUPABASE_KEY          = os.environ.get("SUPABASE_SERVICE_KEY", "")
 # EclipseRBLX platform connection (second company)
 ECLIPSE_INBOUND_URL    = os.environ.get("ECLIPSE_INBOUND_URL", "")
 ECLIPSE_WEBHOOK_SECRET = os.environ.get("ECLIPSE_WEBHOOK_SECRET", "")
+
+# EclipseRBLX Discord community - a small always-on bot forwards join/leave
+# (and later, message activity) events here as they happen. Discord's own
+# API only gives a current snapshot, not history, so this webhook + the
+# persistent storage below is what makes "new members this week" answerable
+# at all - without it there is nothing to query.
+DISCORD_WEBHOOK_SECRET = os.environ.get("DISCORD_WEBHOOK_SECRET", "")
 
 # ─────────────────────────────────────────────────────────────────────────────
 # HOLDING COMPANY STRUCTURE
@@ -189,6 +196,63 @@ def store_platform_event(event_type, data):
     PENDING_EVENTS.sort(key=lambda e: (SEVERITY_ORDER.get(e["severity"],2), e["ts"]))
     if len(PENDING_EVENTS) > MAX_EVENTS: PENDING_EVENTS.pop()
     log_audit("platform_event", content=event_type, meta={"severity":routing["severity"]})
+
+def store_discord_event(event_type, data):
+    """
+    Persistent storage for Discord community events (member joins/leaves,
+    later message activity) - deliberately SEPARATE from PENDING_EVENTS,
+    which is a capped, ephemeral queue meant for live flagging, not history.
+    "How many new members this week" needs real durable history, so this
+    writes to Supabase directly (the same infrastructure already proven
+    reliable for memory), one row per event, queryable by date range.
+    """
+    if not (SUPABASE_URL and SUPABASE_KEY):
+        logger.warning("Discord event received but Supabase not configured - event not persisted: %s", event_type)
+        return False
+    row = {
+        "event_type": event_type,
+        "data": data,
+        "ts": datetime.utcnow().isoformat(),
+    }
+    try:
+        r = requests.post(
+            SUPABASE_URL.rstrip("/") + "/rest/v1/discord_events",
+            headers={
+                "apikey": SUPABASE_KEY,
+                "Authorization": "Bearer " + SUPABASE_KEY,
+                "Content-Type": "application/json",
+                "Prefer": "return=minimal",
+            },
+            json=row, timeout=8,
+        )
+        if not r.ok:
+            logger.warning("Discord event storage failed: %s %s", r.status_code, r.text[:200])
+            return False
+        return True
+    except Exception as e:
+        logger.warning("Discord event storage error: %s", e)
+        return False
+
+def query_discord_events(event_type=None, since_days=7):
+    """Read back Discord event history for a time window - used by the
+    get_discord_stats tool to answer real questions with real counts,
+    never invented ones."""
+    if not (SUPABASE_URL and SUPABASE_KEY):
+        return None
+    since = (datetime.utcnow() - timedelta(days=since_days)).isoformat()
+    try:
+        url = SUPABASE_URL.rstrip("/") + "/rest/v1/discord_events?ts=gte." + since + "&order=ts.desc&limit=1000"
+        if event_type:
+            url += "&event_type=eq." + event_type
+        r = requests.get(url, headers={
+            "apikey": SUPABASE_KEY,
+            "Authorization": "Bearer " + SUPABASE_KEY,
+        }, timeout=8)
+        if r.ok:
+            return r.json()
+    except Exception as e:
+        logger.warning("Discord event query error: %s", e)
+    return None
 
 def build_event_context():
     unseen = [e for e in PENDING_EVENTS if not e["seen"]]
@@ -1140,6 +1204,7 @@ You ARE connected to the DirectOrder platform through Lovable. You can receive e
 - Call get_recent_payments to see recent transaction activity
 - Call get_failed_payments when discussing payment issues
 - Call get_platform_events to check live platform activity
+- Call get_discord_stats whenever the owner asks about the Discord community - member count, new joins, people leaving, growth. This is real logged data, never a guess. If asked about a period before the bot was connected, say so honestly rather than estimating.
 THE CODE CHANGE WORKFLOW - how the board actually ships fixes:
 When the board identifies a code fix or improvement, the flow is: (1) Forge or Nova reads the actual files with github.fetch so the proposal is grounded in real code, (2) the board agrees the specific change, (3) propose_change files a COMPLETE, paste-ready spec, (4) the owner drops that spec into Lovable which writes the code, (5) it syncs to GitHub and the owner reviews and merges. Your job in that chain is steps 1-3: read the real code, agree the change, and write a spec so precise that Lovable can implement it without guessing. A vague proposal wastes everyone's time. A precise one gets shipped.
 
@@ -1213,6 +1278,11 @@ TOOLS = [
     {"name": "get_stripe_revenue",
      "description": "Get real revenue from Stripe. Call when asked about money, revenue, sales.",
      "input_schema": {"type": "object", "properties": {}}},
+    {"name": "get_discord_stats",
+     "description": "Get REAL Eclipse community Discord stats - total members, new joins, and departures over a real time window, from actual logged events. Only works for periods since the Discord bot was connected - there is no retroactive history before that. If asked about a period before the bot was live, say so honestly rather than guessing.",
+     "input_schema": {"type": "object", "properties": {
+         "days": {"type": "integer", "description": "How many days back to look, e.g. 7 for 'this week', 30 for 'this month'. Defaults to 7."}
+     }}},
     {"name": "get_stripe_balance",
      "description": "Get Stripe account balance.",
      "input_schema": {"type": "object", "properties": {}}},
@@ -2568,6 +2638,48 @@ def get_stripe_revenue():
     ta,tc=sum_charges(today)
     return "Today: pound{:.2f} from {} payments.".format(ta/100,tc)
 
+def get_discord_stats(days=7):
+    """
+    Real Eclipse community stats from actually-logged Discord events. Never
+    invents a number - if the bot has not been connected long enough to
+    cover the requested window, or Supabase is not configured, this says so
+    plainly rather than guessing.
+    """
+    if not (SUPABASE_URL and SUPABASE_KEY):
+        return ("Discord tracking is not set up yet - the community bot and storage "
+                "need to be connected before this can answer with real numbers.")
+    events = query_discord_events(since_days=days)
+    if events is None:
+        return "Could not reach Discord event storage right now - try again shortly."
+    if not events:
+        return ("No Discord events logged in the last {} days. Either nothing happened, "
+                 "or the bot has not been running that long yet - worth checking which.").format(days)
+
+    joins  = [e for e in events if e.get("event_type") == "member_join"]
+    leaves = [e for e in events if e.get("event_type") == "member_leave"]
+    earliest = min(e.get("ts","") for e in events) if events else ""
+
+    net = len(joins) - len(leaves)
+    net_str = "+{}".format(net) if net >= 0 else str(net)
+
+    result = ("Last {} days: {} new members joined, {} left. Net {}.").format(
+        days, len(joins), len(leaves), net_str)
+
+    # Honest caveat if the tracked window is shorter than what was asked for -
+    # e.g. asked for 30 days but the bot has only been logging for 5.
+    try:
+        earliest_dt = datetime.fromisoformat(earliest) if earliest else None
+        if earliest_dt:
+            actual_days_covered = (datetime.utcnow() - earliest_dt).total_seconds() / 86400
+            if actual_days_covered < days - 0.5:
+                result += (" Note: tracking has only been running for about {} day(s), "
+                    "so this does not cover the full {}-day window asked for.").format(
+                    int(actual_days_covered), days)
+    except Exception:
+        pass
+
+    return result
+
 def get_stripe_balance():
     d=stripe_req("balance")
     if "error" in d: return "Balance unavailable."
@@ -2691,6 +2803,9 @@ def handle_tool(tu, mem, company=None):
         return "Need agent and knowledge.", None
     elif n=="get_stripe_revenue":
         return get_stripe_revenue(), None
+    elif n=="get_discord_stats":
+        days = tu.input.get("days", 7)
+        return get_discord_stats(days), None
     elif n=="get_stripe_balance":
         return get_stripe_balance(), None
     elif n=="get_platform_events":
@@ -3703,6 +3818,24 @@ def directorder_webhook():
     store_platform_event(event_type, data)
     logger.info("Platform event: %s", event_type)
     return jsonify({"status":"received","event":event_type})
+
+@app.route("/hooks/discord", methods=["POST"])
+def discord_webhook():
+    """
+    Receives events from the small always-on Discord bot watching the
+    Eclipse community server - member joins, leaves, and (later) message
+    activity. Uses its own separate HMAC secret from DirectOrder's, matching
+    the pattern already used for Eclipse's own platform webhook.
+    """
+    sig = request.headers.get("X-Discord-Signature", "")
+    if DISCORD_WEBHOOK_SECRET and not verify_sig(request.data, sig):
+        return jsonify({"error": "Invalid signature"}), 401
+    payload = request.get_json() or {}
+    event_type = payload.get("type", "unknown")  # e.g. member_join, member_leave, message_sent
+    data = payload.get("data", payload)
+    stored = store_discord_event(event_type, data)
+    logger.info("Discord event: %s (stored=%s)", event_type, stored)
+    return jsonify({"status": "received", "event": event_type, "stored": stored})
 
 @app.route("/stripe/webhook", methods=["POST"])
 def stripe_webhook():
