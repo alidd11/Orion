@@ -1568,6 +1568,7 @@ var STATE_COLORS = {
   listening:  {r:90,  g:190, b:255, label:'Listening\u2026'},
   processing: {r:70,  g:130, b:230, label:'Processing\u2026'},
   speaking:   {r:70,  g:175, b:255, label:'Speaking'},
+  success:    {r:110, g:230, b:180, label:'Standing by'},
   error:      {r:230, g:90,  b:90,  label:'Error'},
 };
 var curR=45, curG=212, curB=168;
@@ -2150,7 +2151,15 @@ function stopAllAudio() {
 function playNext() {
   if (!audioQueue.length) {
     audioPlaying = false;
-    setState('idle');
+    // Brief success beat before settling to idle - a clean response deserves
+    // a moment of visual confirmation, not the same fade-to-idle an error
+    // gets. Kept short (450ms) so it reads as a beat, not a lingering state.
+    if (STATE !== 'error') {
+      setState('success');
+      setTimeout(function(){ if (STATE === 'success') setState('idle'); }, 450);
+    } else {
+      setState('idle');
+    }
     document.getElementById('speaking-bar').style.display = 'none';
     hideSpeakingAgent();
     // Continuous voice: once the owner has tapped in, keep listening after
