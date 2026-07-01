@@ -3822,14 +3822,24 @@ def directorder_webhook():
 @app.route("/hooks/discord", methods=["POST"])
 def discord_webhook():
     """
-    Receives events from the small always-on Discord bot watching the
-    Eclipse community server - member joins, leaves, and (later) message
-    activity. Uses its own separate HMAC secret from DirectOrder's, matching
-    the pattern already used for Eclipse's own platform webhook.
+    Receives events from BotGhost's "Send an API Request" action, configured
+    on the member-join and member-leave events in the Eclipse Discord server.
+    BotGhost's visual builder cannot compute a real HMAC-SHA256 signature
+    (that requires actual scripting, which BotGhost's drag-and-drop action
+    blocks do not offer) - matching the timestamped HMAC scheme used by
+    DirectOrder's and Stripe's webhooks would be a real security IMPROVEMENT
+    on paper, but is not achievable with BotGhost as the sender, so it would
+    just silently reject every real event.
+    Instead this uses a simple shared-secret header check: BotGhost sends
+    the DISCORD_WEBHOOK_SECRET value directly as a header BotGhost's builder
+    CAN produce (a plain custom header field), and this compares it with a
+    constant-time comparison to avoid timing attacks. Genuine security, just
+    matched to what the actual sending tool can do rather than an unusable
+    scheme that looks stronger on paper.
     """
-    sig = request.headers.get("X-Discord-Signature", "")
-    if DISCORD_WEBHOOK_SECRET and not verify_sig(request.data, sig):
-        return jsonify({"error": "Invalid signature"}), 401
+    provided_secret = request.headers.get("X-Discord-Webhook-Secret", "")
+    if DISCORD_WEBHOOK_SECRET and not hmac.compare_digest(provided_secret, DISCORD_WEBHOOK_SECRET):
+        return jsonify({"error": "Invalid or missing webhook secret"}), 401
     payload = request.get_json() or {}
     event_type = payload.get("type", "unknown")  # e.g. member_join, member_leave, message_sent
     data = payload.get("data", payload)
