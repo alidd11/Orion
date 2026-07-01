@@ -1392,6 +1392,9 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
   transition:box-shadow .5s cubic-bezier(0.16,1,0.3,1),border-color .5s cubic-bezier(0.16,1,0.3,1)}
 #jarvis-badge::before{content:'';position:absolute;inset:14px;border-radius:50%;border:1px solid rgba(45,212,168,.22)}
 #jarvis-badge.speaking{border-color:rgba(45,212,168,.85);box-shadow:0 0 80px rgba(45,212,168,.55),0 0 160px rgba(45,212,168,.25),inset 0 0 50px rgba(45,212,168,.2)}
+#badge-clock{position:fixed;top:50%;left:50%;transform:translate(-50%,calc(-50% + 150px));z-index:5;text-align:center;pointer-events:none;transition:opacity .5s cubic-bezier(0.16,1,0.3,1)}
+#badge-time{font-size:26px;font-weight:300;letter-spacing:.08em;color:rgba(45,212,168,.85);text-shadow:0 0 16px rgba(45,212,168,.4)}
+#badge-date{font-size:9px;letter-spacing:.25em;text-transform:uppercase;color:rgba(45,212,168,.4);margin-top:4px}
 #agent-speaking-name{font-size:16px;letter-spacing:.2em;text-transform:uppercase;font-weight:400;color:#2DD4A8;opacity:1;text-shadow:0 0 20px rgba(45,212,168,.6);transition:all .5s cubic-bezier(0.16,1,0.3,1)}
 #agent-speaking-role{font-size:9px;letter-spacing:.18em;text-transform:uppercase;color:rgba(45,212,168,.45);opacity:1;transition:all .5s;margin-top:6px}
 #transcript-wrap{position:fixed;top:40%;bottom:132px;left:0;right:0;z-index:8;overflow:hidden;pointer-events:auto;display:flex;flex-direction:column;justify-content:flex-end;-webkit-mask-image:linear-gradient(180deg,transparent 0,#000 48px,#000 100%);mask-image:linear-gradient(180deg,transparent 0,#000 48px,#000 100%)}
@@ -1460,6 +1463,10 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
   <div id="agent-speaking-name">JARVIS</div>
   <div id="agent-speaking-role"></div>
 </div>
+<div id="badge-clock">
+  <div id="badge-time">--:--</div>
+  <div id="badge-date">-</div>
+</div>
 <div id="transcript-wrap"><div id="transcript"></div></div>
 
 <div id="bottom">
@@ -1499,12 +1506,19 @@ resize();
 window.addEventListener('resize', resize);
 
 // ── Clock ─────────────────────────────────────────────────────────────────────
-var clockEl  = document.getElementById('clock');
-var stateTxt = document.getElementById('state-txt');
-setInterval(function() {
-  clockEl.textContent = new Date().toLocaleTimeString('en-GB', {hour12:false});
-}, 1000);
-clockEl.textContent = new Date().toLocaleTimeString('en-GB', {hour12:false});
+var clockEl     = document.getElementById('clock');
+var stateTxt    = document.getElementById('state-txt');
+var badgeTimeEl = document.getElementById('badge-time');
+var badgeDateEl = document.getElementById('badge-date');
+function tickClock() {
+  var now = new Date();
+  var timeStr = now.toLocaleTimeString('en-GB', {hour12:false});
+  clockEl.textContent = timeStr;
+  if (badgeTimeEl) badgeTimeEl.textContent = timeStr.slice(0,5); // HH:MM, cleaner in the badge
+  if (badgeDateEl) badgeDateEl.textContent = now.toLocaleDateString('en-GB', {weekday:'long', day:'numeric', month:'short'});
+}
+setInterval(tickClock, 1000);
+tickClock();
 
 // ── State ─────────────────────────────────────────────────────────────────────
 var STATE = 'idle';
@@ -1525,6 +1539,11 @@ function setState(name) {
   tgtR=c.r; tgtG=c.g; tgtB=c.b;
   stateTxt.textContent = c.label;
   speakTgt = (name === 'speaking') ? 1 : 0;
+  // Badge clock: visible only at rest (idle). While JARVIS is actively
+  // listening, thinking, or speaking, the clock fades out so the badge
+  // reads as purely active - matching standby vs active from the reference.
+  var badgeClock = document.getElementById('badge-clock');
+  if (badgeClock) badgeClock.style.opacity = (name === 'idle') ? '1' : '0';
 }
 
 // ── Geodesic sphere vertices ──────────────────────────────────────────────────
