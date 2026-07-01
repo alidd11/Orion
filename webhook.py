@@ -1384,9 +1384,16 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
 #clock{font-size:10px;color:#1a2e38;letter-spacing:.08em}
 #state-txt{font-size:8px;letter-spacing:.2em;text-transform:uppercase;color:#2DD4A8;margin-top:3px;opacity:.6;transition:all .5s cubic-bezier(0.16,1,0.3,1)}
 #centre-label{position:fixed;bottom:160px;left:50%;transform:translateX(-50%);z-index:5;font-size:9px;letter-spacing:.3em;color:#0f2530;text-transform:uppercase;font-weight:300;pointer-events:none;white-space:nowrap;transition:opacity .6s cubic-bezier(0.16,1,0.3,1)}
-#agent-speaking{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:6;pointer-events:none;text-align:center;margin-top:130px;transition:opacity .4s cubic-bezier(0.16,1,0.3,1)}
-#agent-speaking-name{font-size:11px;letter-spacing:.25em;text-transform:uppercase;font-weight:300;color:#2DD4A8;opacity:0;transition:all .4s cubic-bezier(0.16,1,0.3,1)}
-#agent-speaking-role{font-size:8px;letter-spacing:.15em;text-transform:uppercase;color:#1a3545;opacity:0;transition:all .4s;margin-top:3px}
+#agent-speaking{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:6;pointer-events:none;text-align:center;transition:opacity .4s cubic-bezier(0.16,1,0.3,1)}
+#jarvis-badge{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:220px;height:220px;border-radius:50%;z-index:5;pointer-events:none;
+  border:1.5px solid rgba(45,212,168,.5);
+  box-shadow:0 0 60px rgba(45,212,168,.35),0 0 120px rgba(45,212,168,.15),inset 0 0 40px rgba(45,212,168,.12);
+  background:radial-gradient(circle at 50% 45%,rgba(45,212,168,.14) 0%,rgba(45,212,168,.04) 55%,transparent 75%);
+  transition:box-shadow .5s cubic-bezier(0.16,1,0.3,1),border-color .5s cubic-bezier(0.16,1,0.3,1)}
+#jarvis-badge::before{content:'';position:absolute;inset:14px;border-radius:50%;border:1px solid rgba(45,212,168,.22)}
+#jarvis-badge.speaking{border-color:rgba(45,212,168,.85);box-shadow:0 0 80px rgba(45,212,168,.55),0 0 160px rgba(45,212,168,.25),inset 0 0 50px rgba(45,212,168,.2)}
+#agent-speaking-name{font-size:16px;letter-spacing:.2em;text-transform:uppercase;font-weight:400;color:#2DD4A8;opacity:1;text-shadow:0 0 20px rgba(45,212,168,.6);transition:all .5s cubic-bezier(0.16,1,0.3,1)}
+#agent-speaking-role{font-size:9px;letter-spacing:.18em;text-transform:uppercase;color:rgba(45,212,168,.45);opacity:1;transition:all .5s;margin-top:6px}
 #transcript-wrap{position:fixed;top:40%;bottom:132px;left:0;right:0;z-index:8;overflow:hidden;pointer-events:auto;display:flex;flex-direction:column;justify-content:flex-end;-webkit-mask-image:linear-gradient(180deg,transparent 0,#000 48px,#000 100%);mask-image:linear-gradient(180deg,transparent 0,#000 48px,#000 100%)}
 #transcript{max-height:100%;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:12px 18px;display:flex;flex-direction:column;gap:10px;scrollbar-width:thin;scrollbar-color:rgba(45,212,168,.15) transparent}
 #transcript::-webkit-scrollbar{width:2px}
@@ -1448,8 +1455,9 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
 </div>
 
 <div id="centre-label">Say &ldquo;Hey JARVIS&rdquo;</div>
+<div id="jarvis-badge"></div>
 <div id="agent-speaking">
-  <div id="agent-speaking-name"></div>
+  <div id="agent-speaking-name">JARVIS</div>
   <div id="agent-speaking-role"></div>
 </div>
 <div id="transcript-wrap"><div id="transcript"></div></div>
@@ -1718,23 +1726,34 @@ function showSpeakingAgent(agentId) {
   var info = namesForCompany()[agentId] || {name: 'JARVIS', role: ''};
   var nameEl = document.getElementById('agent-speaking-name');
   var roleEl = document.getElementById('agent-speaking-role');
+  var badge  = document.getElementById('jarvis-badge');
   if (!nameEl) return;
-  nameEl.textContent = info.name;
-  roleEl.textContent = info.role;
-  nameEl.style.color = '';
-  // Colour match the agent dot
+  // JARVIS himself keeps the default badge name; a specialist swaps the
+  // center text to their name and role while they speak.
+  nameEl.textContent = (agentId==='orion' || !agentId) ? 'JARVIS' : info.name;
+  roleEl.textContent = (agentId==='orion' || !agentId) ? '' : info.role;
+  nameEl.style.color = '#2DD4A8';
+  // Colour match the agent dot for a specialist speaking
   var ag = AGENTS.find(function(a){return a.id===agentId;});
-  if (ag) nameEl.style.color = 'rgb('+ag.color[0]+','+ag.color[1]+','+ag.color[2]+')';
+  if (ag && agentId!=='orion') nameEl.style.color = 'rgb('+ag.color[0]+','+ag.color[1]+','+ag.color[2]+')';
   nameEl.style.opacity = '1';
   roleEl.style.opacity = '1';
+  if (badge) badge.classList.add('speaking');
 }
 
 function hideSpeakingAgent() {
   var nameEl = document.getElementById('agent-speaking-name');
   var roleEl = document.getElementById('agent-speaking-role');
+  var badge  = document.getElementById('jarvis-badge');
   if (!nameEl) return;
-  nameEl.style.opacity = '0';
-  roleEl.style.opacity = '0';
+  // Revert to the JARVIS badge rather than going blank - the center of the
+  // orb always shows something, JARVIS by default, a specialist while they talk.
+  nameEl.textContent = 'JARVIS';
+  nameEl.style.color = '#2DD4A8';
+  roleEl.textContent = '';
+  nameEl.style.opacity = '1';
+  roleEl.style.opacity = '1';
+  if (badge) badge.classList.remove('speaking');
 }
 
 // ── Rotation state ────────────────────────────────────────────────────────────
@@ -1860,74 +1879,11 @@ function draw() {
   bloomLayer(R*1.5, 0.05);   // medium
   bloomLayer(R*0.9, 0.06);   // tight core bloom
 
-  // Project all vertices - with wave deformation when speaking
-  var projected = VERTS.map(function(v) { return project(v, true); });
-
-  // Sort edges by average z for depth
-  var edgesWithZ = EDGES.map(function(e) {
-    var za = projected[e[0]].z, zb = projected[e[1]].z;
-    return {e:e, z:(za+zb)/2};
-  });
-  edgesWithZ.sort(function(a,b){return a.z-b.z});
-
-  // Draw edges - additive, depth-lit. Front edges glow brighter and stack.
-  edgesWithZ.forEach(function(item) {
-    var pa = projected[item.e[0]];
-    var pb = projected[item.e[1]];
-    var depth = (item.z + 1) / 2; // 0=back, 1=front
-    var alpha = STATE === 'idle'
-      ? 0.03 + depth * 0.10
-      : 0.04 + depth * 0.14;
-    alpha *= (0.8 + 0.2*idlePulse);
-    ctx.strokeStyle = 'rgba('+cr+','+cg+','+cb+','+alpha+')';
-    ctx.lineWidth = 0.4 + depth * 0.7;
-    ctx.beginPath();
-    ctx.moveTo(pa.x, pa.y);
-    ctx.lineTo(pb.x, pb.y);
-    ctx.stroke();
-  });
-
-  // Particle wisps drifting on the sphere surface - bright additive motes
-  WISPS.forEach(function(wp) {
-    wp.lon += wp.speed;
-    wp.lat += Math.sin(t*0.5 + wp.phase) * wp.drift;
-    var vx = Math.cos(wp.lat)*Math.cos(wp.lon);
-    var vy = Math.sin(wp.lat);
-    var vz = Math.cos(wp.lat)*Math.sin(wp.lon);
-    var p = project([vx, vy, vz], true);
-    if (p.z < -0.2) return;
-    var depth = (p.z + 1) / 2;
-    var flick = 0.5 + 0.5*Math.sin(t*3 + wp.phase);
-    var wr = wp.size * (0.6 + depth*0.8) * (1 + speakAmp*0.6);
-    var wa = (0.15 + depth*0.35) * flick * (1 + speakAmp);
-    var wg = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, wr*4);
-    wg.addColorStop(0, 'rgba('+cr+','+cg+','+cb+','+wa+')');
-    wg.addColorStop(1, 'transparent');
-    ctx.fillStyle = wg;
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, wr*4, 0, Math.PI*2);
-    ctx.fill();
-  });
-
-  // Network nodes - bright additive points with glow halos
-  NODE_VERTS.forEach(function(idx) {
-    var p = projected[idx];
-    if (p.z < -0.1) return;
-    var depth = (p.z + 1) / 2;
-    var nodeR = 1.3 + depth * 1.4;
-    var alpha = 0.25 + depth * 0.5;
-    var grd = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, nodeR*4);
-    grd.addColorStop(0, 'rgba('+cr+','+cg+','+cb+','+(alpha*0.5)+')');
-    grd.addColorStop(1, 'transparent');
-    ctx.fillStyle = grd;
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, nodeR*4, 0, Math.PI*2);
-    ctx.fill();
-    ctx.fillStyle = 'rgba('+Math.min(255,cr+60)+','+Math.min(255,cg+60)+','+Math.min(255,cb+60)+','+alpha+')';
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, nodeR, 0, Math.PI*2);
-    ctx.fill();
-  });
+  // Single-badge mode: the constellation (wireframe sphere, wisps, network
+  // nodes, agent dots, and their canvas-drawn labels) is intentionally
+  // removed - JARVIS is one glowing core badge, not a visible team. The core
+  // glow below uses fixed screen-center coordinates (CX, CY), not vertex
+  // projection, so no per-frame 3D projection work is needed anymore.
 
   // Orb inner core glow - the bright centre, pulses when speaking
   var glowPulse = 1 + speakAmp * (1.3 + 0.7 * Math.sin(t * 9));
@@ -1951,78 +1907,16 @@ function draw() {
   ctx.arc(CX, CY, coreR*6, 0, Math.PI*2);
   ctx.fill();
 
-  // Agent dots orbiting on sphere surface (additive glow)
-  AGENTS.forEach(function(ag, i) {
-    agentAngles[i] += agentSpeeds[i] * 0.003;
-    var a = agentAngles[i];
-    var lat = ag.lat;
-    var lon = a;
-    var vx = Math.cos(lat)*Math.cos(lon);
-    var vy = Math.sin(lat);
-    var vz = Math.cos(lat)*Math.sin(lon);
-    var p = project([vx, vy, vz]);
-    if (p.z < 0) return;
+  // Agent dots removed for single-badge mode. agentAngles/agentSpeeds still
+  // advance quietly below in case any future feature wants them again, but
+  // nothing from AGENTS is drawn on the canvas anymore - the badge and the
+  // HTML name/role labels (showSpeakingAgent) carry that job instead.
+  AGENTS.forEach(function(ag, i) { agentAngles[i] += agentSpeeds[i] * 0.003; });
 
-    var isActive = ag.id === activeAgent;
-    var speaking = isActive && speakAmp > 0.01;
-    var dotR = isActive ? 6 : 4;
-    var col = ag.color;
-    var alpha = 0.6 + p.z * 0.4;
-    var glowMul = 0.5;
-
-    if (isActive) {
-      var pulseSpeed = speaking ? 9 : 5;
-      var pulseSize  = speaking ? (2.5 + 2.5 * speakAmp) : 1.5;
-      dotR += Math.sin(t*pulseSpeed) * pulseSize + (speaking ? 2 : 0);
-      alpha = 1;
-      glowMul = speaking ? (0.9 + 0.5 * Math.sin(t*9)) : 0.6;
-    }
-
-    var glowR = speaking ? dotR*5 : dotR*3.5;
-    var gg = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, glowR);
-    gg.addColorStop(0, 'rgba('+col[0]+','+col[1]+','+col[2]+','+(alpha*glowMul)+')');
-    gg.addColorStop(1, 'transparent');
-    ctx.fillStyle = gg;
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, glowR, 0, Math.PI*2);
-    ctx.fill();
-
-    // Bright dot core
-    ctx.fillStyle = 'rgba('+Math.min(255,col[0]+80)+','+Math.min(255,col[1]+80)+','+Math.min(255,col[2]+80)+','+alpha+')';
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, dotR, 0, Math.PI*2);
-    ctx.fill();
-
-    // Connecting line - lights up when speaking
-    var lineAlpha = speaking ? (0.3 + 0.4 * Math.sin(t*9)) : 0.10;
-    var lineWidth = speaking ? 1.5 : 0.5;
-    ctx.strokeStyle = 'rgba('+col[0]+','+col[1]+','+col[2]+','+lineAlpha+')';
-    ctx.lineWidth = lineWidth;
-    ctx.beginPath();
-    ctx.moveTo(CX, CY);
-    ctx.lineTo(p.x, p.y);
-    ctx.stroke();
-  });
-
-  // ═══ BACK TO NORMAL BLENDING for text labels (text should not glow-stack) ═══
+  // Back to normal blending (kept even though no canvas labels are drawn
+  // anymore, so any future additive layer someone adds above doesn't leak
+  // into whatever renders next).
   ctx.globalCompositeOperation = 'source-over';
-  AGENTS.forEach(function(ag, i) {
-    var a = agentAngles[i];
-    var lat = ag.lat, lon = a;
-    var vx = Math.cos(lat)*Math.cos(lon);
-    var vy = Math.sin(lat);
-    var vz = Math.cos(lat)*Math.sin(lon);
-    var p = project([vx, vy, vz]);
-    if (p.z < 0) return;
-    var isActive = ag.id === activeAgent;
-    var col = ag.color;
-    var dotR = isActive ? 8 : 4;
-    ctx.fillStyle = 'rgba('+col[0]+','+col[1]+','+col[2]+','+(isActive?0.9:0.55)+')';
-    ctx.font = '300 8px Inter,system-ui,sans-serif';
-    ctx.letterSpacing = '0.1em';
-    ctx.textAlign = 'center';
-    ctx.fillText(ag.name.toUpperCase(), p.x, p.y + dotR + 10);
-  });
 
   requestAnimationFrame(draw);
 }
