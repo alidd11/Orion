@@ -1388,7 +1388,7 @@ CHAT_PAGE = """<!DOCTYPE html>
 html,body{width:100%;height:100%;overflow:hidden;background:#0E0F13}
 body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
 #c{position:fixed;top:0;left:0;width:100%;height:100%;z-index:1}
-#header{position:fixed;top:0;left:0;right:0;z-index:10;padding:14px 18px;display:flex;align-items:center;justify-content:space-between;background:rgba(14,15,19,0.35);backdrop-filter:blur(16px) saturate(1.2);-webkit-backdrop-filter:blur(16px) saturate(1.2);border-bottom:1px solid rgba(45,212,168,0.08);pointer-events:none}
+#header{display:none}
 #logo{display:flex;align-items:center;gap:10px}
 #pulse{width:6px;height:6px;border-radius:50%;background:#2DD4A8;box-shadow:0 0 8px #2DD4A8;animation:blink 2s ease-in-out infinite;flex-shrink:0}
 @keyframes blink{0%,100%{opacity:1}50%{opacity:.2}}
@@ -1400,12 +1400,11 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
 #centre-label{position:fixed;bottom:160px;left:50%;transform:translateX(-50%);z-index:5;font-size:9px;letter-spacing:.3em;color:#0f2530;text-transform:uppercase;font-weight:300;pointer-events:none;white-space:nowrap;transition:opacity .6s cubic-bezier(0.16,1,0.3,1)}
 #agent-speaking{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:6;pointer-events:none;text-align:center;transition:opacity .4s cubic-bezier(0.16,1,0.3,1)}
 #jarvis-badge{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:220px;height:220px;border-radius:50%;z-index:5;pointer-events:none;
-  border:1.5px solid rgba(45,212,168,.5);
-  box-shadow:0 0 60px rgba(45,212,168,.35),0 0 120px rgba(45,212,168,.15),inset 0 0 40px rgba(45,212,168,.12);
-  background:radial-gradient(circle at 50% 45%,rgba(45,212,168,.14) 0%,rgba(45,212,168,.04) 55%,transparent 75%);
+  border:1px solid rgba(45,212,168,.7);
+  box-shadow:0 0 50px rgba(45,212,168,.4),0 0 100px rgba(45,212,168,.18);
+  background:transparent;
   transition:box-shadow .5s cubic-bezier(0.16,1,0.3,1),border-color .5s cubic-bezier(0.16,1,0.3,1)}
-#jarvis-badge::before{content:'';position:absolute;inset:14px;border-radius:50%;border:1px solid rgba(45,212,168,.22)}
-#jarvis-badge.speaking{border-color:rgba(45,212,168,.85);box-shadow:0 0 80px rgba(45,212,168,.55),0 0 160px rgba(45,212,168,.25),inset 0 0 50px rgba(45,212,168,.2)}
+#jarvis-badge.speaking{border-color:rgba(45,212,168,1);box-shadow:0 0 70px rgba(45,212,168,.6),0 0 140px rgba(45,212,168,.3)}
 #badge-clock{position:fixed;top:50%;left:50%;transform:translate(-50%,calc(-50% + 150px));z-index:5;text-align:center;pointer-events:none;transition:opacity .5s cubic-bezier(0.16,1,0.3,1)}
 #badge-time{font-size:26px;font-weight:300;letter-spacing:.08em;color:rgba(45,212,168,.85);text-shadow:0 0 16px rgba(45,212,168,.4)}
 #badge-date{font-size:9px;letter-spacing:.25em;text-transform:uppercase;color:rgba(45,212,168,.4);margin-top:4px}
