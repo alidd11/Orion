@@ -1398,6 +1398,9 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
 #controls{display:flex;align-items:center;justify-content:center;gap:28px;padding:8px 0 0}
 #mic{position:relative;width:72px;height:72px;border-radius:50%;border:1.5px solid rgba(45,212,168,.5);background:radial-gradient(circle at 50% 40%,rgba(45,212,168,.18),rgba(45,212,168,.05));color:#2DD4A8;font-size:28px;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0;box-shadow:0 0 20px rgba(45,212,168,.25),inset 0 0 12px rgba(45,212,168,.1);transition:all .3s cubic-bezier(0.16,1,0.3,1);-webkit-tap-highlight-color:transparent;touch-action:manipulation}
 #mic.recording{border-color:#2DD4A8;background:rgba(45,212,168,.12);box-shadow:0 0 24px rgba(45,212,168,.5)}
+#mic.handsfree{border-color:rgba(45,212,168,.75)}
+#mic.handsfree::before{content:'';position:absolute;top:-3px;right:-3px;width:12px;height:12px;border-radius:50%;background:#2DD4A8;box-shadow:0 0 8px rgba(45,212,168,.8);animation:handsfreeGlow 2s ease-in-out infinite}
+@keyframes handsfreeGlow{0%,100%{opacity:.5}50%{opacity:1}}
 #mic.recording::after{content:'';position:absolute;inset:-2px;border-radius:50%;border:2px solid rgba(45,212,168,.6);animation:micpulse 1.4s cubic-bezier(0.16,1,0.3,1) infinite}
 @keyframes micpulse{0%{transform:scale(1);opacity:.8}100%{transform:scale(1.35);opacity:0}}
 #mic:active{transform:scale(0.94)}
@@ -1460,6 +1463,7 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
 <script>
 (function() {
   var currentCompany = 'directorder';
+  var continuousVoice = false;  // once true, JARVIS keeps listening after each reply - no re-tap needed
   var companyName = 'DirectOrder';
 'use strict';
 
@@ -2077,6 +2081,15 @@ function playNext() {
     setState('idle');
     document.getElementById('speaking-bar').style.display = 'none';
     hideSpeakingAgent();
+    // Continuous voice: once the owner has tapped in, keep listening after
+    // every reply so they never have to tap the mic again mid-conversation.
+    if (continuousVoice && rec && !isRecording) {
+      setTimeout(function(){
+        if (continuousVoice && !isRecording) {
+          try { rec.start(); } catch(e) { /* already running or blocked, ignore */ }
+        }
+      }, 400);
+    }
     return;
   }
   audioPlaying = true;
@@ -2256,18 +2269,34 @@ function stopRec(){
 document.getElementById('mic').addEventListener('click', function(){
   unlockAudio();
   if(isRecording){
+    // Mid-recording tap: send what was captured. This does NOT turn off
+    // continuous mode - it is just "I am done talking, go ahead".
     var t=accTx.trim(); stopRec(); if(t) sendMsg(t);
+  } else if (continuousVoice) {
+    // A tap while already in hands-free mode and NOT recording means the
+    // owner wants to turn hands-free OFF and go back to tap-to-talk.
+    continuousVoice = false;
+    document.getElementById('mic').classList.remove('handsfree');
+    stopAllAudio();
+    stopRec();
+    var hint = document.getElementById('hint');
+    if (hint) hint.textContent = 'Tap to speak with your board';
   } else {
-    // INTERRUPT: kill any agent currently speaking the moment you tap to talk
+    // First tap: enter hands-free mode AND start listening immediately.
+    // From here on, JARVIS keeps listening after every reply automatically
+    // - no more tapping needed until the owner explicitly turns it off.
+    continuousVoice = true;
+    document.getElementById('mic').classList.add('handsfree');
     stopAllAudio();
     accTx=''; finalTx='';
     if(rec){
       try { rec.start(); }
       catch(e){
-        // Already started - stop and restart cleanly
         try { rec.abort(); } catch(e2){}
         setTimeout(function(){ try{ rec.start(); }catch(e3){} }, 150);
       }
+      var hint = document.getElementById('hint');
+      if (hint) hint.textContent = 'Hands-free \u00b7 tap again to stop';
     } else {
       addMsg('orion','Voice requires Chrome or Safari.','relay');
     }
@@ -2312,6 +2341,11 @@ function sendMsg(text){
     // Tier 5: graceful sign-off - the board lets the conversation end
     if(data.signoff){
       setState('idle');
+      // A real goodbye ends hands-free mode too - don't leave the mic
+      // silently primed and listening after the owner has signed off.
+      continuousVoice = false;
+      document.getElementById('mic').classList.remove('handsfree');
+      stopRec();
       var hint=document.getElementById('hint');
       if(hint) hint.textContent='STANDING BY';
       return;
