@@ -2914,6 +2914,35 @@ def session_open():
         elif hours_gap >= 6:
             away_note = ""
 
+        # Surface autonomous monitoring findings, but only if genuinely fresh
+        # and worth a mention - one line folded into the greeting, never a
+        # report. The greeting happens BEFORE the owner has said which company
+        # they mean, so check every company's own memory row and mention
+        # whichever (if any) has something genuinely fresh and worth flagging.
+        # If /monitor hasn't been scheduled or found nothing worth flagging
+        # anywhere, this stays empty and the greeting is untouched.
+        monitor_note = ""
+        skip_phrases = ["nothing worth flagging", "nothing to report", "no findings", "all quiet", "looks fine", "no issues"]
+        for _cid in COMPANIES:
+            _cmem = mem if _cid == DEFAULT_COMPANY else load_memory(_cid)
+            lm = _cmem.get("last_monitor", {})
+            lm_ts = lm.get("ts", "")
+            if not lm_ts:
+                continue
+            try:
+                lm_age_hours = (now - datetime.fromisoformat(lm_ts)).total_seconds() / 3600
+            except Exception:
+                lm_age_hours = 999
+            if lm_age_hours > 24:
+                continue
+            fnotes = " ".join(f.get("assessment", "") for f in lm.get("findings", []) if f.get("assessment"))
+            if fnotes.strip() and not any(p in fnotes.lower() for p in skip_phrases):
+                monitor_note = (" There is also one thing the automated monitoring flagged for " +
+                    COMPANIES[_cid]["name"] + " in the last day worth a brief one-line mention if it still seems "
+                    "relevant, folded naturally into the greeting - NOT as a report, just a passing note like "
+                    "'oh, also noticed X on " + COMPANIES[_cid]["name"] + "' - here is what it found: " + fnotes[:300])
+                break  # one flag is plenty for a greeting - don't stack multiple companies' findings
+
         if sc == 0:
             opening_instruction = ("This is the very first time the owner has opened the app. Greet them as JARVIS - "
                 "their AI chief of staff, the brain of the whole operation. Say '" + part + "', introduce yourself in "
@@ -2921,9 +2950,10 @@ def session_open():
                 "on. Warm, calm, composed. Under 3 sentences. No board briefing, no stats.")
         else:
             opening_instruction = ("The owner has just opened the app. You are JARVIS - their AI chief of staff, the brain "
-                "of the operation. Greet them with '" + part + "' and simply ask what they want to work on today." + away_note +
+                "of the operation. Greet them with '" + part + "' and simply ask what they want to work on today." + away_note + monitor_note +
                 " Do NOT deliver a briefing, do NOT recite standing facts or numbers, do NOT repeat what they already know. "
-                "Just a warm, brief greeting and an open question. One or two sentences. This is JARVIS greeting his boss, "
+                "Just a warm, brief greeting and an open question, with the one monitoring note (if any) folded in naturally "
+                "as a passing aside, not a headline. Two to three sentences at most. This is JARVIS greeting his boss, "
                 "not a board meeting.")
 
         # The greeting is ALWAYS pure Orion - single voice, no board members.
@@ -3609,37 +3639,37 @@ def briefing():
         "proactive":       build_proactive_insights(mem),
     })
 
-@app.route("/monitor", methods=["GET","POST"])
-def monitor():
-    """
-    Autonomous monitoring sweep. Pulls key platform data, has the relevant agent
-    assess it, and surfaces flags proactively. Designed to be called on a schedule
-    (e.g. a cron hitting this endpoint) or manually. Stores findings in memory so
-    the morning briefing can reference them.
-    """
-    if not verify_pin(request):
-        return jsonify({"error":"auth"}), 401
-    mem = load_memory()
-    findings = []
+# Monitoring metrics per company - DirectOrder's data.query handler and
+# Eclipse's have different metric names since they track different things
+# (restaurants vs sellers). Using the wrong set wastes calls on guaranteed
+# "unknown metric" errors and can confuse the assessment. anomalies and
+# orders_trend are generic enough both companies may support them.
+MONITOR_METRICS = {
+    "directorder": ["churn_risk", "restaurant_declining", "anomalies", "orders_trend"],
+    "eclipse":      ["anomalies", "orders_trend"],  # narrower until Eclipse's own deep-metrics handler is built
+}
 
-    # Pull the signals that matter via the Lovable data channel
-    checks = ["churn_risk", "restaurant_declining", "anomalies", "orders_trend"]
+def _run_monitor_sweep_for(company_id, company_name):
+    """One company's monitoring sweep - pulls real data, has an agent assess it."""
+    findings = []
+    checks = MONITOR_METRICS.get(company_id, ["anomalies", "orders_trend"])
     data = {}
     for metric in checks:
         try:
-            res = send_to_lovable({"type":"data.query","metric":metric,"params":{"days":14}})
+            res = send_to_lovable({"type":"data.query","metric":metric,"params":{"days":14}}, company_id)
             data[metric] = res
         except Exception as e:
             data[metric] = "error: " + str(e)
 
-    # Have an agent assess the findings (cheap, single call)
     if ANTHROPIC_API_KEY:
         try:
             client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
             assess_prompt = (
-                "You are the DirectOrder board's monitoring system. Below is live platform data. "
-                "Identify ONLY genuinely important things the owner should know - declining restaurants, "
-                "anomalies, churn risk. Be specific and cite the data. If nothing is worth flagging, say so. "
+                "You are the monitoring system for " + company_name + ". Below is live platform data. "
+                "Identify ONLY genuinely important things the owner should know - declining accounts, "
+                "anomalies, churn risk. Be specific and cite the data. If nothing is worth flagging, "
+                "say plainly 'nothing worth flagging' rather than manufacturing a finding. Write in plain, "
+                "spoken language - no markdown, no bold, no bullet points, this may be read aloud. "
                 "Return 1-3 short findings max, each one sentence.\n\nDATA:\n" + json.dumps(data)[:3000]
             )
             resp = client.messages.create(
@@ -3647,15 +3677,38 @@ def monitor():
                 messages=[{"role":"user","content":assess_prompt}],
             )
             assessment = next((b.text for b in resp.content if hasattr(b,"text")),"")
+            assessment = _strip_markdown_for_voice(assessment)
             findings.append({"ts":datetime.utcnow().isoformat(),"assessment":assessment})
         except Exception as e:
             findings.append({"ts":datetime.utcnow().isoformat(),"error":str(e)})
+    return data, findings
 
-    # Store the latest monitoring result so the briefing can surface it
-    mem["last_monitor"] = {"ts":datetime.utcnow().isoformat(),"data":data,"findings":findings}
-    save_memory(mem)
-    log_audit("monitor_sweep", content=str(len(findings))+" findings")
-    return jsonify({"checked":checks,"findings":findings,"data":data})
+@app.route("/monitor", methods=["GET","POST"])
+def monitor():
+    """
+    Autonomous monitoring sweep across ALL companies. Pulls key platform data
+    per company, has an agent assess it, and stores findings so the next
+    greeting can surface anything genuinely worth a brief mention. Designed to
+    be called on a schedule (e.g. a cron hitting this endpoint) or manually.
+    """
+    if not verify_pin(request):
+        return jsonify({"error":"auth"}), 401
+    mem_group = load_memory("group")
+    results = {}
+
+    for company_id in COMPANIES:
+        company_name = COMPANIES[company_id]["name"]
+        data, findings = _run_monitor_sweep_for(company_id, company_name)
+        # Each company's findings live in ITS OWN memory row, so its own
+        # greeting can surface them - not mixed into another company's context.
+        company_mem = load_memory(None if company_id=="directorder" else company_id)
+        company_mem["last_monitor"] = {"ts":datetime.utcnow().isoformat(),"data":data,"findings":findings}
+        save_memory(company_mem, None if company_id=="directorder" else company_id)
+        results[company_id] = {"checked": ["churn_risk","restaurant_declining","anomalies","orders_trend"],
+                                "findings": findings}
+        log_audit("monitor_sweep", content=company_name+": "+str(len(findings))+" findings")
+
+    return jsonify(results)
 
 @app.route("/proposals", methods=["GET"])
 def proposals():
