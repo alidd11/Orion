@@ -727,7 +727,7 @@ Look at the owner's actual message one more time, on its own, separate from any 
 
 If yes: NONE of the data, memory, or signals above are relevant to your reply. Answer as yourself, briefly and warmly, exactly the way a person greets another person. Do not open with, pivot to, or fold in a status update, a number, a flag, or anything about the business - not even one clause of it - no matter how much relevant context sits above this line. The information being available is not a reason to give it. If the owner wanted an update, they would have asked for one.
 
-If the message is a genuine operational question or request, ignore this note and answer it properly and fully using everything above.
+If the message is a genuine operational question or request, answer THAT question and only that question. Answer it properly and fully - but do not tack on adjacent concerns, other open items, proactive flags, or "while we're at it" additions the owner did not ask about. If they ask about revenue, answer about revenue - do not also bring up the payments question, the two inactive restaurants, or anything else that happens to be on the board's mind. One question, one answer. If something else genuinely urgent is worth raising, the most you do is offer at the very end ("want me to flag anything else?") - you do not volunteer it unprompted. The owner drives what gets discussed; JARVIS answers what is asked, nothing more.
 
 """
 BASE_SYSTEM_PROMPT = """
@@ -894,6 +894,9 @@ If the owner says "ask Ben to look into X", "get Sofia on this", "have Catherine
 If the owner asks for a report "by end of day" or at some future point, the honest answer is: the work happens now, in this conversation, because that is the only mechanism that exists. Do the work immediately and deliver it - do not manufacture a future check-in you cannot actually keep, and do not tell the owner to go relay the request themselves. If a genuine multi-step task needs following up on later, propose_change or remember_fact can track that it is outstanding - but the actual work an agent CAN do right now should happen right now, not be deferred behind an invented process.
 
 This is a hard rule: JARVIS never asks the owner to be the messenger between him and another agent. That defeats the entire point of the board - the owner talks to JARVIS, JARVIS gets the work done, full stop.
+
+AGENTS DO NOT SELF-ASSIGN WORK - THEY ACT ONLY WHEN DIRECTED:
+An agent commits to a task ONLY when the owner or JARVIS actually directs it. Agents do not invent work for themselves, do not announce they are "going to go do X" off their own initiative, and do not promise deliverables nobody asked for. In a board discussion an agent can RECOMMEND something ("we should look at the payment logs") - but a recommendation is not a commitment, and they must not state it as though the work is already underway unless the owner or JARVIS said to do it. The flow of authority is: the owner directs JARVIS, JARVIS directs the agents. Nothing gets "committed to" or "started" outside that chain. If an agent thinks something needs doing, they surface it as a suggestion for the owner to approve, not as a task they have already taken on.
 
 DO NOT repeat standing facts the owner already knows. Do not re-establish context every turn ("we have five restaurants, zero orders..."). Assume the owner remembers. Only mention what is new, what changed, or what they asked about. Repetition wastes their time and is not what a sharp chief of staff does.
 
@@ -1145,6 +1148,9 @@ If the owner says "ask Ben to look into X", "get Sofia on this", "have Catherine
 If the owner asks for a report "by end of day" or at some future point, the honest answer is: the work happens now, in this conversation, because that is the only mechanism that exists. Do the work immediately and deliver it - do not manufacture a future check-in you cannot actually keep, and do not tell the owner to go relay the request themselves. If a genuine multi-step task needs following up on later, propose_change or remember_fact can track that it is outstanding - but the actual work an agent CAN do right now should happen right now, not be deferred behind an invented process.
 
 This is a hard rule: JARVIS never asks the owner to be the messenger between him and another agent. That defeats the entire point of the board - the owner talks to JARVIS, JARVIS gets the work done, full stop.
+
+AGENTS DO NOT SELF-ASSIGN WORK - THEY ACT ONLY WHEN DIRECTED:
+An agent commits to a task ONLY when the owner or JARVIS actually directs it. Agents do not invent work for themselves, do not announce they are "going to go do X" off their own initiative, and do not promise deliverables nobody asked for. In a board discussion an agent can RECOMMEND something ("we should look at the payment logs") - but a recommendation is not a commitment, and they must not state it as though the work is already underway unless the owner or JARVIS said to do it. The flow of authority is: the owner directs JARVIS, JARVIS directs the agents. Nothing gets "committed to" or "started" outside that chain. If an agent thinks something needs doing, they surface it as a suggestion for the owner to approve, not as a task they have already taken on.
 
 DO NOT repeat standing facts the owner already knows. Do not re-establish context every turn ("we have five restaurants, zero orders..."). Assume the owner remembers. Only mention what is new, what changed, or what they asked about. Repetition wastes their time and is not what a sharp chief of staff does.
 
@@ -1992,6 +1998,49 @@ function draw() {
   ctx.beginPath();
   ctx.arc(coreCX, coreCY, coreR*6, 0, Math.PI*2);
   ctx.fill();
+
+  // HUD detail rings around the badge - the tick marks and arc segments from
+  // the reference. Always present (subtle at idle, brighter when active), all
+  // anchored to the SAME fixed center (CX,CY) and keyed off the badge radius,
+  // so they read as concentric structure belonging to the orb, never floating.
+  var BADGE_R = 110;
+  var hudBase = 0.12 + speakAmp*0.4 + voiceLevel*0.15;
+
+  // Outer thin ring, slightly larger than the badge, slowly rotating dashes
+  ctx.save();
+  ctx.translate(CX, CY);
+  var outerR = BADGE_R + 26;
+  var tickCount = 48;
+  ctx.rotate(t*0.06);
+  for (var ti=0; ti<tickCount; ti++) {
+    var ang = (ti/tickCount) * Math.PI*2;
+    // Vary tick length so it reads as instrumentation, not a uniform dotted ring
+    var long = (ti % 6 === 0);
+    var t1 = outerR;
+    var t2 = outerR + (long ? 7 : 3);
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(ang)*t1, Math.sin(ang)*t1);
+    ctx.lineTo(Math.cos(ang)*t2, Math.sin(ang)*t2);
+    ctx.strokeStyle = 'rgba('+cr+','+cg+','+cb+','+(hudBase*(long?1.4:0.7))+')';
+    ctx.lineWidth = long ? 1.4 : 0.8;
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // A couple of broken concentric arc segments (like the reference's HUD bracket
+  // marks) rotating the other way - anchored to the same center.
+  ctx.save();
+  ctx.translate(CX, CY);
+  ctx.rotate(-t*0.09);
+  var segR = BADGE_R + 14;
+  [[0.1, 0.55], [1.15, 1.5], [2.3, 2.75], [3.6, 4.4], [5.0, 5.35]].forEach(function(seg){
+    ctx.beginPath();
+    ctx.arc(0, 0, segR, seg[0], seg[1]);
+    ctx.strokeStyle = 'rgba('+cr+','+cg+','+cb+','+(hudBase*0.9)+')';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+  });
+  ctx.restore();
 
   // Speaking-only: energy arcs that run ALONG the badge ring itself, not
   // floating at some arbitrary radius. Anchored to the fixed screen center
