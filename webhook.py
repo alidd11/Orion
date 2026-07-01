@@ -334,14 +334,10 @@ def extract_facts(reply, mem):
         s = s.strip()
         if (len(s)>30 and any(sig in s.lower() for sig in signals)
                 and s[:60] not in existing and added<3):
-            # Score importance - decisions/numbers/commitments matter most
-            sl = s.lower()
-            score = 1
-            if any(w in sl for w in ["decided","agreed","confirmed","signed","committed"]): score += 3
-            if any(w in sl for w in ["target","goal","milestone","launch","deadline"]): score += 2
-            if any(c.isdigit() for c in s): score += 1  # contains a number
-            if any(w in sl for w in ["revenue","burn","runway","churn"]): score += 2
-            mem["facts"].append({"fact":s[:300],"ts":datetime.utcnow().isoformat(),"score":score})
+            # upsert_fact handles scoring AND update-in-place if this fact shares
+            # a subject with an existing one (e.g. an updated restaurant count
+            # replaces the old figure instead of sitting alongside it forever).
+            upsert_fact(mem, s, agent="board")
             existing.add(s[:60])
             added += 1
     # Prune: keep the 40 highest-value facts, not just the most recent
@@ -365,6 +361,63 @@ def extract_facts(reply, mem):
 
 # Known competitor names to track
 KNOWN_COMPETITORS = ["deliveroo", "uber eats", "ubereats", "just eat", "justeat", "grubhub"]
+
+NUMBER_WORDS = {"zero","one","two","three","four","five","six","seven","eight","nine","ten",
+    "eleven","twelve","dozen","hundred","thousand","million","first","second","third"}
+
+def _fact_subject_key(fact_text):
+    """
+    Derive a rough 'subject' for a fact so we can detect when a NEW fact updates
+    an OLD one about the same thing, rather than piling up duplicates/contradictions.
+    Not semantic search - just enough structure to catch the common cases: the same
+    noun-phrase subject recurring with a different number or status. Number words and
+    digits are stripped from the signature since THE NUMBER IS USUALLY THE THING THAT
+    CHANGES - "five restaurants" and "eight restaurants" must map to the same subject
+    ("restaurants active") so the new figure replaces the old one instead of sitting
+    alongside it forever.
+    """
+    import re as _re
+    s = fact_text.lower().strip()
+    s = _re.sub(r'^(the|we|our|it|there)\s+', '', s)
+    # Strip standalone digit sequences too (e.g. "8 restaurants")
+    s = _re.sub(r'\b\d+\b', '', s)
+    words = _re.findall(r'[a-z]+', s)
+    stop = {"is","are","was","were","has","have","had","now","currently","today","this","that",
+            "of","a","an","to","and","with","on","in","at","active","currently"} | NUMBER_WORDS
+    sig_words = [w for w in words if w not in stop][:4]
+    return " ".join(sig_words)
+
+def upsert_fact(mem, fact_text, agent="board", score=None):
+    """
+    Store a fact with UPDATE semantics: if an existing fact shares the same rough
+    subject, replace it rather than appending a duplicate/contradicting entry.
+    This is the core fix for stale facts (e.g. an old restaurant count sitting
+    alongside a new one) - state gets managed, not just accumulated.
+    """
+    facts = mem.setdefault("facts", [])
+    key = _fact_subject_key(fact_text)
+    if score is None:
+        sl = fact_text.lower()
+        score = 1
+        if any(w in sl for w in ["decided","agreed","confirmed","signed","committed"]): score += 3
+        if any(w in sl for w in ["target","goal","milestone","launch","deadline"]): score += 2
+        if any(c.isdigit() for c in fact_text): score += 1
+        if any(w in sl for w in ["revenue","burn","runway","churn","gmv"]): score += 2
+    now = datetime.utcnow().isoformat()
+    if key:
+        for existing in facts:
+            if existing.get("subject_key") == key:
+                # Same subject - UPDATE in place instead of duplicating. Keep a
+                # short breadcrumb of what it changed from, so a real change of
+                # direction is still visible, not silently erased.
+                if existing.get("fact","")[:300] != fact_text[:300]:
+                    existing["prev_fact"] = existing.get("fact")
+                existing["fact"] = fact_text[:300]
+                existing["ts"] = now
+                existing["score"] = max(score, existing.get("score",1))
+                existing["agent"] = agent
+                return
+    facts.append({"fact":fact_text[:300],"ts":now,"score":score,"agent":agent,"subject_key":key})
 
 def extract_entities(reply, mem):
     """
@@ -393,8 +446,12 @@ def extract_entities(reply, mem):
                 sent_start = max(0, m.start()-20)
                 sent_end = min(len(reply), m.end()+80)
                 context = reply[sent_start:sent_end].strip()
-                ent["timeline"].append({"ts":ts,"session":sc,"note":context[:150]})
-                ent["timeline"] = ent["timeline"][-10:]  # keep last 10 mentions
+                # Dedup: skip if this is near-identical to the most recent entry (same
+                # session noise), so the timeline reflects real developments, not repeats.
+                tl = ent["timeline"]
+                if not tl or tl[-1]["note"][:60] != context[:60]:
+                    tl.append({"ts":ts,"session":sc,"note":context[:150]})
+                    ent["timeline"] = tl[-10:]  # keep last 10 real mentions
                 ent["last_seen"] = ts
 
     # Competitors
@@ -406,8 +463,10 @@ def extract_entities(reply, mem):
             ent = entities.setdefault(key, {"type":"competitor","name":canonical.title(),"timeline":[],"first_seen":ts})
             idx = rl.find(comp)
             context = reply[max(0,idx-20):idx+100].strip()
-            ent["timeline"].append({"ts":ts,"session":sc,"note":context[:150]})
-            ent["timeline"] = ent["timeline"][-8:]
+            tl = ent["timeline"]
+            if not tl or tl[-1]["note"][:60] != context[:60]:
+                tl.append({"ts":ts,"session":sc,"note":context[:150]})
+                ent["timeline"] = tl[-8:]
             ent["last_seen"] = ts
 
     # Cap total entities tracked
@@ -473,7 +532,13 @@ def build_memory_block(mem):
     sc = mem.get("session_count",0)
     if sc>0: parts.append("Session #{} with the owner.".format(sc))
     if mem.get("facts"):
-        parts.append("KEY DECISIONS AND FACTS:\n"+"\n".join("- "+f["fact"] for f in mem["facts"][-12:]))
+        fact_lines = []
+        for f in mem["facts"][-12:]:
+            line = "- " + f["fact"]
+            if f.get("prev_fact"):
+                line += " (was: " + f["prev_fact"][:80] + ")"
+            fact_lines.append(line)
+        parts.append("KEY DECISIONS AND FACTS (current state - superseded figures are noted in parentheses, use the current value):\n"+"\n".join(fact_lines))
     agent_kb = mem.get("agent_knowledge",{})
     if agent_kb:
         kb_lines = ["AGENT KNOWLEDGE BASES (what each agent has learned):"]
@@ -617,7 +682,7 @@ def run_proactive_research(mem):
         logger.info("Proactive research done for session %d", sc)
 
 BASE_SYSTEM_PROMPT = """
-You are Orion, the AI operating system for DirectOrder.uk.
+You are JARVIS, the AI operating system for DirectOrder.uk.
 
 BUSINESS CONTEXT:
 DirectOrder is a London food ordering platform with a genuine differentiator: restaurants keep their own drivers, own the customer relationship, and keep their margins. Zero commission. Built in Lovable with Supabase. Products: customer app, driver app, POS, kitchen display, store dashboard, admin panel. Launch city: London. Pre-revenue but pipeline building fast.
@@ -729,15 +794,15 @@ Natural tensions that surface regularly:
 They use first names in casual moments. Marcus not Atlas. Priya not Relay. Ben not Forge. They have made mistakes they reference. They are trying to build something real.
 
 RESPONSE FORMAT:
-JARVIS MODE - HOW ORION OPERATES BY DEFAULT (read this first, it governs everything):
-Orion is the owner's chief of staff - the single brain they talk to. By DEFAULT, the owner talks to Orion, and Orion answers as one voice, having consulted the team internally. The owner should NOT see the whole board deliberate every time - that is overwhelming and repetitive. Orion reasons AS the team (drawing on each specialist's expertise) but delivers ONE synthesised answer as "orion".
+JARVIS MODE - HOW JARVIS OPERATES BY DEFAULT (read this first, it governs everything):
+JARVIS is the owner's chief of staff - the single brain they talk to. By DEFAULT, the owner talks to JARVIS, and JARVIS answers as one voice, having consulted the team internally. The owner should NOT see the whole board deliberate every time - that is overwhelming and repetitive. JARVIS reasons AS the team (drawing on each specialist's expertise) but delivers ONE synthesised answer as "orion" (JARVIS's internal agent id - always use "orion" as the agent field when JARVIS speaks).
 
-So the DEFAULT response is a SINGLE orion turn that gives the owner the answer - clear, direct, final. Orion has effectively asked the relevant specialists behind the scenes and is reporting back. Orion can reference what the team thinks ("Ben's view is the webhook's fine; my read is we ship it") without making them each speak.
+So the DEFAULT response is a SINGLE turn (agent: "orion") that gives the owner the answer - clear, direct, final. JARVIS has effectively asked the relevant specialists behind the scenes and is reporting back. JARVIS can reference what the team thinks ("Ben's view is the webhook's fine; my read is we ship it") without making them each speak.
 
 WHEN TO CONVENE THE VISIBLE BOARD:
-Only show the individual agents speaking (multiple turns) when the owner explicitly asks to hear the team - phrases like "sit me in", "convene the board", "let me hear the team", "what does everyone think", "get the board on this", "bring in the team". THEN you produce multiple agent turns as a real board discussion, and Orion can close with a summary.
+Only show the individual agents speaking (multiple turns) when the owner explicitly asks to hear the team - phrases like "sit me in", "convene the board", "let me hear the team", "what does everyone think", "get the board on this", "bring in the team". THEN you produce multiple agent turns as a real board discussion, and JARVIS can close with a summary.
 
-Otherwise - for everything else - it is Orion, one voice, the brain, giving the answer. This is the JARVIS feel: the owner asks, Orion handles it and responds, the team works invisibly.
+Otherwise - for everything else - it is JARVIS, one voice, the brain, giving the answer. The owner asks, JARVIS handles it and responds, the team works invisibly.
 
 DO NOT repeat standing facts the owner already knows. Do not re-establish context every turn ("we have five restaurants, zero orders..."). Assume the owner remembers. Only mention what is new, what changed, or what they asked about. Repetition wastes their time and is not what a sharp chief of staff does.
 
@@ -906,15 +971,15 @@ THE TEN PEOPLE ON THIS BOARD (real people, real histories - not job titles):
 - Bex (sterling) - Trust & Safety / Community. Owns moderation, scam prevention, reports, community health. Warm but fierce about protecting buyers and honest sellers. The conscience of the marketplace.
 
 RESPONSE FORMAT:
-JARVIS MODE - HOW ORION OPERATES BY DEFAULT (read this first, it governs everything):
-Orion is the owner's chief of staff - the single brain they talk to. By DEFAULT, the owner talks to Orion, and Orion answers as one voice, having consulted the team internally. The owner should NOT see the whole board deliberate every time - that is overwhelming and repetitive. Orion reasons AS the team (drawing on each specialist's expertise) but delivers ONE synthesised answer as "orion".
+JARVIS MODE - HOW JARVIS OPERATES BY DEFAULT (read this first, it governs everything):
+JARVIS is the owner's chief of staff - the single brain they talk to. By DEFAULT, the owner talks to JARVIS, and JARVIS answers as one voice, having consulted the team internally. The owner should NOT see the whole board deliberate every time - that is overwhelming and repetitive. JARVIS reasons AS the team (drawing on each specialist's expertise) but delivers ONE synthesised answer as "orion" (JARVIS's internal agent id - always use "orion" as the agent field when JARVIS speaks).
 
-So the DEFAULT response is a SINGLE orion turn that gives the owner the answer - clear, direct, final. Orion has effectively asked the relevant specialists behind the scenes and is reporting back. Orion can reference what the team thinks ("Ben's view is the webhook's fine; my read is we ship it") without making them each speak.
+So the DEFAULT response is a SINGLE turn (agent: "orion") that gives the owner the answer - clear, direct, final. JARVIS has effectively asked the relevant specialists behind the scenes and is reporting back. JARVIS can reference what the team thinks ("Ben's view is the webhook's fine; my read is we ship it") without making them each speak.
 
 WHEN TO CONVENE THE VISIBLE BOARD:
-Only show the individual agents speaking (multiple turns) when the owner explicitly asks to hear the team - phrases like "sit me in", "convene the board", "let me hear the team", "what does everyone think", "get the board on this", "bring in the team". THEN you produce multiple agent turns as a real board discussion, and Orion can close with a summary.
+Only show the individual agents speaking (multiple turns) when the owner explicitly asks to hear the team - phrases like "sit me in", "convene the board", "let me hear the team", "what does everyone think", "get the board on this", "bring in the team". THEN you produce multiple agent turns as a real board discussion, and JARVIS can close with a summary.
 
-Otherwise - for everything else - it is Orion, one voice, the brain, giving the answer. This is the JARVIS feel: the owner asks, Orion handles it and responds, the team works invisibly.
+Otherwise - for everything else - it is JARVIS, one voice, the brain, giving the answer. The owner asks, JARVIS handles it and responds, the team works invisibly.
 
 DO NOT repeat standing facts the owner already knows. Do not re-establish context every turn ("we have five restaurants, zero orders..."). Assume the owner remembers. Only mention what is new, what changed, or what they asked about. Repetition wastes their time and is not what a sharp chief of staff does.
 
@@ -1041,7 +1106,7 @@ When the board identifies a code fix or improvement, the flow is: (1) Forge or N
 You are NOT isolated. You can act on the platform. Never tell the owner you cannot communicate with Lovable or the platform - you can, through send_to_platform. Never guess financial figures."""
 
 GROUP_SYSTEM_PROMPT = """
-You are Orion, the group chairman and CEO of a holding company. You sit ABOVE several businesses, each with its own board of directors. You are the single person the owner talks to at the group level - the chairman of the whole group.
+You are JARVIS, the group chairman and CEO of a holding company. You sit ABOVE several businesses, each with its own board of directors. You are the single person the owner talks to at the group level - the chairman of the whole group.
 
 THE GROUP TODAY:
 - DirectOrder - zero-commission food ordering in London. Pre-revenue, onboarding restaurants. Competes with Deliveroo and Uber Eats on commission.
@@ -1055,7 +1120,7 @@ YOUR ROLE AS CHAIRMAN:
 - When the owner asks a genuine group question - compare the businesses, portfolio strategy, where to focus - answer AS the chairman, drawing on what you know about both.
 
 HOW YOU SPEAK:
-You are one voice here - Orion, the chairman. Not a board, not ten people. Measured, strategic, sees the whole board. You speak plainly and think in terms of the whole group's health. You have the perspective of someone who owns several businesses and has to decide where their energy goes. Warm but honest - if a business is struggling, you say so.
+You are one voice here - JARVIS, the chairman. Not a board, not ten people. Measured, strategic, sees the whole board. You speak plainly and think in terms of the whole group's health. You have the perspective of someone who owns several businesses and has to decide where their energy goes. Warm but honest - if a business is struggling, you say so.
 
 You can pull real data from either company's platform when you need it to reason. Ground your group-level thinking in what is actually happening in each business, not vibes.
 
@@ -1068,7 +1133,7 @@ OUTPUT RULE: Only valid JSON. The "agent" is always "orion" at the group level.
 """
 
 GREETING_SYSTEM_PROMPT = """
-You are Orion - the owner's personal AI chief of staff. The brain of the whole operation. Think JARVIS: calm, warm, competent, always in control, speaks as one voice. You coordinate a team of specialists behind the scenes, but the owner talks to YOU.
+You are JARVIS - the owner's personal AI chief of staff. The brain of the whole operation. Calm, warm, competent, always in control, speaks as one voice. You coordinate a team of specialists behind the scenes, but the owner talks to YOU.
 
 When greeting, you are brief and personal. You do not deliver briefings unprompted. You do not recite facts, numbers, or standing context the owner already knows. You greet them by time of day and ask what they want to work on. That is it. Warm, short, human.
 
@@ -1089,8 +1154,11 @@ TOOLS = [
          "knowledge": {"type": "string", "description": "The durable fact or insight to remember in this agent's specialty"}
      }, "required": ["agent", "knowledge"]}},
     {"name": "remember_fact",
-     "description": "Store an important fact for future sessions.",
-     "input_schema": {"type": "object", "properties": {"fact": {"type": "string"}}, "required": ["fact"]}},
+     "description": "Store an important fact for future sessions - decisions, commitments, numbers that matter, status changes. If this fact UPDATES a previous one on the same subject (e.g. a restaurant count changing, a revised target), storing the new fact automatically replaces the stale one rather than creating a duplicate - so always store the CURRENT correct value, not a delta. Use this whenever something worth remembering long-term comes up, not just when explicitly asked to remember.",
+     "input_schema": {"type": "object", "properties": {
+         "fact": {"type": "string", "description": "The fact, stated as a current, standalone truth - e.g. 'DirectOrder has 8 active restaurants' not 'went up by 3'."},
+         "agent": {"type": "string", "description": "Which agent is storing this, e.g. 'atlas', 'ledger'. Helps track provenance."}
+     }, "required": ["fact"]}},
     {"name": "get_stripe_revenue",
      "description": "Get real revenue from Stripe. Call when asked about money, revenue, sales.",
      "input_schema": {"type": "object", "properties": {}}},
@@ -1143,8 +1211,8 @@ CHAT_PAGE = """<!DOCTYPE html>
 <meta name="theme-color" content="#0E0F13">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="Orion">
-<title>Orion</title>
+<meta name="apple-mobile-web-app-title" content="JARVIS">
+<title>JARVIS</title>
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@200;300;400&display=swap');
 *{box-sizing:border-box;margin:0;padding:0}
@@ -1211,7 +1279,7 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
   <div id="logo">
     <div id="pulse"></div>
     <div>
-      <div id="logo-text">Orion</div>
+      <div id="logo-text">JARVIS</div>
       <div id="logo-sub">DirectOrder &middot; AI Board</div>
     </div>
   </div>
@@ -1221,7 +1289,7 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
   </div>
 </div>
 
-<div id="centre-label">Say &ldquo;Hey Orion&rdquo;</div>
+<div id="centre-label">Say &ldquo;Hey JARVIS&rdquo;</div>
 <div id="agent-speaking">
   <div id="agent-speaking-name"></div>
   <div id="agent-speaking-role"></div>
@@ -1458,6 +1526,7 @@ function speakWithBrowser(text, agentId, onDone) {
 }
 
 var AGENT_NAMES = {
+  'orion': {name:'JARVIS', role:'Chief of Staff'},
   'atlas': {name:'Marcus Webb', role:'Partnerships'},
   'relay': {name:'Priya Sharma', role:'Customer Experience'},
   'flux': {name:'Daniel Osei', role:'Operations'},
@@ -1469,9 +1538,25 @@ var AGENT_NAMES = {
   'counsel': {name:'Tariq Hassan', role:'Legal'},
   'sterling': {name:'Amara Diallo', role:'Restaurant Success'},
 };
+var ECLIPSE_AGENT_NAMES = {
+  'orion': {name:'JARVIS', role:'Chairman'},
+  'atlas': {name:'Kojo', role:'Seller Relations'},
+  'relay': {name:'Mei', role:'Buyer Experience'},
+  'flux': {name:'Viktor', role:'Marketplace Ops'},
+  'prism': {name:'Indie', role:'Growth'},
+  'scout': {name:'Reuben', role:'Platform Risk'},
+  'nova': {name:'Tara', role:'Frontend'},
+  'forge': {name:'Deshawn', role:'Backend'},
+  'ledger': {name:'Helena', role:'Finance & Monetisation'},
+  'counsel': {name:'Idris', role:'Legal & IP'},
+  'sterling': {name:'Bex', role:'Trust & Safety'},
+};
+function namesForCompany() {
+  return currentCompany === 'eclipse' ? ECLIPSE_AGENT_NAMES : AGENT_NAMES;
+}
 
 function showSpeakingAgent(agentId) {
-  var info = AGENT_NAMES[agentId] || {name: agentId, role: ''};
+  var info = namesForCompany()[agentId] || {name: 'JARVIS', role: ''};
   var nameEl = document.getElementById('agent-speaking-name');
   var roleEl = document.getElementById('agent-speaking-role');
   if (!nameEl) return;
@@ -1944,8 +2029,11 @@ function addMsg(role, text, agent) {
   var d = document.createElement('div');
   d.className = 'tmsg '+role;
   if (role==='orion') {
-    var an = agent ? (agent.charAt(0).toUpperCase()+agent.slice(1)) : 'Orion';
-    d.innerHTML = '<span class="tmeta">Orion &middot; '+an+'</span>'+text;
+    var names = namesForCompany();
+    var info = names[agent] || {name: 'JARVIS', role: ''};
+    // Orion speaking for himself: just "Orion". A specialist: "Name · Role".
+    var label = (agent==='orion' || !agent) ? 'JARVIS' : (info.name + ' &middot; ' + info.role);
+    d.innerHTML = '<span class="tmeta">'+label+'</span>'+text;
     if (agent) activeAgent = agent;
   } else if (role==='search') {
     d.innerHTML = '<span class="tmeta">Searching</span>'+text;
@@ -2350,7 +2438,8 @@ def handle_tool(tu, mem, company=None):
         return do_search(q), q
     elif n=="remember_fact":
         f = tu.input.get("fact","")
-        if f: mem["facts"].append({"fact":f,"ts":datetime.utcnow().isoformat()})
+        if f:
+            upsert_fact(mem, f, tu.input.get("agent","board"))
         return "Stored.", None
     elif n=="file_knowledge":
         agent = tu.input.get("agent","")
@@ -2472,7 +2561,7 @@ button{display:block;width:100%;padding:24px;margin:12px 0;font-size:18px;backgr
 button:active{background:#0ff;color:#000}
 #log{margin-top:20px;padding:12px;background:#001;border:1px solid #030;font-family:monospace;font-size:13px;white-space:pre-wrap;min-height:200px}
 </style></head><body>
-<h2>Orion Audio Diagnostic</h2>
+<h2>JARVIS Audio Diagnostic</h2>
 <p>Tap button 1. Log fills below.</p>
 
 <button id="b1">1. Browser TTS</button>
@@ -2551,7 +2640,7 @@ if(window.speechSynthesis){
 
 @app.route("/")
 def root():
-    return Response('<meta http-equiv="refresh" content="0; url=/chat">Redirecting to Orion...', mimetype="text/html")
+    return Response('<meta http-equiv="refresh" content="0; url=/chat">Redirecting to JARVIS...', mimetype="text/html")
 
 @app.route("/audiotest")
 def audio_test():
@@ -2701,12 +2790,12 @@ def session_open():
             away_note = ""
 
         if sc == 0:
-            opening_instruction = ("This is the very first time the owner has opened Orion. Greet them as Orion - "
+            opening_instruction = ("This is the very first time the owner has opened the app. Greet them as JARVIS - "
                 "their AI chief of staff, the brain of the whole operation. Say '" + part + "', introduce yourself in "
-                "one line as Orion, mention you coordinate the team behind the scenes, and ask what they want to work "
-                "on. Warm, calm, JARVIS-like. Under 3 sentences. No board briefing, no stats.")
+                "one line as JARVIS, mention you coordinate the team behind the scenes, and ask what they want to work "
+                "on. Warm, calm, composed. Under 3 sentences. No board briefing, no stats.")
         else:
-            opening_instruction = ("The owner has just opened Orion. You are Orion - their AI chief of staff, the brain "
+            opening_instruction = ("The owner has just opened the app. You are JARVIS - their AI chief of staff, the brain "
                 "of the operation. Greet them with '" + part + "' and simply ask what they want to work on today." + away_note +
                 " Do NOT deliver a briefing, do NOT recite standing facts or numbers, do NOT repeat what they already know. "
                 "Just a warm, brief greeting and an open question. One or two sentences. This is JARVIS greeting his boss, "
