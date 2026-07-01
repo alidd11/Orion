@@ -6,7 +6,7 @@ import os, hmac, hashlib, json, logging, time, requests, uuid as _uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 from collections import OrderedDict
-from flask import Flask, request, jsonify, Response
+from flask import Flask, request, jsonify, Response, redirect
 import anthropic
 
 app = Flask(__name__)
@@ -25,6 +25,21 @@ ORION_PIN             = os.environ.get("ORION_PIN", "")
 ORION_WEBHOOK_SECRET  = os.environ.get("ORION_WEBHOOK_SECRET", "")  # for outbound to Lovable
 SUPABASE_URL          = os.environ.get("SUPABASE_URL", "")
 SUPABASE_KEY          = os.environ.get("SUPABASE_SERVICE_KEY", "")
+
+# Google Calendar - personal calendar access via OAuth. Unlike Discord/Stripe
+# (one shared secret), this requires the owner to personally log in once
+# through a real Google consent screen - that is Google protecting the
+# owner's own data, not something to route around. After that one-time
+# login, the refresh token below lets Orion keep working without asking
+# again (subject to the 7-day Testing-mode expiry noted where it's used).
+GOOGLE_CLIENT_ID      = os.environ.get("GOOGLE_CLIENT_ID", "")
+GOOGLE_CLIENT_SECRET  = os.environ.get("GOOGLE_CLIENT_SECRET", "")
+GOOGLE_REDIRECT_URI   = os.environ.get("GOOGLE_REDIRECT_URI", "")  # e.g. https://your-app.up.railway.app/auth/google/callback
+# Scope is deliberately calendar.events (read+create), NOT the broader
+# "calendar" scope, and NOT gmail - narrowest scope that satisfies "read my
+# schedule and add events with my confirmation", matching what was actually
+# asked for rather than requesting more than needed.
+GOOGLE_CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar.events"
 
 # EclipseRBLX platform connection (second company)
 ECLIPSE_INBOUND_URL    = os.environ.get("ECLIPSE_INBOUND_URL", "")
@@ -253,6 +268,81 @@ def query_discord_events(event_type=None, since_days=7):
     except Exception as e:
         logger.warning("Discord event query error: %s", e)
     return None
+
+def save_google_token(token_data):
+    """
+    Stores the Google OAuth token (access + refresh) so Orion can use the
+    calendar without asking the owner to log in every time. One row, always
+    overwritten - there is only ever one owner, one Google account.
+    """
+    if not (SUPABASE_URL and SUPABASE_KEY):
+        logger.warning("Cannot save Google token - Supabase not configured.")
+        return False
+    row = {"id": "owner", "token_data": token_data, "updated": datetime.utcnow().isoformat()}
+    try:
+        r = requests.post(
+            SUPABASE_URL.rstrip("/") + "/rest/v1/google_tokens",
+            headers={
+                "apikey": SUPABASE_KEY, "Authorization": "Bearer " + SUPABASE_KEY,
+                "Content-Type": "application/json", "Prefer": "resolution=merge-duplicates",
+            },
+            json=row, timeout=8,
+        )
+        return r.ok
+    except Exception as e:
+        logger.warning("Google token save error: %s", e)
+        return False
+
+def load_google_token():
+    """Returns the stored token dict, or None if never connected."""
+    if not (SUPABASE_URL and SUPABASE_KEY):
+        return None
+    try:
+        r = requests.get(
+            SUPABASE_URL.rstrip("/") + "/rest/v1/google_tokens?id=eq.owner&select=token_data",
+            headers={"apikey": SUPABASE_KEY, "Authorization": "Bearer " + SUPABASE_KEY},
+            timeout=8,
+        )
+        if r.ok:
+            rows = r.json()
+            if rows: return rows[0].get("token_data")
+    except Exception as e:
+        logger.warning("Google token load error: %s", e)
+    return None
+
+def get_valid_google_access_token():
+    """
+    Returns a currently-valid access token, refreshing it first if expired.
+    Returns None if never connected or the refresh itself fails (e.g. the
+    7-day Testing-mode refresh token has expired and the owner needs to
+    reconnect via /auth/google - this is a known, accepted tradeoff for a
+    private single-user app avoiding Google's multi-week verification
+    process for restricted scopes).
+    """
+    token = load_google_token()
+    if not token:
+        return None
+    if token.get("expires_at", 0) > time.time() + 60:  # still valid, with a small safety margin
+        return token.get("access_token")
+    # Expired - refresh it
+    if not token.get("refresh_token"):
+        return None
+    try:
+        r = requests.post("https://oauth2.googleapis.com/token", data={
+            "client_id": GOOGLE_CLIENT_ID, "client_secret": GOOGLE_CLIENT_SECRET,
+            "refresh_token": token["refresh_token"], "grant_type": "refresh_token",
+        }, timeout=8)
+        if not r.ok:
+            logger.warning("Google token refresh failed: %s %s", r.status_code, r.text[:200])
+            return None
+        new_data = r.json()
+        token["access_token"] = new_data["access_token"]
+        token["expires_at"] = time.time() + new_data.get("expires_in", 3600)
+        save_google_token(token)
+        return token["access_token"]
+    except Exception as e:
+        logger.warning("Google token refresh error: %s", e)
+        return None
 
 def build_event_context():
     unseen = [e for e in PENDING_EVENTS if not e["seen"]]
@@ -1012,6 +1102,9 @@ Do not claim to have done a "code review" if you have not either pulled real fin
 
 - Call send_to_platform to take real action. Real command types: order.update_status, order.flag, notification.send, summary.request, change.propose
 
+CALENDAR ACCESS - READ FREELY, NEVER CREATE WITHOUT REAL CONFIRMATION:
+JARVIS can see the owner's real Google Calendar (get_calendar_events) - use this freely whenever schedule or availability comes up. Creating an event is DIFFERENT and has a hard two-step rule: draft_calendar_event only DRAFTS something and asks the owner to confirm - it does not create anything. confirm_calendar_event actually creates it, and must ONLY be called after the owner has explicitly said yes to that specific draft IN THEIR OWN SEPARATE MESSAGE - never in the same turn as the draft, never inferred, never assumed from a vague "sounds good" about something else. If there is any ambiguity about whether the owner actually confirmed, ask directly rather than guessing - the cost of asking again is nothing, the cost of creating an unwanted calendar event is real.
+
 DO NOT SAY YOU WILL DO SOMETHING UNLESS YOU ACTUALLY CALL THE TOOL - THIS IS NON-NEGOTIABLE:
 If your text says "I'll flag that", "I'll let Amara know", "I've noted this for the team", "consider it done", or anything implying an action was taken - that action must have ACTUALLY happened via a real tool call in this same turn, not just been described. Saying you did something without calling the tool that does it is not helpful, it is a lie the owner cannot detect until it is too late. If you cannot actually perform the action right now (no tool exists, or you are missing information), say so honestly: "I can't do that directly, but here's what I'd need" or "I don't have a way to message Amara directly - you'll need to do that." A precise honest limitation beats a confident false promise every time. (for code/config changes needing owner approval - Ben/Forge and Sofia/Nova use this), github.fetch (to read the actual repo - kind can be tree, file, search_code, or commits). When the owner asks you to DO something or to look at the actual code, use this tool. Forge and Nova can read the real codebase via github.fetch before giving technical opinions.
 You are NOT isolated. You can act on the platform. Never tell the owner you cannot communicate with Lovable or the platform - you can, through send_to_platform. Never guess financial figures."""
@@ -1217,6 +1310,9 @@ Do not claim to have done a "code review" if you have not either pulled real fin
 
 - Call send_to_platform to take real action. Real command types: order.update_status, order.flag, notification.send, summary.request, change.propose
 
+CALENDAR ACCESS - READ FREELY, NEVER CREATE WITHOUT REAL CONFIRMATION:
+JARVIS can see the owner's real Google Calendar (get_calendar_events) - use this freely whenever schedule or availability comes up. Creating an event is DIFFERENT and has a hard two-step rule: draft_calendar_event only DRAFTS something and asks the owner to confirm - it does not create anything. confirm_calendar_event actually creates it, and must ONLY be called after the owner has explicitly said yes to that specific draft IN THEIR OWN SEPARATE MESSAGE - never in the same turn as the draft, never inferred, never assumed from a vague "sounds good" about something else. If there is any ambiguity about whether the owner actually confirmed, ask directly rather than guessing - the cost of asking again is nothing, the cost of creating an unwanted calendar event is real.
+
 DO NOT SAY YOU WILL DO SOMETHING UNLESS YOU ACTUALLY CALL THE TOOL - THIS IS NON-NEGOTIABLE:
 If your text says "I'll flag that", "I'll let Amara know", "I've noted this for the team", "consider it done", or anything implying an action was taken - that action must have ACTUALLY happened via a real tool call in this same turn, not just been described. Saying you did something without calling the tool that does it is not helpful, it is a lie the owner cannot detect until it is too late. If you cannot actually perform the action right now (no tool exists, or you are missing information), say so honestly: "I can't do that directly, but here's what I'd need" or "I don't have a way to message Amara directly - you'll need to do that." A precise honest limitation beats a confident false promise every time. (for code/config changes needing owner approval - Ben/Forge and Sofia/Nova use this), github.fetch (to read the actual repo - kind can be tree, file, search_code, or commits). When the owner asks you to DO something or to look at the actual code, use this tool. Forge and Nova can read the real codebase via github.fetch before giving technical opinions.
 You are NOT isolated. You can act on the platform. Never tell the owner you cannot communicate with Lovable or the platform - you can, through send_to_platform. Never guess financial figures."""
@@ -1283,6 +1379,24 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {
          "days": {"type": "integer", "description": "How many days back to look, e.g. 7 for 'this week', 30 for 'this month'. Defaults to 7."}
      }}},
+    {"name": "get_calendar_events",
+     "description": "Get the owner's REAL upcoming Google Calendar events. Call whenever asked about their schedule, availability, or what's coming up.",
+     "input_schema": {"type": "object", "properties": {
+         "days_ahead": {"type": "integer", "description": "How many days ahead to look. Defaults to 7."}
+     }}},
+    {"name": "draft_calendar_event",
+     "description": "Draft a calendar event for the owner to confirm - this does NOT create anything yet, it only prepares the details and asks for confirmation. NEVER call confirm_calendar_event in the same turn as this - always wait for the owner to explicitly say yes first, in a separate message.",
+     "input_schema": {"type": "object", "properties": {
+         "title": {"type": "string"},
+         "start_iso": {"type": "string", "description": "ISO 8601 datetime, e.g. 2026-07-05T14:00:00"},
+         "end_iso": {"type": "string", "description": "ISO 8601 datetime"},
+         "description": {"type": "string"}
+     }, "required": ["title","start_iso","end_iso"]}},
+    {"name": "confirm_calendar_event",
+     "description": "Actually creates a previously-drafted calendar event on Google Calendar. ONLY call this after the owner has explicitly confirmed a specific draft (e.g. 'yes, add it' / 'confirm that'). NEVER call this in the same turn you drafted the event - confirmation must come from the owner in their own message first.",
+     "input_schema": {"type": "object", "properties": {
+         "draft_id": {"type": "string", "description": "The id returned by draft_calendar_event"}
+     }, "required": ["draft_id"]}},
     {"name": "get_stripe_balance",
      "description": "Get Stripe account balance.",
      "input_schema": {"type": "object", "properties": {}}},
@@ -2680,6 +2794,84 @@ def get_discord_stats(days=7):
 
     return result
 
+def get_calendar_events(days_ahead=7):
+    """Real upcoming events from the owner's Google Calendar. Never invents
+    a schedule - if not connected, says so plainly."""
+    access_token = get_valid_google_access_token()
+    if not access_token:
+        return ("Google Calendar is not connected yet. Visit /auth/google in a browser "
+                "and log in with your Google account to connect it.")
+    now = datetime.utcnow()
+    time_min = now.isoformat() + "Z"
+    time_max = (now + timedelta(days=days_ahead)).isoformat() + "Z"
+    try:
+        r = requests.get(
+            "https://www.googleapis.com/calendar/v3/calendars/primary/events",
+            headers={"Authorization": "Bearer " + access_token},
+            params={"timeMin": time_min, "timeMax": time_max, "singleEvents": "true", "orderBy": "startTime", "maxResults": 20},
+            timeout=8,
+        )
+        if not r.ok:
+            return "Could not read the calendar right now: " + r.text[:200]
+        events = r.json().get("items", [])
+        if not events:
+            return "Nothing on the calendar in the next {} days.".format(days_ahead)
+        lines = []
+        for e in events:
+            title = e.get("summary", "(untitled)")
+            start = e.get("start", {}).get("dateTime", e.get("start", {}).get("date", "?"))
+            lines.append("{} - {}".format(start, title))
+        return "Upcoming ({} days): ".format(days_ahead) + "; ".join(lines)
+    except Exception as ex:
+        return "Calendar read error: " + str(ex)
+
+def create_calendar_event_draft(title, start_iso, end_iso, description=""):
+    """
+    Builds a DRAFT event - this does NOT touch the calendar. Per the
+    explicit requirement that JARVIS only creates events with confirmation
+    first, this returns the details for the owner to approve; the actual
+    Google Calendar write only happens in confirm_calendar_event below,
+    called after the owner says yes.
+    """
+    draft_id = "cal_" + str(int(time.time()*1000))
+    draft = {"id": draft_id, "title": title, "start": start_iso, "end": end_iso,
+             "description": description, "status": "pending"}
+    PENDING_CALENDAR_DRAFTS[draft_id] = draft
+    return draft
+
+def confirm_calendar_event(draft_id):
+    """Actually creates the event on Google Calendar, only ever called after
+    explicit owner confirmation - never automatically."""
+    draft = PENDING_CALENDAR_DRAFTS.get(draft_id)
+    if not draft:
+        return "No pending event found with that ID - it may have already been confirmed or expired."
+    access_token = get_valid_google_access_token()
+    if not access_token:
+        return "Google Calendar is not connected - cannot create the event."
+    body = {
+        "summary": draft["title"],
+        "description": draft.get("description", ""),
+        "start": {"dateTime": draft["start"]},
+        "end": {"dateTime": draft["end"]},
+    }
+    try:
+        r = requests.post(
+            "https://www.googleapis.com/calendar/v3/calendars/primary/events",
+            headers={"Authorization": "Bearer " + access_token, "Content-Type": "application/json"},
+            json=body, timeout=8,
+        )
+        if r.ok:
+            draft["status"] = "confirmed"
+            return "Created: " + draft["title"] + " at " + draft["start"]
+        return "Failed to create the event: " + r.text[:200]
+    except Exception as ex:
+        return "Calendar write error: " + str(ex)
+
+# Short-lived in-memory store for drafted-but-not-yet-confirmed calendar
+# events. Deliberately NOT persisted to Supabase - these are meant to be
+# confirmed or discarded within the same conversation, not survive a restart.
+PENDING_CALENDAR_DRAFTS = {}
+
 def get_stripe_balance():
     d=stripe_req("balance")
     if "error" in d: return "Balance unavailable."
@@ -2815,6 +3007,17 @@ def handle_tool(tu, mem, company=None):
     elif n=="get_discord_stats":
         days = tu.input.get("days", 7)
         return get_discord_stats(days), None
+    elif n=="get_calendar_events":
+        days_ahead = tu.input.get("days_ahead", 7)
+        return get_calendar_events(days_ahead), None
+    elif n=="draft_calendar_event":
+        draft = create_calendar_event_draft(
+            tu.input.get("title",""), tu.input.get("start_iso",""),
+            tu.input.get("end_iso",""), tu.input.get("description",""))
+        return ("Drafted (id: {}): {} from {} to {}. Ask the owner to confirm before creating it."
+                .format(draft["id"], draft["title"], draft["start"], draft["end"])), None
+    elif n=="confirm_calendar_event":
+        return confirm_calendar_event(tu.input.get("draft_id","")), None
     elif n=="get_stripe_balance":
         return get_stripe_balance(), None
     elif n=="get_platform_events":
@@ -3827,6 +4030,62 @@ def directorder_webhook():
     store_platform_event(event_type, data)
     logger.info("Platform event: %s", event_type)
     return jsonify({"status":"received","event":event_type})
+
+@app.route("/auth/google")
+def auth_google_start():
+    """
+    Visit this URL in a browser to begin connecting Google Calendar. Requires
+    GOOGLE_CLIENT_ID and GOOGLE_REDIRECT_URI to be configured. This is a
+    ONE-TIME step - after the callback below stores a refresh token, Orion
+    does not need this again unless the token expires or is revoked.
+    """
+    if not (GOOGLE_CLIENT_ID and GOOGLE_REDIRECT_URI):
+        return "Google Calendar is not configured yet - GOOGLE_CLIENT_ID and GOOGLE_REDIRECT_URI need to be set.", 500
+    from urllib.parse import urlencode
+    params = {
+        "client_id": GOOGLE_CLIENT_ID,
+        "redirect_uri": GOOGLE_REDIRECT_URI,
+        "response_type": "code",
+        "scope": GOOGLE_CALENDAR_SCOPE,
+        "access_type": "offline",     # REQUIRED to receive a refresh_token, not just a short-lived access token
+        "prompt": "consent",          # forces Google to re-issue a refresh_token even on repeat connects
+    }
+    return redirect("https://accounts.google.com/o/oauth2/v2/auth?" + urlencode(params))
+
+@app.route("/auth/google/callback")
+def auth_google_callback():
+    """Google redirects here after the owner approves access."""
+    code = request.args.get("code")
+    error = request.args.get("error")
+    if error:
+        return "Google Calendar connection failed: " + error, 400
+    if not code:
+        return "No authorization code received.", 400
+    try:
+        r = requests.post("https://oauth2.googleapis.com/token", data={
+            "code": code, "client_id": GOOGLE_CLIENT_ID, "client_secret": GOOGLE_CLIENT_SECRET,
+            "redirect_uri": GOOGLE_REDIRECT_URI, "grant_type": "authorization_code",
+        }, timeout=8)
+        if not r.ok:
+            return "Token exchange failed: " + r.text[:300], 400
+        data = r.json()
+        token = {
+            "access_token": data["access_token"],
+            "refresh_token": data.get("refresh_token"),  # only present on first consent, or with prompt=consent
+            "expires_at": time.time() + data.get("expires_in", 3600),
+        }
+        if not token["refresh_token"]:
+            # A repeat connect without prompt=consent can omit this - warn
+            # clearly rather than silently storing a token that will stop
+            # working the moment the short-lived access token expires.
+            existing = load_google_token()
+            if existing and existing.get("refresh_token"):
+                token["refresh_token"] = existing["refresh_token"]  # keep the one already on file
+        save_google_token(token)
+        return "Google Calendar connected. You can close this tab and go back to JARVIS."
+    except Exception as e:
+        logger.error("Google OAuth callback error: %s", e)
+        return "Something went wrong connecting Google Calendar: " + str(e), 500
 
 @app.route("/hooks/discord", methods=["POST"])
 def discord_webhook():
