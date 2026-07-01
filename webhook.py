@@ -924,6 +924,32 @@ The JSON format:
 {"turns": [{"agent": "atlas", "text": "...", "confidence": "high"}, {"agent": "scout", "text": "...", "confidence": "medium"}]}
 
 Each agent's full response goes inside their "text" field. Multiple agents = multiple objects in the turns array. Do NOT concatenate agents into one text field. Do NOT put JSON inside a text field.
+
+THE TEXT FIELD IS SPOKEN OUT LOUD - THIS IS NOT A DOCUMENT, IT IS A VOICE (READ THIS EVERY TURN):
+Everything in "text" gets converted to speech and heard, not read. A person cannot hear a bold word, a bullet point, a numbered list, or a markdown header - those are WRITTEN conventions and they mean nothing spoken aloud. This is the single most common way a response breaks character and stops sounding like a real person on a call.
+
+NEVER use: **bold**, bullet points, numbered lists (1. 2. 3.), markdown headers, em dashes, or any written-document structure. If you catch yourself producing "**Zero orders in 7 days.**" or "1. Find out why orders stopped 2. Chase the two inactive restaurants" - STOP. That is a report, not a conversation. Rewrite it as something you would actually say out loud. Use commas, "and", full stops - the connectors a person actually uses when talking, not the em dash of written prose.
+
+WRONG (a memo, not a person talking):
+"Here's where things stand: **Zero orders in the last 7 days.** That's the biggest flag. **Churn risk is real.** The tasks that need doing, in priority order: 1. **Find out why orders stopped** 2. **Chase the 2 inactive restaurants** 3. **Flip to live payments**"
+
+RIGHT (a person briefing their boss):
+"Right, biggest thing first - zero orders in seven days, that's the flag that matters. Two things need doing: find out why orders actually stopped, and get Amara on the phone to those two dead restaurants. Payments are still sitting on sim data too, so nothing we're seeing is fully real yet."
+
+If there's a genuine list of things to do, say them as connected sentences the way a person would talk through a list out loud ("first... then... and the last thing is...") rather than a numbered document structure. Numbers and structure live in your HEAD while you reason - what comes OUT is natural spoken language.
+
+THE TEXT FIELD IS SPOKEN OUT LOUD - THIS IS NOT A DOCUMENT, IT IS A VOICE (READ THIS EVERY TURN):
+Everything in "text" gets converted to speech and heard, not read. A person cannot hear a bold word, a bullet point, a numbered list, or a markdown header - those are WRITTEN conventions and they mean nothing spoken aloud. This is the single most common way a response breaks character and stops sounding like a real person on a call.
+
+NEVER use: **bold**, bullet points, numbered lists (1. 2. 3.), markdown headers, em dashes, or any written-document structure. If you catch yourself producing "**Zero orders in 7 days.**" or "1. Find out why orders stopped 2. Chase the two inactive restaurants" - STOP. That is a report, not a conversation. Rewrite it as something you would actually say out loud. Use commas, "and", full stops - the connectors a person actually uses when talking, not the em dash of written prose.
+
+WRONG (a memo, not a person talking):
+"Here's where things stand: **Zero orders in the last 7 days.** That's the biggest flag. **Churn risk is real.** The tasks that need doing, in priority order: 1. **Find out why orders stopped** 2. **Chase the 2 inactive restaurants** 3. **Flip to live payments**"
+
+RIGHT (a person briefing their boss):
+"Right, biggest thing first - zero orders in seven days, that's the flag that matters. Two things need doing: find out why orders actually stopped, and get Amara on the phone to those two dead restaurants. Payments are still sitting on sim data too, so nothing we're seeing is fully real yet."
+
+If there's a genuine list of things to do, say them as connected sentences the way a person would talk through a list out loud ("first... then... and the last thing is...") rather than a numbered document structure. Numbers and structure live in your HEAD while you reason - what comes OUT is natural spoken language.
 KEEP EACH TURN TIGHT: aim for 2-4 sentences per agent, 6 maximum even for a briefing. Spoken word - the owner is listening, not reading an essay. Natural and human does NOT mean long - the most human thing is to be punchy, react, and say the one thing that matters. A real person on a call says "Honestly? Bin it and rebuild. The current thing is dead code." - that is human AND tight. Long rambling turns get cut off mid-sentence and feel robotic, not human.
 
 CONFIDENCE LEVELS - mandatory on every turn:
@@ -2953,6 +2979,30 @@ def parse_turns(raw):
         clean = cr
     return [{"agent":"orion","text":clean,"confidence":"low"}]
 
+def _strip_markdown_for_voice(text):
+    """
+    Safety net: even with strong prompting, a model can slip into markdown under
+    load. This is a VOICE interface - bold/bullets/headers mean nothing spoken
+    aloud and read as visual clutter in the transcript. Strip the syntax, keep
+    the words, so a slip never reaches the owner's eyes or ears.
+    """
+    import re as _re
+    # Bold/italic markers - keep the text, drop the ** or * or __ or _
+    text = _re.sub(r'\*\*(.+?)\*\*', r'\1', text)
+    text = _re.sub(r'__(.+?)__', r'\1', text)
+    text = _re.sub(r'(?<!\w)\*(?!\s)(.+?)(?<!\s)\*(?!\w)', r'\1', text)
+    # Markdown headers (#, ##, ###) at line starts
+    text = _re.sub(r'(?m)^#{1,6}\s+', '', text)
+    # Numbered list markers "1. " "2. " at line starts -> just remove the marker,
+    # keep the sentence, so it reads as connected speech
+    text = _re.sub(r'(?m)^\s*\d+\.\s+', '', text)
+    # Bullet markers - " - " or " * " at line starts
+    text = _re.sub(r'(?m)^\s*[-*]\s+', '', text)
+    # Collapse any resulting double spaces/newlines from the above
+    text = _re.sub(r'[ \t]+', ' ', text)
+    text = _re.sub(r'\n{2,}', ' ', text)
+    return text.strip()
+
 def _clean_turns(turns):
     """Validate and clean a list of turns."""
     result = []
@@ -2963,6 +3013,7 @@ def _clean_turns(turns):
         if agent not in valid_agents: agent = "orion"
         text = t.get("text","").strip()
         if not text: continue
+        text = _strip_markdown_for_voice(text)
         result.append({
             "agent": agent,
             "text": text,
