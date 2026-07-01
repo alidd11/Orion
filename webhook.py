@@ -3338,8 +3338,17 @@ def resolve_company(user_text, current_company):
         return ("eclipse", current_company != "eclipse")
     if do >= 1 and do > ecl:
         return ("directorder", current_company != "directorder")
-    # No signal - stay where we are (sticky)
-    return (current_company or DEFAULT_COMPANY, False)
+    # No signal at all. If a company was already active (sticky mid-conversation),
+    # stay there - that is correct, a follow-up with no explicit signal should
+    # not bounce the conversation around. But if NOTHING was ever active (a
+    # fresh greeting, first message of the session), the honest neutral
+    # answer is "group" - JARVIS as overall chairman - NOT DirectOrder.
+    # DirectOrder is a specific business, not a sensible default for "nothing
+    # was said" - treating it as one was the actual root cause of every
+    # generic greeting silently becoming a DirectOrder conversation.
+    if current_company:
+        return (current_company, False)
+    return ("group", True)
 
 def prompt_for_company(company_id):
     if company_id == "eclipse":
@@ -3356,7 +3365,14 @@ def chat_api():
         data = request.get_json()
         bh   = data.get("history",[])
         # Holding-company: resolve which company/board this turn is about (sticky)
-        current_company = data.get("company") or DEFAULT_COMPANY
+        # IMPORTANT: do NOT collapse a genuinely unset company straight to
+        # DEFAULT_COMPANY here - that would make resolve_company() think
+        # DirectOrder was already the active company on the OWNER'S VERY
+        # FIRST MESSAGE, before they have said anything, causing it to stay
+        # "sticky" on DirectOrder rather than genuinely inferring from what
+        # they actually said. Pass None through as-is; resolve_company()
+        # itself is what decides the real fallback, based on the message.
+        current_company = data.get("company")  # may genuinely be None - that's correct here
         last_user_text_early = ""
         for m in reversed(bh):
             if m.get("role")=="user":
