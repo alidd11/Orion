@@ -377,6 +377,115 @@ def get_valid_google_access_token():
         logger.warning("Google token refresh error: %s", e)
         return None
 
+# ── OWNER PROFILE (personal preference memory) ────────────────────────────────
+# This is JARVIS's private, personal understanding of the OWNER - how they like
+# information delivered, what they care about, their working patterns. It is
+# loaded ONLY into JARVIS's own context (the direct chief-of-staff voice and
+# the greeting), NEVER into any agent's context. Agents work business problems
+# and must stay business-focused - they never see this data at all, which makes
+# it structurally impossible for personal preferences to leak into a board
+# discussion, rather than relying on an instruction to ignore it.
+def load_owner_profile():
+    """Returns the list of learned preference strings, most recent first."""
+    if not (SUPABASE_URL and SUPABASE_KEY):
+        return []
+    try:
+        r = requests.get(
+            SUPABASE_URL.rstrip("/") + "/rest/v1/owner_profile?select=id,preference,category,source&order=created.desc&limit=60",
+            headers={"apikey": SUPABASE_KEY, "Authorization": "Bearer " + SUPABASE_KEY}, timeout=5)
+        if r.ok:
+            return r.json()
+    except Exception as e:
+        logger.warning("Owner profile load failed: %s", e)
+    return []
+
+def add_owner_preference(preference, category="general", source="learned"):
+    """Saves a single learned preference. Deduped loosely on exact text so the
+    same observation isn't stored over and over."""
+    if not (SUPABASE_URL and SUPABASE_KEY) or not preference or len(preference.strip()) < 4:
+        return False
+    # Avoid obvious duplicates
+    existing = load_owner_profile()
+    pref_norm = preference.strip().lower()
+    for e in existing:
+        if e.get("preference","").strip().lower() == pref_norm:
+            return False  # already known
+    try:
+        r = requests.post(
+            SUPABASE_URL.rstrip("/") + "/rest/v1/owner_profile",
+            headers={"apikey": SUPABASE_KEY, "Authorization": "Bearer " + SUPABASE_KEY,
+                     "Content-Type": "application/json", "Prefer": "return=minimal"},
+            json={"preference": preference.strip()[:400], "category": category, "source": source}, timeout=8)
+        return r.ok
+    except Exception as e:
+        logger.warning("Owner preference save error: %s", e)
+        return False
+
+def delete_owner_preference(pref_id):
+    """Removes one learned preference by id - used when the owner corrects
+    something JARVIS got wrong about them."""
+    if not (SUPABASE_URL and SUPABASE_KEY):
+        return False
+    try:
+        r = requests.delete(
+            SUPABASE_URL.rstrip("/") + "/rest/v1/owner_profile?id=eq." + str(int(pref_id)),
+            headers={"apikey": SUPABASE_KEY, "Authorization": "Bearer " + SUPABASE_KEY}, timeout=8)
+        return r.ok
+    except Exception as e:
+        logger.warning("Owner preference delete error: %s", e)
+        return False
+
+def learn_from_exchange(user_text, jarvis_text):
+    """
+    Lightweight automatic preference learning. Looks at one exchange and
+    extracts ONLY a genuine, durable preference about how the owner likes to
+    work or be communicated with - not one-off context, not business facts.
+    Deliberately conservative: says NONE far more often than it saves
+    something, because a wrong 'learned preference' is worse than a missed
+    one (it silently distorts every future response). Runs as a quick, cheap
+    secondary model call; failures are swallowed so learning never breaks or
+    slows the actual conversation.
+    """
+    if not ANTHROPIC_API_KEY or not user_text:
+        return
+    try:
+        client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+        prompt = (
+            "You watch a conversation between an owner and their AI chief of staff (JARVIS). "
+            "Your ONLY job: decide if this exchange reveals a GENUINE, DURABLE preference about "
+            "how the owner likes to work, communicate, or be helped - something worth remembering "
+            "for every future conversation. Examples of real preferences: 'prefers the number first, "
+            "then context', 'wants driver issues flagged same-day', 'dislikes hedging', 'likes short "
+            "answers'. NOT preferences: one-off requests, business facts, anything about a specific "
+            "task that won't generalise. Be very conservative - if in doubt, say NONE. Most exchanges "
+            "reveal nothing durable and that is fine.\n\n"
+            "Owner said: " + user_text[:600] + "\n"
+            "JARVIS replied: " + jarvis_text[:400] + "\n\n"
+            "If there is a real durable preference, reply with ONLY that preference as a short "
+            "third-person statement starting with a verb (e.g. 'Prefers blunt, direct answers'). "
+            "If there is nothing durable worth saving, reply with exactly: NONE"
+        )
+        resp = client.messages.create(model="claude-sonnet-4-6", max_tokens=60,
+            messages=[{"role":"user","content":prompt}])
+        out = next((b.text for b in resp.content if hasattr(b,"text")), "").strip()
+        if out and out.upper() != "NONE" and len(out) > 6 and len(out) < 200:
+            add_owner_preference(out, category="learned", source="auto")
+            logger.info("Learned owner preference: %s", out[:80])
+    except Exception as e:
+        logger.warning("Preference learning skipped: %s", e)
+
+def owner_profile_context():
+    """Formats the learned profile for injection into JARVIS-only prompts."""
+    profile = load_owner_profile()
+    if not profile:
+        return ""
+    lines = [("- " + p.get("preference","")) for p in profile if p.get("preference")]
+    if not lines:
+        return ""
+    return ("WHAT YOU'VE LEARNED ABOUT THE OWNER (personal - this is YOUR private "
+            "understanding as their chief of staff, never shared with the agents):\n" +
+            "\n".join(lines))
+
 def save_push_subscription(sub):
     """Stores a browser push subscription so JARVIS can send notifications to
     this device later. Keyed on endpoint (unique) so re-subscribing the same
@@ -1225,6 +1334,9 @@ Do not claim to have done a "code review" if you have not either pulled real fin
 
 - Call send_to_platform to take real action. Real command types: order.update_status, order.flag, notification.send, summary.request, change.propose
 
+PERSONAL MEMORY - YOU LEARN THE OWNER OVER TIME:
+As chief of staff you build a private understanding of the owner - how they like information delivered, what they care about, their working patterns. When learned preferences are present above, genuinely USE them: if they prefer the number first, lead with the number; if they dislike hedging, be direct. If the owner explicitly tells you to remember something about how they like to work ('always give me X first', 'remember I hate Y'), call remember_owner_preference. If they ask what you've learned about them, call get_owner_profile. If they say something you learned is wrong, call get_owner_profile then forget_owner_preference to correct it. This personal understanding is YOURS alone as their assistant - the agents never see it and it never enters a business discussion. Do not read raw preference ids aloud; refer to preferences in plain language.
+
 CALENDAR ACCESS - READ FREELY, NEVER CREATE OR DELETE WITHOUT REAL CONFIRMATION:
 JARVIS can see the owner's real Google Calendar (get_calendar_events) - use this freely whenever schedule or availability comes up. Creating and deleting events are DIFFERENT and each has a hard two-step rule.
 CREATING: draft_calendar_event only DRAFTS something and asks the owner to confirm - it does not create anything. confirm_calendar_event actually creates it, and must ONLY be called after the owner has explicitly said yes to that specific draft IN THEIR OWN SEPARATE MESSAGE - never in the same turn as the draft.
@@ -1436,6 +1548,9 @@ Do not claim to have done a "code review" if you have not either pulled real fin
 
 - Call send_to_platform to take real action. Real command types: order.update_status, order.flag, notification.send, summary.request, change.propose
 
+PERSONAL MEMORY - YOU LEARN THE OWNER OVER TIME:
+As chief of staff you build a private understanding of the owner - how they like information delivered, what they care about, their working patterns. When learned preferences are present above, genuinely USE them: if they prefer the number first, lead with the number; if they dislike hedging, be direct. If the owner explicitly tells you to remember something about how they like to work ('always give me X first', 'remember I hate Y'), call remember_owner_preference. If they ask what you've learned about them, call get_owner_profile. If they say something you learned is wrong, call get_owner_profile then forget_owner_preference to correct it. This personal understanding is YOURS alone as their assistant - the agents never see it and it never enters a business discussion. Do not read raw preference ids aloud; refer to preferences in plain language.
+
 CALENDAR ACCESS - READ FREELY, NEVER CREATE OR DELETE WITHOUT REAL CONFIRMATION:
 JARVIS can see the owner's real Google Calendar (get_calendar_events) - use this freely whenever schedule or availability comes up. Creating and deleting events are DIFFERENT and each has a hard two-step rule.
 CREATING: draft_calendar_event only DRAFTS something and asks the owner to confirm - it does not create anything. confirm_calendar_event actually creates it, and must ONLY be called after the owner has explicitly said yes to that specific draft IN THEIR OWN SEPARATE MESSAGE - never in the same turn as the draft.
@@ -1508,6 +1623,19 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {
          "days": {"type": "integer", "description": "How many days back to look, e.g. 7 for 'this week', 30 for 'this month'. Defaults to 7."}
      }}},
+    {"name": "get_owner_profile",
+     "description": "Show the owner what JARVIS has learned about their personal preferences and working style. Call when the owner asks things like 'what have you learned about me', 'what do you know about me', 'what are my preferences'. This is JARVIS-only personal memory, never shared with the agents.",
+     "input_schema": {"type": "object", "properties": {}}},
+    {"name": "remember_owner_preference",
+     "description": "Explicitly save a personal preference about the owner when they directly tell you to remember something about how they like to work or be helped (e.g. 'always give me the number first', 'remember I hate long answers'). For durable personal preferences only - not business facts (those use remember_fact).",
+     "input_schema": {"type": "object", "properties": {
+         "preference": {"type": "string", "description": "The preference as a short third-person statement, e.g. 'Prefers the headline number before any context'"}
+     }, "required": ["preference"]}},
+    {"name": "forget_owner_preference",
+     "description": "Remove a learned preference the owner says is wrong. First call get_owner_profile to see the list and ids, then call this with the id of the one to remove. Use when the owner corrects something JARVIS got wrong about them.",
+     "input_schema": {"type": "object", "properties": {
+         "pref_id": {"type": "string", "description": "The id of the preference to remove, from get_owner_profile"}
+     }, "required": ["pref_id"]}},
     {"name": "get_calendar_events",
      "description": "Get the owner's REAL upcoming Google Calendar events. Call whenever asked about their schedule, availability, or what's coming up.",
      "input_schema": {"type": "object", "properties": {
@@ -3242,6 +3370,18 @@ def handle_tool(tu, mem, company=None):
     elif n=="get_discord_stats":
         days = tu.input.get("days", 7)
         return get_discord_stats(days), None
+    elif n=="get_owner_profile":
+        profile = load_owner_profile()
+        if not profile:
+            return "Nothing learned about the owner's preferences yet - this builds up over time as we talk.", None
+        lines = ["{} (id:{})".format(p.get("preference",""), p.get("id","")) for p in profile]
+        return "Learned preferences:\n" + "\n".join(lines), None
+    elif n=="remember_owner_preference":
+        ok = add_owner_preference(tu.input.get("preference",""), category="general", source="explicit")
+        return ("Saved." if ok else "Could not save that (it may already be remembered)."), None
+    elif n=="forget_owner_preference":
+        ok = delete_owner_preference(tu.input.get("pref_id","0"))
+        return ("Forgotten." if ok else "Could not remove that preference."), None
     elif n=="get_calendar_events":
         days_ahead = tu.input.get("days_ahead", 7)
         return get_calendar_events(days_ahead), None
@@ -3655,6 +3795,9 @@ def session_open():
 
         # The greeting is ALWAYS pure Orion - single voice, no board members.
         sysp = GREETING_SYSTEM_PROMPT + "\n\nCURRENT DATE AND TIME: " + current_datetime_context() + ". Greet by the correct time of day based on this."
+        _op_greet = owner_profile_context()  # greeting is pure JARVIS, so personal memory belongs here
+        if _op_greet:
+            sysp += "\n\n" + _op_greet
 
         client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
         resp = client.messages.create(
@@ -3973,6 +4116,20 @@ def chat_api():
                  "or 'this evening', calculate from THIS, never from any assumed or "
                  "remembered date. For calendar events, the date must be correct "
                  "relative to this exact moment.")
+
+        # Personal preference memory - JARVIS-only. Injected when JARVIS is
+        # speaking as chief of staff, but DELIBERATELY skipped when the board
+        # is convened (agents speaking), so personal understanding of the owner
+        # never enters an agent's context. This is the structural guarantee
+        # that agents stay business-focused - the data simply isn't there for
+        # them, rather than them being told to ignore it.
+        _board_convened = any(p in last_user_text_early.lower() for p in
+            ["sit me in", "convene the board", "let me hear the team", "what does everyone think",
+             "get the board on this", "bring in the team", "hear from the team", "round the room", "go round"])
+        if not _board_convened:
+            _op = owner_profile_context()
+            if _op:
+                sysp += "\n\n" + _op
         if active_company != "group":
             sysp += "\n\nYou are currently the board of " + get_company(active_company)["name"] + "."
         if bb: sysp += "\n\nBOARD BRIEFING FOR THIS SESSION:\n"+bb
@@ -4159,6 +4316,19 @@ def chat_api():
             log_decision(turn.get("agent",""), turn.get("text",""), mem)
 
         save_memory(mem, None if active_company=="directorder" else active_company)
+
+        # Automatic personal-preference learning - ONLY when JARVIS spoke in its
+        # own single voice (not a convened board), so nothing an agent said gets
+        # mined for personal preferences. Conservative by design; usually learns
+        # nothing, which is correct. Wrapped so it can never break the response.
+        try:
+            if not _board_convened and turns:
+                _jarvis_said = " ".join(t.get("text","") for t in turns if t.get("agent") in ("orion","jarvis"))
+                if _jarvis_said:
+                    learn_from_exchange(last_user_text_early, _jarvis_said)
+        except Exception:
+            pass
+
         return jsonify({"turns":turns,"searched":sq,"chart":chart_payload,
                         "company":active_company,
                         "company_name":(get_company(active_company)["name"] if active_company!="group" else "Orion Group"),
