@@ -3,3 +3,4 @@ anthropic>=0.40.0
 requests==2.32.3
 gunicorn==22.0.0
 edge-tts>=6.1.0
+pywebpush==2.0.0
