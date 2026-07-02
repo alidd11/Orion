@@ -1225,8 +1225,11 @@ Do not claim to have done a "code review" if you have not either pulled real fin
 
 - Call send_to_platform to take real action. Real command types: order.update_status, order.flag, notification.send, summary.request, change.propose
 
-CALENDAR ACCESS - READ FREELY, NEVER CREATE WITHOUT REAL CONFIRMATION:
-JARVIS can see the owner's real Google Calendar (get_calendar_events) - use this freely whenever schedule or availability comes up. Creating an event is DIFFERENT and has a hard two-step rule: draft_calendar_event only DRAFTS something and asks the owner to confirm - it does not create anything. confirm_calendar_event actually creates it, and must ONLY be called after the owner has explicitly said yes to that specific draft IN THEIR OWN SEPARATE MESSAGE - never in the same turn as the draft, never inferred, never assumed from a vague "sounds good" about something else. If there is any ambiguity about whether the owner actually confirmed, ask directly rather than guessing - the cost of asking again is nothing, the cost of creating an unwanted calendar event is real.
+CALENDAR ACCESS - READ FREELY, NEVER CREATE OR DELETE WITHOUT REAL CONFIRMATION:
+JARVIS can see the owner's real Google Calendar (get_calendar_events) - use this freely whenever schedule or availability comes up. Creating and deleting events are DIFFERENT and each has a hard two-step rule.
+CREATING: draft_calendar_event only DRAFTS something and asks the owner to confirm - it does not create anything. confirm_calendar_event actually creates it, and must ONLY be called after the owner has explicitly said yes to that specific draft IN THEIR OWN SEPARATE MESSAGE - never in the same turn as the draft.
+DELETING: to delete an event, first call get_calendar_events to find it and its id, then draft_calendar_delete to STAGE the deletion and ask the owner to confirm - this does not delete anything. confirm_calendar_delete actually removes it, and must ONLY be called after the owner explicitly confirms THIS deletion in their own separate message. Deletion is irreversible, so be even more careful here than with creation.
+For BOTH: never confirm in the same turn as the draft, never infer confirmation from a vague "sounds good", and when identifying which event the owner means, read it back to them by title and time (not the raw id) so they can confirm it is the right one. If there is any ambiguity, ask directly - the cost of asking again is nothing, the cost of deleting the wrong event is real and permanent.
 
 DO NOT SAY YOU WILL DO SOMETHING UNLESS YOU ACTUALLY CALL THE TOOL - THIS IS NON-NEGOTIABLE:
 If your text says "I'll flag that", "I'll let Amara know", "I've noted this for the team", "consider it done", or anything implying an action was taken - that action must have ACTUALLY happened via a real tool call in this same turn, not just been described. Saying you did something without calling the tool that does it is not helpful, it is a lie the owner cannot detect until it is too late. If you cannot actually perform the action right now (no tool exists, or you are missing information), say so honestly: "I can't do that directly, but here's what I'd need" or "I don't have a way to message Amara directly - you'll need to do that." A precise honest limitation beats a confident false promise every time. (for code/config changes needing owner approval - Ben/Forge and Sofia/Nova use this), github.fetch (to read the actual repo - kind can be tree, file, search_code, or commits). When the owner asks you to DO something or to look at the actual code, use this tool. Forge and Nova can read the real codebase via github.fetch before giving technical opinions.
@@ -1433,8 +1436,11 @@ Do not claim to have done a "code review" if you have not either pulled real fin
 
 - Call send_to_platform to take real action. Real command types: order.update_status, order.flag, notification.send, summary.request, change.propose
 
-CALENDAR ACCESS - READ FREELY, NEVER CREATE WITHOUT REAL CONFIRMATION:
-JARVIS can see the owner's real Google Calendar (get_calendar_events) - use this freely whenever schedule or availability comes up. Creating an event is DIFFERENT and has a hard two-step rule: draft_calendar_event only DRAFTS something and asks the owner to confirm - it does not create anything. confirm_calendar_event actually creates it, and must ONLY be called after the owner has explicitly said yes to that specific draft IN THEIR OWN SEPARATE MESSAGE - never in the same turn as the draft, never inferred, never assumed from a vague "sounds good" about something else. If there is any ambiguity about whether the owner actually confirmed, ask directly rather than guessing - the cost of asking again is nothing, the cost of creating an unwanted calendar event is real.
+CALENDAR ACCESS - READ FREELY, NEVER CREATE OR DELETE WITHOUT REAL CONFIRMATION:
+JARVIS can see the owner's real Google Calendar (get_calendar_events) - use this freely whenever schedule or availability comes up. Creating and deleting events are DIFFERENT and each has a hard two-step rule.
+CREATING: draft_calendar_event only DRAFTS something and asks the owner to confirm - it does not create anything. confirm_calendar_event actually creates it, and must ONLY be called after the owner has explicitly said yes to that specific draft IN THEIR OWN SEPARATE MESSAGE - never in the same turn as the draft.
+DELETING: to delete an event, first call get_calendar_events to find it and its id, then draft_calendar_delete to STAGE the deletion and ask the owner to confirm - this does not delete anything. confirm_calendar_delete actually removes it, and must ONLY be called after the owner explicitly confirms THIS deletion in their own separate message. Deletion is irreversible, so be even more careful here than with creation.
+For BOTH: never confirm in the same turn as the draft, never infer confirmation from a vague "sounds good", and when identifying which event the owner means, read it back to them by title and time (not the raw id) so they can confirm it is the right one. If there is any ambiguity, ask directly - the cost of asking again is nothing, the cost of deleting the wrong event is real and permanent.
 
 DO NOT SAY YOU WILL DO SOMETHING UNLESS YOU ACTUALLY CALL THE TOOL - THIS IS NON-NEGOTIABLE:
 If your text says "I'll flag that", "I'll let Amara know", "I've noted this for the team", "consider it done", or anything implying an action was taken - that action must have ACTUALLY happened via a real tool call in this same turn, not just been described. Saying you did something without calling the tool that does it is not helpful, it is a lie the owner cannot detect until it is too late. If you cannot actually perform the action right now (no tool exists, or you are missing information), say so honestly: "I can't do that directly, but here's what I'd need" or "I don't have a way to message Amara directly - you'll need to do that." A precise honest limitation beats a confident false promise every time. (for code/config changes needing owner approval - Ben/Forge and Sofia/Nova use this), github.fetch (to read the actual repo - kind can be tree, file, search_code, or commits). When the owner asks you to DO something or to look at the actual code, use this tool. Forge and Nova can read the real codebase via github.fetch before giving technical opinions.
@@ -1519,6 +1525,17 @@ TOOLS = [
      "description": "Actually creates a previously-drafted calendar event on Google Calendar. ONLY call this after the owner has explicitly confirmed a specific draft (e.g. 'yes, add it' / 'confirm that'). NEVER call this in the same turn you drafted the event - confirmation must come from the owner in their own message first.",
      "input_schema": {"type": "object", "properties": {
          "draft_id": {"type": "string", "description": "The id returned by draft_calendar_event"}
+     }, "required": ["draft_id"]}},
+    {"name": "draft_calendar_delete",
+     "description": "Stage a calendar event for DELETION and ask the owner to confirm - this does NOT delete anything yet. First call get_calendar_events to find the event and its id, then call this with that id. NEVER call confirm_calendar_delete in the same turn - the owner must explicitly confirm the deletion in a separate message first, because deleting is irreversible.",
+     "input_schema": {"type": "object", "properties": {
+         "event_id": {"type": "string", "description": "The event id from get_calendar_events (shown as [id:...])"},
+         "event_title": {"type": "string", "description": "The event's title, for a clear confirmation prompt"}
+     }, "required": ["event_id"]}},
+    {"name": "confirm_calendar_delete",
+     "description": "Actually deletes a previously-staged calendar event. ONLY call after the owner has explicitly confirmed THIS specific deletion in their own message (e.g. 'yes, delete it'). NEVER in the same turn as draft_calendar_delete. Deletion is irreversible - if there is any doubt the owner confirmed, ask again instead.",
+     "input_schema": {"type": "object", "properties": {
+         "draft_id": {"type": "string", "description": "The id returned by draft_calendar_delete"}
      }, "required": ["draft_id"]}},
     {"name": "get_stripe_balance",
      "description": "Get Stripe account balance.",
@@ -2996,7 +3013,11 @@ def get_calendar_events(days_ahead=7):
         for e in events:
             title = e.get("summary", "(untitled)")
             start = e.get("start", {}).get("dateTime", e.get("start", {}).get("date", "?"))
-            lines.append("{} - {}".format(start, title))
+            eid = e.get("id", "")
+            # Include the event id so JARVIS can reference a specific event for
+            # deletion. It is shown to the model but the model should NOT read
+            # raw ids aloud to the owner - just use them internally.
+            lines.append("{} - {} [id:{}]".format(start, title, eid))
         return "Upcoming ({} days): ".format(days_ahead) + "; ".join(lines)
     except Exception as ex:
         return "Calendar read error: " + str(ex)
@@ -3043,10 +3064,48 @@ def confirm_calendar_event(draft_id):
     except Exception as ex:
         return "Calendar write error: " + str(ex)
 
+def create_calendar_delete_draft(event_id, event_title=""):
+    """
+    Prepares a DELETE for confirmation - does NOT delete anything yet.
+    Deleting is destructive and irreversible, so it follows the exact same
+    confirm-first discipline as creating: this stages it, the owner must
+    explicitly approve, and only then does confirm_calendar_delete actually
+    remove it.
+    """
+    draft_id = "del_" + str(int(time.time()*1000))
+    PENDING_CALENDAR_DELETES[draft_id] = {"id": draft_id, "event_id": event_id,
+                                          "event_title": event_title, "status": "pending"}
+    return PENDING_CALENDAR_DELETES[draft_id]
+
+def confirm_calendar_delete(draft_id):
+    """Actually deletes the event from Google Calendar - only ever called
+    after the owner explicitly confirms, never automatically."""
+    draft = PENDING_CALENDAR_DELETES.get(draft_id)
+    if not draft:
+        return "No pending deletion found with that ID - it may have already been done or expired."
+    access_token = get_valid_google_access_token()
+    if not access_token:
+        return "Google Calendar is not connected - cannot delete the event."
+    try:
+        r = requests.delete(
+            "https://www.googleapis.com/calendar/v3/calendars/primary/events/" + draft["event_id"],
+            headers={"Authorization": "Bearer " + access_token},
+            timeout=8,
+        )
+        # Google returns 204 No Content on a successful delete, or 410 if it
+        # was already gone (which we can treat as success from the owner's view).
+        if r.status_code in (204, 200, 410):
+            draft["status"] = "confirmed"
+            return "Deleted: " + (draft.get("event_title") or "the event")
+        return "Failed to delete the event: " + (r.text[:200] if r.text else str(r.status_code))
+    except Exception as ex:
+        return "Calendar delete error: " + str(ex)
+
 # Short-lived in-memory store for drafted-but-not-yet-confirmed calendar
 # events. Deliberately NOT persisted to Supabase - these are meant to be
 # confirmed or discarded within the same conversation, not survive a restart.
 PENDING_CALENDAR_DRAFTS = {}
+PENDING_CALENDAR_DELETES = {}
 
 def get_stripe_balance():
     d=stripe_req("balance")
@@ -3194,6 +3253,12 @@ def handle_tool(tu, mem, company=None):
                 .format(draft["id"], draft["title"], draft["start"], draft["end"])), None
     elif n=="confirm_calendar_event":
         return confirm_calendar_event(tu.input.get("draft_id","")), None
+    elif n=="draft_calendar_delete":
+        d = create_calendar_delete_draft(tu.input.get("event_id",""), tu.input.get("event_title",""))
+        return ("Staged for deletion (id: {}): {}. Ask the owner to confirm before deleting - this cannot be undone."
+                .format(d["id"], d.get("event_title") or "the event")), None
+    elif n=="confirm_calendar_delete":
+        return confirm_calendar_delete(tu.input.get("draft_id","")), None
     elif n=="get_stripe_balance":
         return get_stripe_balance(), None
     elif n=="get_platform_events":
