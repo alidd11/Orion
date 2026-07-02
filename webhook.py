@@ -4318,6 +4318,16 @@ def vapid_public_key():
     """The client fetches this to subscribe - the public key is safe to expose."""
     return Response(VAPID_PUBLIC_KEY or "", mimetype="text/plain")
 
+@app.route("/push/test", methods=["GET","POST"])
+def push_test():
+    """Sends a single test notification to all registered devices, so push
+    delivery can be verified on demand rather than waiting for the monitor to
+    find something. PIN-protected like the other sensitive endpoints."""
+    if not verify_pin(request):
+        return jsonify({"error":"auth"}), 401
+    ok = send_push("JARVIS", "Connection test - if you can see this, notifications are working.", url="/chat")
+    return jsonify({"sent": ok})
+
 @app.route("/push/subscribe", methods=["POST"])
 def push_subscribe():
     """The client posts its push subscription here after the owner grants
