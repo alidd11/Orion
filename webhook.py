@@ -4,6 +4,7 @@ webhook.py - Orion - DirectOrder AI Board
 
 import os, hmac, hashlib, json, logging, time, requests, uuid as _uuid
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from collections import OrderedDict
 from flask import Flask, request, jsonify, Response, redirect
@@ -47,6 +48,22 @@ GOOGLE_CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar.events"
 # GOOGLE_CALENDAR_TIMEZONE env var if needed (must be an IANA name like
 # "America/New_York", not an abbreviation like "EST").
 GOOGLE_CALENDAR_TIMEZONE = os.environ.get("GOOGLE_CALENDAR_TIMEZONE", "Europe/London")
+
+def current_datetime_context():
+    """
+    Returns a clear, timezone-correct statement of the current date and time
+    for JARVIS to ground relative dates ("tomorrow", "Friday", "next week")
+    against. Without this, JARVIS has NO idea what today is and guesses -
+    which is what caused calendar events to land a day off. Uses the same
+    timezone as calendar creation so everything stays consistent, and is
+    BST/GMT-aware (a naive UTC time would be an hour off in summer, which
+    can push the date wrong near midnight).
+    """
+    try:
+        now = datetime.now(ZoneInfo(GOOGLE_CALENDAR_TIMEZONE))
+    except Exception:
+        now = datetime.utcnow()
+    return now.strftime("%A, %d %B %Y, %H:%M") + " (" + GOOGLE_CALENDAR_TIMEZONE + ")"
 
 # EclipseRBLX platform connection (second company)
 ECLIPSE_INBOUND_URL    = os.environ.get("ECLIPSE_INBOUND_URL", "")
@@ -3420,7 +3437,7 @@ def session_open():
                 "not a board meeting.")
 
         # The greeting is ALWAYS pure Orion - single voice, no board members.
-        sysp = GREETING_SYSTEM_PROMPT
+        sysp = GREETING_SYSTEM_PROMPT + "\n\nCURRENT DATE AND TIME: " + current_datetime_context() + ". Greet by the correct time of day based on this."
 
         client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
         resp = client.messages.create(
@@ -3733,6 +3750,12 @@ def chat_api():
         bb   = build_board_briefing(mem)
         stable_prefix = prompt_for_company(active_company)
         sysp = stable_prefix
+        sysp += ("\n\nCURRENT DATE AND TIME: " + current_datetime_context() +
+                 ". This is the real current date and time - use it for ALL date "
+                 "reasoning. When the owner says 'tomorrow', 'Friday', 'next week', "
+                 "or 'this evening', calculate from THIS, never from any assumed or "
+                 "remembered date. For calendar events, the date must be correct "
+                 "relative to this exact moment.")
         if active_company != "group":
             sysp += "\n\nYou are currently the board of " + get_company(active_company)["name"] + "."
         if bb: sysp += "\n\nBOARD BRIEFING FOR THIS SESSION:\n"+bb
