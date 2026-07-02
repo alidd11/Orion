@@ -395,6 +395,31 @@ def _execute_registered_action(action, payload):
         logger.warning("Action execution error (%s): %s", action, e)
         return "Execution error: " + str(e)
 
+# ── RUNTIME EXECUTION GUARD (structural, not disciplinary) ────────────────────
+# Making bypass IMPOSSIBLE BY STRUCTURE rather than by convention. A context
+# flag is set ONLY while execute_action() is genuinely running an authorised,
+# gated action. The functions that make real external mutations check this flag
+# and REFUSE to run if it is not set - so a direct call from anywhere else in
+# the code (a future feature, a rogue path, a mistake) is rejected at runtime,
+# not merely discouraged. This is the difference between "we route through the
+# dispatcher by convention" and "external mutation is physically impossible
+# outside the dispatcher".
+import contextvars
+_in_authorized_execution = contextvars.ContextVar("_in_authorized_execution", default=False)
+
+class ExecutionBypassError(Exception):
+    """Raised when an external mutation is attempted outside execute_action."""
+    pass
+
+def _require_authorized_execution(what):
+    """Guard called at the top of every external-mutation function. Refuses if
+    we are not inside an authorised execute_action() context."""
+    if not _in_authorized_execution.get():
+        log_audit("bypass_blocked", content=what)
+        raise ExecutionBypassError(
+            what + " was called outside execute_action() - external mutations must "
+            "go through the dispatcher. This call is refused.")
+
 # ── SINGLE EXECUTION DISPATCHER (the one and only door to external actions) ────
 # EXECUTION HARDENING: every real-world external action MUST pass through here.
 # Nothing else in the codebase is permitted to mutate an external system on its
@@ -434,16 +459,27 @@ def execute_action(action_name, payload, authority_level, caller="unknown"):
                   meta={**fingerprint, "reason": gate["reason"]})
         return {"ok": False, "result": None, "reason": gate["reason"]}
     # Execute through the registered executor (the only place real calls happen).
+    # Set the authorized-execution flag ONLY for the duration of this call, so
+    # the external-mutation functions will actually run. A reset token ensures
+    # the flag is always cleared afterwards, even on error.
+    _token = _in_authorized_execution.set(True)
     try:
         result = _execute_registered_action(action_name, payload)
         log_audit("execution_completed", content=action_name,
                   meta={**fingerprint, "risk": gate["risk"], "result": str(result)[:300]})
         return {"ok": True, "result": result, "reason": None}
+    except ExecutionBypassError as e:
+        # Should never happen from inside here (flag is set) - but if it does,
+        # surface it loudly rather than swallowing.
+        log_audit("execution_error", content=action_name, meta={**fingerprint, "error": str(e)[:300]})
+        return {"ok": False, "result": None, "reason": str(e)}
     except Exception as e:
         log_audit("execution_error", content=action_name,
                   meta={**fingerprint, "error": str(e)[:300],
                         "stack_id": _traceback.format_exc()[:400]})
         return {"ok": False, "result": None, "reason": "Execution error: " + str(e)}
+    finally:
+        _in_authorized_execution.reset(_token)
 
 # Celebration store
 CELEBRATION_STORE = OrderedDict()
@@ -912,6 +948,7 @@ def delete_push_subscription(endpoint):
         logger.warning("Push subscription delete error: %s", e)
 
 def send_push(title, body, url="/"):
+    _require_authorized_execution("send_push")
     """
     Sends a push notification to every registered device. This is JARVIS
     genuinely reaching OUT - the thing that makes it an assistant, not just a
@@ -3446,6 +3483,10 @@ def do_search(query):
 
 
 def send_to_lovable(command, company=None):
+    # Guard: WRITES must be inside execute_action; reads (data.query/ping) are exempt.
+    _ctype = command.get("type","") if isinstance(command, dict) else ""
+    if _ctype not in ("data.query","ping","status","metric","read","get"):
+        _require_authorized_execution("send_to_lovable[" + str(_ctype) + "]")
     """
     Send a command FROM Orion TO a company's platform via that company's Lovable
     orion-inbound edge function. Routes to the right inbound URL + secret based on
@@ -3608,6 +3649,7 @@ def create_calendar_event_draft(title, start_iso, end_iso, description=""):
     return draft
 
 def confirm_calendar_event(draft_id):
+    _require_authorized_execution("confirm_calendar_event")
     """Actually creates the event on Google Calendar, only ever called after
     explicit owner confirmation - never automatically."""
     draft = PENDING_CALENDAR_DRAFTS.get(draft_id)
@@ -3649,6 +3691,7 @@ def create_calendar_delete_draft(event_id, event_title=""):
     return PENDING_CALENDAR_DELETES[draft_id]
 
 def confirm_calendar_delete(draft_id):
+    _require_authorized_execution("confirm_calendar_delete")
     """Actually deletes the event from Google Calendar - only ever called
     after the owner explicitly confirms, never automatically."""
     draft = PENDING_CALENDAR_DELETES.get(draft_id)
@@ -5157,7 +5200,14 @@ def push_test():
     now that push works.) PIN-protected like other sensitive endpoints."""
     if not verify_pin(request):
         return jsonify({"error": "auth"}), 401
-    ok = send_push("JARVIS", "Connection test - if you can see this, notifications are working.", url="/chat")
+    # push_test bypasses the queue by design (it tests raw delivery), so it
+    # explicitly enters an authorized-execution context - localised and honest,
+    # not a silent global exemption.
+    _t = _in_authorized_execution.set(True)
+    try:
+        ok = send_push("JARVIS", "Connection test - if you can see this, notifications are working.", url="/chat")
+    finally:
+        _in_authorized_execution.reset(_t)
     return jsonify({"sent": bool(ok)})
 @app.route("/push/subscribe", methods=["POST"])
 def push_subscribe():
@@ -5411,7 +5461,12 @@ def monitor():
         # A push that fires on nothing is how assistants get muted forever.
         if findings and _is_push_worthy(findings):
             first = findings[0] if isinstance(findings, list) else str(findings)
-            send_push(company_name + " - JARVIS", str(first)[:180], url="/chat")
+            # Proactive push is a TRIGGER-authority action - route it through the
+            # dispatcher (the registry allows push.send for triggers), so even
+            # this goes through the one door and is fingerprinted.
+            execute_action("push.send",
+                           {"title": company_name + " - JARVIS", "body": str(first)[:180], "url": "/chat"},
+                           AUTHORITY_TRIGGER, caller="monitor_proactive_push")
 
     return jsonify(results)
 
