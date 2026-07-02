@@ -49,6 +49,15 @@ GOOGLE_CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar.events"
 # "America/New_York", not an abbreviation like "EST").
 GOOGLE_CALENDAR_TIMEZONE = os.environ.get("GOOGLE_CALENDAR_TIMEZONE", "Europe/London")
 
+# Web Push (PWA notifications) - VAPID keys authenticate push messages to the
+# browser's push service. Generate a keypair ONCE (instructions in the push
+# setup notes) and set both here. The public key is also sent to the client
+# so it can subscribe; the private key must stay server-side only. Without
+# these set, push simply stays off - the rest of Orion works unaffected.
+VAPID_PUBLIC_KEY  = os.environ.get("VAPID_PUBLIC_KEY", "")
+VAPID_PRIVATE_KEY = os.environ.get("VAPID_PRIVATE_KEY", "")
+VAPID_SUBJECT     = os.environ.get("VAPID_SUBJECT", "mailto:owner@example.com")  # a contact per the web push spec
+
 def current_datetime_context():
     """
     Returns a clear, timezone-correct statement of the current date and time
@@ -367,6 +376,96 @@ def get_valid_google_access_token():
     except Exception as e:
         logger.warning("Google token refresh error: %s", e)
         return None
+
+def save_push_subscription(sub):
+    """Stores a browser push subscription so JARVIS can send notifications to
+    this device later. Keyed on endpoint (unique) so re-subscribing the same
+    device updates rather than duplicates."""
+    if not (SUPABASE_URL and SUPABASE_KEY):
+        return False
+    endpoint = sub.get("endpoint", "")
+    if not endpoint:
+        return False
+    row = {"endpoint": endpoint, "subscription": sub, "created": datetime.utcnow().isoformat()}
+    try:
+        r = requests.post(
+            SUPABASE_URL.rstrip("/") + "/rest/v1/push_subscriptions",
+            headers={"apikey": SUPABASE_KEY, "Authorization": "Bearer " + SUPABASE_KEY,
+                     "Content-Type": "application/json", "Prefer": "resolution=merge-duplicates"},
+            json=row, timeout=8)
+        return r.ok
+    except Exception as e:
+        logger.warning("Push subscription save error: %s", e)
+        return False
+
+def load_push_subscriptions():
+    """Returns all stored push subscriptions (there may be several - phone,
+    laptop, etc). JARVIS pushes to all of them."""
+    if not (SUPABASE_URL and SUPABASE_KEY):
+        return []
+    try:
+        r = requests.get(
+            SUPABASE_URL.rstrip("/") + "/rest/v1/push_subscriptions?select=endpoint,subscription",
+            headers={"apikey": SUPABASE_KEY, "Authorization": "Bearer " + SUPABASE_KEY}, timeout=8)
+        if r.ok:
+            return r.json()
+    except Exception as e:
+        logger.warning("Push subscription load error: %s", e)
+    return []
+
+def delete_push_subscription(endpoint):
+    """Removes a dead subscription - called when the push service returns 410
+    Gone / 404, which is how it tells us a subscription is no longer valid
+    (per the iOS reliability notes - subscriptions do expire)."""
+    if not (SUPABASE_URL and SUPABASE_KEY) or not endpoint:
+        return
+    try:
+        from urllib.parse import quote
+        requests.delete(
+            SUPABASE_URL.rstrip("/") + "/rest/v1/push_subscriptions?endpoint=eq." + quote(endpoint, safe=""),
+            headers={"apikey": SUPABASE_KEY, "Authorization": "Bearer " + SUPABASE_KEY}, timeout=8)
+    except Exception as e:
+        logger.warning("Push subscription delete error: %s", e)
+
+def send_push(title, body, url="/"):
+    """
+    Sends a push notification to every registered device. This is JARVIS
+    genuinely reaching OUT - the thing that makes it an assistant, not just a
+    chatbot you open. Uses pywebpush for the VAPID signing (hand-rolling that
+    encryption is error-prone, per the web push spec). Silently no-ops if
+    push is not configured, so nothing breaks when VAPID keys are unset.
+    """
+    if not (VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY):
+        return False
+    try:
+        from pywebpush import webpush, WebPushException
+    except ImportError:
+        logger.warning("pywebpush not installed - cannot send push.")
+        return False
+    subs = load_push_subscriptions()
+    if not subs:
+        return False
+    payload = json.dumps({"title": title, "body": body, "url": url})
+    sent = 0
+    for row in subs:
+        sub = row.get("subscription")
+        if not sub:
+            continue
+        try:
+            webpush(subscription_info=sub, data=payload,
+                    vapid_private_key=VAPID_PRIVATE_KEY,
+                    vapid_claims={"sub": VAPID_SUBJECT})
+            sent += 1
+        except WebPushException as ex:
+            # 410 Gone / 404 = subscription is dead, remove it so we stop trying
+            status = getattr(getattr(ex, "response", None), "status_code", None)
+            if status in (404, 410):
+                delete_push_subscription(sub.get("endpoint", ""))
+            else:
+                logger.warning("Push send failed: %s", ex)
+        except Exception as ex:
+            logger.warning("Push send error: %s", ex)
+    return sent > 0
 
 def build_event_context():
     unseen = [e for e in PENDING_EVENTS if not e["seen"]]
@@ -1480,6 +1579,7 @@ CHAT_PAGE = """<!DOCTYPE html>
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JARVIS">
+<link rel="manifest" href="/manifest.json">
 <title>JARVIS</title>
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@200;300;400&display=swap');
@@ -2531,6 +2631,7 @@ function stopRec(){
 
 document.getElementById('mic').addEventListener('click', function(){
   unlockAudio();
+  ensurePushSubscribed();  // first tap is a real user gesture - the moment iOS allows us to ask for push permission
   if(isRecording){
     // Mid-recording tap: send what was captured. This does NOT turn off
     // continuous mode - it is just "I am done talking, go ahead".
@@ -2673,6 +2774,57 @@ setState('idle');
     });
   }, 1200);
 })();
+
+// ── Push notifications ────────────────────────────────────────────────────
+// Registers the service worker up front (needed for push AND required by iOS
+// before pushManager is even available), then ensurePushSubscribed() - called
+// from the first mic tap, a real user gesture, which iOS requires for the
+// permission prompt - subscribes this device and sends the subscription to
+// the server so JARVIS can reach out later.
+var swReg = null;
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').then(function(reg){ swReg = reg; })
+    .catch(function(e){ console.log('SW register failed:', e); });
+}
+
+var pushAsked = false;
+function urlBase64ToUint8Array(base64String) {
+  var padding = '='.repeat((4 - base64String.length % 4) % 4);
+  var base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  var raw = atob(base64);
+  var arr = new Uint8Array(raw.length);
+  for (var i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
+  return arr;
+}
+function ensurePushSubscribed() {
+  if (pushAsked) return;               // only attempt once per session
+  pushAsked = true;
+  if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
+  // iOS only exposes pushManager once installed to Home Screen (standalone).
+  // If we are not standalone, silently skip - nagging in a browser tab does
+  // nothing on iOS anyway.
+  var standalone = window.navigator.standalone || window.matchMedia('(display-mode: standalone)').matches;
+  navigator.serviceWorker.ready.then(function(reg){
+    if (!reg.pushManager) return;
+    reg.pushManager.getSubscription().then(function(existing){
+      if (existing) return;            // already subscribed, nothing to do
+      if (Notification.permission === 'denied') return;
+      fetch('/vapid-public-key').then(function(r){ return r.text(); }).then(function(key){
+        if (!key) return;              // push not configured server-side
+        reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(key)
+        }).then(function(sub){
+          fetch('/push/subscribe', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify(sub)
+          });
+        }).catch(function(e){ console.log('Push subscribe failed:', e); });
+      });
+    });
+  });
+}
 
 })();
 </script>
@@ -4117,6 +4269,65 @@ def auth_google_callback():
         logger.error("Google OAuth callback error: %s", e)
         return "Something went wrong connecting Google Calendar: " + str(e), 500
 
+@app.route("/manifest.json")
+def manifest():
+    """PWA manifest - REQUIRED for iOS to allow Home Screen install + push.
+    display:standalone is what Apple calls a 'Home Screen web app', the only
+    context where iOS permits push notifications."""
+    return jsonify({
+        "name": "JARVIS", "short_name": "JARVIS",
+        "start_url": "/chat", "display": "standalone",
+        "background_color": "#05070c", "theme_color": "#05070c",
+        "icons": [
+            {"src": "/icon-192.png", "sizes": "192x192", "type": "image/png"},
+            {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png"},
+        ],
+    })
+
+@app.route("/sw.js")
+def service_worker():
+    """The service worker - runs in the background even when the tab is closed,
+    and is what actually receives push events and displays notifications.
+    Served from the root scope so it can control the whole app."""
+    sw = """
+self.addEventListener('push', function(event) {
+  var data = {};
+  try { data = event.data.json(); } catch (e) { data = {title:'JARVIS', body:(event.data && event.data.text()) || ''}; }
+  var title = data.title || 'JARVIS';
+  var options = {
+    body: data.body || '',
+    icon: '/icon-192.png',
+    badge: '/icon-192.png',
+    data: { url: data.url || '/chat' },
+    vibrate: [80, 40, 80]
+  };
+  // MUST call showNotification or iOS cancels the subscription (per the
+  // documented iOS reliability behaviour).
+  event.waitUntil(self.registration.showNotification(title, options));
+});
+self.addEventListener('notificationclick', function(event) {
+  event.notification.close();
+  var url = (event.notification.data && event.notification.data.url) || '/chat';
+  event.waitUntil(clients.openWindow(url));
+});
+"""
+    return Response(sw, mimetype="application/javascript")
+
+@app.route("/vapid-public-key")
+def vapid_public_key():
+    """The client fetches this to subscribe - the public key is safe to expose."""
+    return Response(VAPID_PUBLIC_KEY or "", mimetype="text/plain")
+
+@app.route("/push/subscribe", methods=["POST"])
+def push_subscribe():
+    """The client posts its push subscription here after the owner grants
+    permission. Stored so JARVIS can reach this device later."""
+    sub = request.get_json(silent=True) or {}
+    if not sub.get("endpoint"):
+        return jsonify({"error": "no subscription"}), 400
+    ok = save_push_subscription(sub)
+    return jsonify({"status": "subscribed" if ok else "failed"}), (200 if ok else 500)
+
 @app.route("/hooks/discord", methods=["POST"])
 def discord_webhook():
     """
@@ -4269,6 +4480,28 @@ MONITOR_METRICS = {
     "eclipse":      ["anomalies", "orders_trend"],  # narrower until Eclipse's own deep-metrics handler is built
 }
 
+def _is_push_worthy(findings):
+    """
+    Guard against sending a push notification for non-findings. The monitor's
+    assessment is instructed to say 'nothing worth flagging' when there's
+    nothing real - but models sometimes phrase that variably, so this catches
+    the common empty/negative shapes rather than buzzing the owner's phone
+    for nothing. Only genuine, substantive findings get through.
+    """
+    if not findings:
+        return False
+    text = " ".join(findings).lower() if isinstance(findings, list) else str(findings).lower()
+    if len(text.strip()) < 15:
+        return False
+    negative_phrases = [
+        "nothing worth flagging", "nothing to flag", "nothing significant",
+        "nothing notable", "no findings", "nothing unusual", "all normal",
+        "all looks", "nothing to report", "no issues", "nothing concerning",
+    ]
+    if any(p in text for p in negative_phrases):
+        return False
+    return True
+
 def _run_monitor_sweep_for(company_id, company_name):
     """One company's monitoring sweep - pulls real data, has an agent assess it."""
     findings = []
@@ -4327,6 +4560,17 @@ def monitor():
         results[company_id] = {"checked": ["churn_risk","restaurant_declining","anomalies","orders_trend"],
                                 "findings": findings}
         log_audit("monitor_sweep", content=company_name+": "+str(len(findings))+" findings")
+
+        # PROACTIVE PUSH - this is JARVIS genuinely reaching OUT, the thing that
+        # makes it an assistant rather than something you have to open. Only
+        # fires when the monitor found something REAL worth an interruption -
+        # the assessment already returns nothing when there's nothing to say,
+        # and we further guard against pushing on empty/"nothing worth
+        # flagging" noise, so the owner's phone only buzzes when it matters.
+        # A push that fires on nothing is how assistants get muted forever.
+        if findings and _is_push_worthy(findings):
+            first = findings[0] if isinstance(findings, list) else str(findings)
+            send_push(company_name + " - JARVIS", str(first)[:180], url="/chat")
 
     return jsonify(results)
 
