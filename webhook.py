@@ -3556,7 +3556,7 @@ def handle_tool(tu, mem, company=None):
         days = tu.input.get("days", 7)
         return get_discord_stats(days), None
     elif n=="second_mind":
-        result = run_debate(tu.input.get("question",""), tu.input.get("context",""), active_company)
+        result = run_debate(tu.input.get("question",""), tu.input.get("context",""), company or "group")
         if result.get("error"):
             return "Second opinion could not run: " + result["error"], None
         if result.get("note"):
