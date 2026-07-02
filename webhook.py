@@ -40,6 +40,13 @@ GOOGLE_REDIRECT_URI   = os.environ.get("GOOGLE_REDIRECT_URI", "")  # e.g. https:
 # schedule and add events with my confirmation", matching what was actually
 # asked for rather than requesting more than needed.
 GOOGLE_CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar.events"
+# Google's Calendar API requires a timezone when creating an event with a
+# naive dateTime (one without an explicit +00:00-style offset). Without it,
+# event creation fails with a "time zone missing" style error. Defaults to
+# Europe/London (the owner's / DirectOrder's timezone); override with the
+# GOOGLE_CALENDAR_TIMEZONE env var if needed (must be an IANA name like
+# "America/New_York", not an abbreviation like "EST").
+GOOGLE_CALENDAR_TIMEZONE = os.environ.get("GOOGLE_CALENDAR_TIMEZONE", "Europe/London")
 
 # EclipseRBLX platform connection (second company)
 ECLIPSE_INBOUND_URL    = os.environ.get("ECLIPSE_INBOUND_URL", "")
@@ -2851,8 +2858,8 @@ def confirm_calendar_event(draft_id):
     body = {
         "summary": draft["title"],
         "description": draft.get("description", ""),
-        "start": {"dateTime": draft["start"]},
-        "end": {"dateTime": draft["end"]},
+        "start": {"dateTime": draft["start"], "timeZone": GOOGLE_CALENDAR_TIMEZONE},
+        "end": {"dateTime": draft["end"], "timeZone": GOOGLE_CALENDAR_TIMEZONE},
     }
     try:
         r = requests.post(
