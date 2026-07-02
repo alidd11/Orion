@@ -242,6 +242,8 @@ ACTION_REGISTRY = {
     # Publishing / external systems.
     "content.publish": {"risk": RISK_HIGH,     "authority": [AUTHORITY_OWNER], "confirm": True},
     "product.create":  {"risk": RISK_HIGH,     "authority": [AUTHORITY_OWNER], "confirm": True},
+    # Writing to the live business platforms (Lovable/Supabase-backed apps).
+    "platform.push":   {"risk": RISK_HIGH,     "authority": [AUTHORITY_OWNER], "confirm": True},
 }
 
 def can_execute_action(action_name, authority_level):
@@ -356,13 +358,14 @@ def approve_and_execute_action(queue_id, authority_level):
     if not gate["allowed"]:
         return {"ok": False, "reason": gate["reason"]}
     payload = proposal.get("payload", {}) or {}
-    # Dispatch to the real executor for this action.
-    result = _execute_registered_action(action, payload)
+    # Execute through the SINGLE dispatcher - the only door to external systems.
+    outcome = execute_action(action, payload, authority_level, caller="approve_and_execute_action")
+    if not outcome["ok"]:
+        return {"ok": False, "reason": outcome["reason"]}
     _set_approval_status(queue_id, "approved")
-    log_audit("action_executed", content=action,
-              meta={"risk": proposal.get("risk_level"), "authority": authority_level,
-                    "approved_by": authority_level, "queue_id": queue_id, "result": str(result)[:300]})
-    return {"ok": True, "result": result}
+    log_audit("action_approved", content=action,
+              meta={"risk": proposal.get("risk_level"), "approved_by": authority_level, "queue_id": queue_id})
+    return {"ok": True, "result": outcome["result"]}
 
 def _execute_registered_action(action, payload):
     """
@@ -381,12 +384,66 @@ def _execute_registered_action(action, payload):
             return confirm_calendar_delete(d["id"])
         if action == "push.send":
             return send_push(payload.get("title","JARVIS"), payload.get("body",""), payload.get("url","/chat"))
+        if action == "platform.push":
+            # Writing to the live business platform (Lovable). Only reached after
+            # owner approval through the dispatcher.
+            return send_to_lovable(payload.get("command", {}), payload.get("company"))
         # discord.post, email.send, stripe.*, content.publish, product.create
         # are registered but their executors are not built yet - honest about it.
         return "Action '" + action + "' is approved and registered but its executor is not implemented yet."
     except Exception as e:
         logger.warning("Action execution error (%s): %s", action, e)
         return "Execution error: " + str(e)
+
+# ── SINGLE EXECUTION DISPATCHER (the one and only door to external actions) ────
+# EXECUTION HARDENING: every real-world external action MUST pass through here.
+# Nothing else in the codebase is permitted to mutate an external system on its
+# own - the direct executor functions (confirm_calendar_event, etc.) are now
+# PRIVATE helpers only ever called by _execute_registered_action, never directly
+# from a route or tool. This closes the bypass paths: there is exactly one door,
+# it is gated by can_execute_action, and it fingerprints every execution so we
+# know not just THAT something ran but HOW - which function asked, with what
+# input, along what path. If this gate is bypassed, that is a bug to fix, not a
+# supported path.
+import traceback as _traceback
+
+def execute_action(action_name, payload, authority_level, caller="unknown"):
+    """
+    The single chokepoint for all external execution. Returns:
+    {"ok": bool, "result": any, "reason": str|None}. Enforces the registry gate,
+    executes only if allowed, and writes a full execution fingerprint to audit.
+    NOTHING external happens except through this function.
+    """
+    # Fingerprint the request BEFORE doing anything, so even a denied or failed
+    # attempt is fully recorded.
+    try:
+        input_hash = hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()[:16]
+    except Exception:
+        input_hash = "unhashable"
+    fingerprint = {
+        "action": action_name,
+        "input_hash": input_hash,
+        "caller_function": caller,
+        "authority": authority_level,
+        "execution_id": str(int(time.time()*1000)),
+    }
+    # THE GATE - fail closed.
+    gate = can_execute_action(action_name, authority_level)
+    if not gate["allowed"]:
+        log_audit("execution_denied", content=action_name,
+                  meta={**fingerprint, "reason": gate["reason"]})
+        return {"ok": False, "result": None, "reason": gate["reason"]}
+    # Execute through the registered executor (the only place real calls happen).
+    try:
+        result = _execute_registered_action(action_name, payload)
+        log_audit("execution_completed", content=action_name,
+                  meta={**fingerprint, "risk": gate["risk"], "result": str(result)[:300]})
+        return {"ok": True, "result": result, "reason": None}
+    except Exception as e:
+        log_audit("execution_error", content=action_name,
+                  meta={**fingerprint, "error": str(e)[:300],
+                        "stack_id": _traceback.format_exc()[:400]})
+        return {"ok": False, "result": None, "reason": "Execution error: " + str(e)}
 
 # Celebration store
 CELEBRATION_STORE = OrderedDict()
@@ -3805,13 +3862,29 @@ def handle_tool(tu, mem, company=None):
         return ("Drafted (id: {}): {} from {} to {}. Ask the owner to confirm before creating it."
                 .format(draft["id"], draft["title"], draft["start"], draft["end"])), None
     elif n=="confirm_calendar_event":
-        return confirm_calendar_event(tu.input.get("draft_id","")), None
+        # Hardened: execution goes through the single dispatcher (gated +
+        # fingerprinted), not a direct call. The owner already confirmed via the
+        # draft flow, so authority is owner here.
+        _draft = PENDING_CALENDAR_DRAFTS.get(tu.input.get("draft_id",""))
+        if not _draft:
+            return "No pending event with that id.", None
+        _out = execute_action("calendar.create",
+                              {"title":_draft["title"],"start":_draft["start"],
+                               "end":_draft["end"],"description":_draft.get("description","")},
+                              AUTHORITY_OWNER, caller="confirm_calendar_event_tool")
+        return (_out["result"] if _out["ok"] else _out["reason"]), None
     elif n=="draft_calendar_delete":
         d = create_calendar_delete_draft(tu.input.get("event_id",""), tu.input.get("event_title",""))
         return ("Staged for deletion (id: {}): {}. Ask the owner to confirm before deleting - this cannot be undone."
                 .format(d["id"], d.get("event_title") or "the event")), None
     elif n=="confirm_calendar_delete":
-        return confirm_calendar_delete(tu.input.get("draft_id","")), None
+        _del = PENDING_CALENDAR_DELETES.get(tu.input.get("draft_id",""))
+        if not _del:
+            return "No pending deletion with that id.", None
+        _out = execute_action("calendar.delete",
+                              {"event_id":_del["event_id"],"event_title":_del.get("event_title","")},
+                              AUTHORITY_OWNER, caller="confirm_calendar_delete_tool")
+        return (_out["result"] if _out["ok"] else _out["reason"]), None
     elif n=="get_stripe_balance":
         return get_stripe_balance(), None
     elif n=="get_platform_events":
@@ -3829,7 +3902,21 @@ def handle_tool(tu, mem, company=None):
             full_cmd["type"] = cmd_type
         else:
             full_cmd = {"type": cmd_type}
-        return send_to_lovable(full_cmd, company), None
+        # HARDENED: only READ-type commands may go direct. Any command that
+        # WRITES to the live platform is an external action and must be queued
+        # for owner approval, never sent directly - this closes what was a
+        # bypass path (an arbitrary platform command skipping the gate).
+        _read_types = ("data.query", "ping", "status", "metric", "read", "get")
+        if cmd_type in _read_types:
+            return send_to_lovable(full_cmd, company), None
+        # Write/unknown command type -> propose for approval, do not execute.
+        qid = add_to_approval_queue("platform.push",
+                                    {"command": full_cmd, "company": company},
+                                    "HIGH", "Platform write via send_to_platform: " + cmd_type)
+        if qid:
+            return ("That would write to the live platform, so I've queued it for your "
+                    "approval (proposal #" + str(qid) + ") rather than doing it directly."), None
+        return "Could not queue that platform write for approval.", None
     elif n=="show_chart":
         chart_payload = {
             "title": tu.input.get("title","Chart"),
@@ -5368,15 +5455,17 @@ def proposal_action(proposal_id, action):
         return jsonify({"error":"proposal not found"}), 404
     mem["proposals"] = proposals
     save_memory(mem)
-    # If approved, forward to the platform as a change.propose execution
+    # If approved, forward to the platform through the SINGLE dispatcher (gated +
+    # fingerprinted). This path was already owner-gated via verify_pin above;
+    # routing it through execute_action makes it consistent with every other
+    # external action and gives it the same audit fingerprint.
     if action=="approve":
-        try:
-            send_to_lovable({"type":"change.propose","proposing_agent":found.get("agent","board"),
-                             "title":found.get("title",""),"rationale":found.get("rationale",""),
-                             "category":found.get("category","other"),"risk_level":found.get("risk","medium"),
-                             "proposal":found.get("proposal",{}),"approved":True})
-        except Exception as e:
-            log_audit("proposal_forward_error", content=str(e))
+        _cmd = {"type":"change.propose","proposing_agent":found.get("agent","board"),
+                "title":found.get("title",""),"rationale":found.get("rationale",""),
+                "category":found.get("category","other"),"risk_level":found.get("risk","medium"),
+                "proposal":found.get("proposal",{}),"approved":True}
+        execute_action("platform.push", {"command": _cmd, "company": None},
+                       AUTHORITY_OWNER, caller="proposal_action")
     log_audit("proposal_"+action, content=found.get("title","")[:80])
     return jsonify({"status":found["status"],"proposal":found})
 
