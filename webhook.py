@@ -217,6 +217,177 @@ def authority_context(req):
             return AUTHORITY_TRIGGER
     return AUTHORITY_UNTRUSTED
 
+# ── ACTION REGISTRY (structural execution gating) ─────────────────────────────
+# This turns "agents propose, they do not execute" from a prompt instruction
+# into a STRUCTURAL rule: no real-world action can fire without passing through
+# can_execute_action() first. Every external/mutating action is registered here
+# with a risk level and which authority may trigger it. Current policy (owner's
+# explicit choice): STRICT - JARVIS proposes everything external, auto-executes
+# nothing. So every external action requires OWNER authority. Internal read-only
+# things are not registered because they are not gated actions - they are just
+# reads. This registry only governs things that CHANGE the real world.
+RISK_LOW, RISK_MEDIUM, RISK_HIGH, RISK_CRITICAL = "LOW", "MEDIUM", "HIGH", "CRITICAL"
+
+ACTION_REGISTRY = {
+    # Calendar - reads are free (not here); mutations are gated.
+    "calendar.create": {"risk": RISK_MEDIUM,   "authority": [AUTHORITY_OWNER], "confirm": True},
+    "calendar.delete": {"risk": RISK_HIGH,     "authority": [AUTHORITY_OWNER], "confirm": True},
+    # Communications - anything that leaves the system and reaches other people.
+    "discord.post":    {"risk": RISK_MEDIUM,   "authority": [AUTHORITY_OWNER], "confirm": True},
+    "email.send":      {"risk": RISK_HIGH,     "authority": [AUTHORITY_OWNER], "confirm": True},
+    "push.send":       {"risk": RISK_LOW,      "authority": [AUTHORITY_OWNER, AUTHORITY_TRIGGER], "confirm": False},
+    # Money - the highest stakes. Always owner, always confirmed.
+    "stripe.refund":   {"risk": RISK_HIGH,     "authority": [AUTHORITY_OWNER], "confirm": True},
+    "stripe.payout":   {"risk": RISK_CRITICAL, "authority": [AUTHORITY_OWNER], "confirm": True},
+    # Publishing / external systems.
+    "content.publish": {"risk": RISK_HIGH,     "authority": [AUTHORITY_OWNER], "confirm": True},
+    "product.create":  {"risk": RISK_HIGH,     "authority": [AUTHORITY_OWNER], "confirm": True},
+}
+
+def can_execute_action(action_name, authority_level):
+    """
+    The single gate every real-world action must pass. Returns a dict:
+    {"allowed": bool, "reason": str|None, "risk": str|None}. Fails CLOSED:
+    an unknown action, or one attempted by an authority not on its allow-list,
+    is denied. This is the structural enforcement of the chain of command -
+    an agent (which is never 'owner' or 'trigger') can never pass this gate,
+    so an agent literally cannot execute a registered action.
+    """
+    spec = ACTION_REGISTRY.get(action_name)
+    if not spec:
+        # Unknown action - deny by default. New mutating actions must be
+        # explicitly registered before they can ever fire.
+        return {"allowed": False, "reason": "Action '" + str(action_name) + "' is not in the registry (deny by default).", "risk": None}
+    if authority_level not in spec["authority"]:
+        return {"allowed": False,
+                "reason": "Authority '" + str(authority_level) + "' may not execute '" + action_name +
+                          "' (requires one of: " + ", ".join(spec["authority"]) + ").",
+                "risk": spec["risk"]}
+    return {"allowed": True, "reason": None, "risk": spec["risk"]}
+
+# ── APPROVAL QUEUE (owner-gated execution) ────────────────────────────────────
+# When JARVIS wants to take an external action, it does NOT execute it. It adds
+# a PROPOSAL to this queue. The owner reviews and approves (or rejects), and only
+# an approved proposal is ever executed. Persisted in Supabase so a proposal
+# survives restarts and the owner can approve later, not just in the moment.
+def add_to_approval_queue(action, payload, risk_level, context=""):
+    """Stage an external action for owner approval. Returns the new row id, or
+    None on failure. This is what JARVIS calls INSTEAD of executing."""
+    if not (SUPABASE_URL and SUPABASE_KEY):
+        return None
+    try:
+        r = requests.post(
+            SUPABASE_URL.rstrip("/") + "/rest/v1/approval_queue",
+            headers={"apikey": SUPABASE_KEY, "Authorization": "Bearer " + SUPABASE_KEY,
+                     "Content-Type": "application/json", "Prefer": "return=representation"},
+            json={"action": action, "payload": payload, "risk_level": risk_level,
+                  "context": context[:1000], "status": "pending"}, timeout=8)
+        if r.ok and r.json():
+            new_id = r.json()[0].get("id")
+            log_audit("approval_queued", content=action, meta={"risk": risk_level, "queue_id": new_id})
+            return new_id
+    except Exception as e:
+        logger.warning("Approval queue add error: %s", e)
+    return None
+
+def list_pending_actions():
+    """Returns all pending proposals awaiting owner approval, newest first."""
+    if not (SUPABASE_URL and SUPABASE_KEY):
+        return []
+    try:
+        r = requests.get(
+            SUPABASE_URL.rstrip("/") + "/rest/v1/approval_queue?status=eq.pending&order=created_at.desc&limit=50",
+            headers={"apikey": SUPABASE_KEY, "Authorization": "Bearer " + SUPABASE_KEY}, timeout=8)
+        if r.ok:
+            return r.json()
+    except Exception as e:
+        logger.warning("Approval queue list error: %s", e)
+    return []
+
+def _set_approval_status(queue_id, status):
+    if not (SUPABASE_URL and SUPABASE_KEY):
+        return False
+    try:
+        r = requests.patch(
+            SUPABASE_URL.rstrip("/") + "/rest/v1/approval_queue?id=eq." + str(int(queue_id)),
+            headers={"apikey": SUPABASE_KEY, "Authorization": "Bearer " + SUPABASE_KEY,
+                     "Content-Type": "application/json", "Prefer": "return=representation"},
+            json={"status": status, "resolved_at": datetime.utcnow().isoformat()}, timeout=8)
+        return r.ok and bool(r.json())
+    except Exception as e:
+        logger.warning("Approval status update error: %s", e)
+        return False
+
+def get_pending_action(queue_id):
+    if not (SUPABASE_URL and SUPABASE_KEY):
+        return None
+    try:
+        r = requests.get(
+            SUPABASE_URL.rstrip("/") + "/rest/v1/approval_queue?id=eq." + str(int(queue_id)) + "&limit=1",
+            headers={"apikey": SUPABASE_KEY, "Authorization": "Bearer " + SUPABASE_KEY}, timeout=8)
+        if r.ok and r.json():
+            return r.json()[0]
+    except Exception as e:
+        logger.warning("Get pending action error: %s", e)
+    return None
+
+def reject_action(queue_id):
+    """Owner rejects a proposal - it is marked rejected and never executes."""
+    ok = _set_approval_status(queue_id, "rejected")
+    if ok:
+        log_audit("approval_rejected", content=str(queue_id))
+    return ok
+
+def approve_and_execute_action(queue_id, authority_level):
+    """
+    Owner approves a proposal. This is the ONLY path from proposal to real
+    execution. It re-checks the registry gate at execution time (never trust a
+    stale check), executes the specific action, marks it approved/executed, and
+    writes a full audit record. Fails closed at every step.
+    """
+    proposal = get_pending_action(queue_id)
+    if not proposal:
+        return {"ok": False, "reason": "No pending proposal with that id."}
+    if proposal.get("status") != "pending":
+        return {"ok": False, "reason": "Proposal is already " + str(proposal.get("status")) + "."}
+    action = proposal.get("action", "")
+    # Re-verify authority against the registry at execution time.
+    gate = can_execute_action(action, authority_level)
+    if not gate["allowed"]:
+        return {"ok": False, "reason": gate["reason"]}
+    payload = proposal.get("payload", {}) or {}
+    # Dispatch to the real executor for this action.
+    result = _execute_registered_action(action, payload)
+    _set_approval_status(queue_id, "approved")
+    log_audit("action_executed", content=action,
+              meta={"risk": proposal.get("risk_level"), "authority": authority_level,
+                    "approved_by": authority_level, "queue_id": queue_id, "result": str(result)[:300]})
+    return {"ok": True, "result": result}
+
+def _execute_registered_action(action, payload):
+    """
+    The actual execution dispatch - only ever reached AFTER owner approval and a
+    passing registry gate. Maps a registered action name to the real function
+    that performs it. Anything not mapped returns an honest 'not wired' rather
+    than silently doing nothing.
+    """
+    try:
+        if action == "calendar.create":
+            draft = create_calendar_event_draft(payload.get("title",""), payload.get("start",""),
+                                                 payload.get("end",""), payload.get("description",""))
+            return confirm_calendar_event(draft["id"])
+        if action == "calendar.delete":
+            d = create_calendar_delete_draft(payload.get("event_id",""), payload.get("event_title",""))
+            return confirm_calendar_delete(d["id"])
+        if action == "push.send":
+            return send_push(payload.get("title","JARVIS"), payload.get("body",""), payload.get("url","/chat"))
+        # discord.post, email.send, stripe.*, content.publish, product.create
+        # are registered but their executors are not built yet - honest about it.
+        return "Action '" + action + "' is approved and registered but its executor is not implemented yet."
+    except Exception as e:
+        logger.warning("Action execution error (%s): %s", action, e)
+        return "Execution error: " + str(e)
+
 # Celebration store
 CELEBRATION_STORE = OrderedDict()
 CELEBRATED_IDS    = set()
@@ -1524,6 +1695,9 @@ HARD TRIGGER - you MUST call second_mind, not answer directly, whenever the owne
 ALSO reach for it (your judgement) when a decision is genuinely material - a real resource bet, pricing, a strategic prioritisation - and would benefit from adversarial scrutiny, or when the board is genuinely split on something that matters.
 Do NOT use it for routine questions, quick lookups, greetings, or low-stakes chat - it is slower and only earns its cost on real decisions. When it surfaces genuine disagreement between the two minds, present BOTH views honestly and let the owner decide rather than papering over the split.
 
+EXTERNAL ACTIONS GO THROUGH APPROVAL - NEVER EXECUTE DIRECTLY:
+Any action that changes the real world (sending a message or email, a Stripe action, publishing, creating a product, and - going forward - calendar changes) must be PROPOSED via propose_action, which queues it for the owner's explicit approval. You do not execute these yourself and you never imply one is done when it is only queued. Say plainly: "I've queued that for your approval." The owner approves or rejects; only then does it execute. This is a hard rule, enforced in code by an action registry that denies by default - but you must also respect it in how you speak: propose, never presume.
+
 AGENTS PROPOSE, THEY DO NOT EXECUTE (FOUNDATION FOR AUTOMATION):
 This is a hard architectural boundary, not a style note. Agents can research, analyse, recommend, and PREPARE actions - but the actual taking of any real-world action (spending, publishing, sending, changing live systems, committing anything external) is never done by an agent on its own authority. An agent's output is always a PROPOSAL that flows up to JARVIS, and for anything consequential or irreversible, up to the owner, for approval before it becomes real. Capability to propose is deliberately separate from authority to execute. This is what will make future automation safe: the autonomous parts can suggest, but only the owner (or JARVIS acting within limits the owner pre-approved) can authorize execution. Never present "here is what I would do" as "here is what I have done".
 
@@ -1747,6 +1921,9 @@ HARD TRIGGER - you MUST call second_mind, not answer directly, whenever the owne
 ALSO reach for it (your judgement) when a decision is genuinely material - a real resource bet, pricing, a strategic prioritisation - and would benefit from adversarial scrutiny, or when the board is genuinely split on something that matters.
 Do NOT use it for routine questions, quick lookups, greetings, or low-stakes chat - it is slower and only earns its cost on real decisions. When it surfaces genuine disagreement between the two minds, present BOTH views honestly and let the owner decide rather than papering over the split.
 
+EXTERNAL ACTIONS GO THROUGH APPROVAL - NEVER EXECUTE DIRECTLY:
+Any action that changes the real world (sending a message or email, a Stripe action, publishing, creating a product, and - going forward - calendar changes) must be PROPOSED via propose_action, which queues it for the owner's explicit approval. You do not execute these yourself and you never imply one is done when it is only queued. Say plainly: "I've queued that for your approval." The owner approves or rejects; only then does it execute. This is a hard rule, enforced in code by an action registry that denies by default - but you must also respect it in how you speak: propose, never presume.
+
 AGENTS PROPOSE, THEY DO NOT EXECUTE (FOUNDATION FOR AUTOMATION):
 This is a hard architectural boundary, not a style note. Agents can research, analyse, recommend, and PREPARE actions - but the actual taking of any real-world action (spending, publishing, sending, changing live systems, committing anything external) is never done by an agent on its own authority. An agent's output is always a PROPOSAL that flows up to JARVIS, and for anything consequential or irreversible, up to the owner, for approval before it becomes real. Capability to propose is deliberately separate from authority to execute. This is what will make future automation safe: the autonomous parts can suggest, but only the owner (or JARVIS acting within limits the owner pre-approved) can authorize execution. Never present "here is what I would do" as "here is what I have done".
 
@@ -1833,6 +2010,13 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {
          "days": {"type": "integer", "description": "How many days back to look, e.g. 7 for 'this week', 30 for 'this month'. Defaults to 7."}
      }}},
+    {"name": "propose_action",
+     "description": "Stage an EXTERNAL or real-world action for the owner's approval. JARVIS never executes external actions directly - it proposes them here and they wait in the approval queue until the owner explicitly approves. Use for anything that changes the real world: creating/deleting calendar events, sending messages or email, Stripe actions, publishing content, creating products. The registered action names are like 'calendar.create', 'calendar.delete', 'discord.post', 'email.send', 'stripe.refund', 'stripe.payout', 'content.publish', 'product.create'. Always tell the owner you have queued it for their approval - never imply it is done.",
+     "input_schema": {"type": "object", "properties": {
+         "action": {"type": "string", "description": "Registered action name, e.g. 'calendar.create'"},
+         "payload": {"type": "object", "description": "The details of the action (e.g. title/start/end for a calendar event)"},
+         "context": {"type": "string", "description": "One line on why this action is being proposed, for the owner's review"}
+     }, "required": ["action"]}},
     {"name": "second_mind",
      "description": "Invoke the co-equal debate loop for a CONSEQUENTIAL decision - Claude reasons, Gemini (a genuinely independent second model) critiques it hard to find blind spots, then Claude synthesises and surfaces any real disagreement. Use ONLY for material strategic calls where a stress-tested answer is worth the extra time (e.g. 'should we prioritise X or Y this quarter', pricing, big resource bets), OR when the owner explicitly asks for a second opinion / to stress-test something, OR when the board is genuinely split on something material. Do NOT use for routine questions, lookups, or anything trivial - it is slower and only worth it for real decisions.",
      "input_schema": {"type": "object", "properties": {
@@ -3578,6 +3762,17 @@ def handle_tool(tu, mem, company=None):
     elif n=="get_discord_stats":
         days = tu.input.get("days", 7)
         return get_discord_stats(days), None
+    elif n=="propose_action":
+        action = tu.input.get("action","")
+        gate = can_execute_action(action, AUTHORITY_OWNER)  # validate it's a real registered action
+        if not gate["allowed"] and "not in the registry" in (gate["reason"] or ""):
+            return "Cannot propose '" + action + "': it is not a registered action.", None
+        qid = add_to_approval_queue(action, tu.input.get("payload",{}) or {},
+                                    gate.get("risk") or "MEDIUM", tu.input.get("context",""))
+        if qid:
+            return ("Queued for your approval (proposal #" + str(qid) + "): " + action +
+                    ". It will NOT happen until you approve it."), None
+        return "Could not queue that action for approval right now.", None
     elif n=="second_mind":
         result = run_debate(tu.input.get("question",""), tu.input.get("context",""), company or "group")
         if result.get("error"):
@@ -4784,6 +4979,38 @@ def debate_endpoint():
         return jsonify({"error": "no question provided"}), 400
     result = run_debate(question, data.get("context", ""), data.get("company", "group"))
     return jsonify(result)
+
+@app.route("/approvals", methods=["GET"])
+def approvals_list():
+    """Owner views everything awaiting their approval. PIN-protected."""
+    if authority_context(request) != AUTHORITY_OWNER:
+        return jsonify({"error": "owner authority required"}), 401
+    return jsonify({"pending": list_pending_actions()})
+
+@app.route("/approvals/approve", methods=["POST"])
+def approvals_approve():
+    """Owner approves a pending proposal, which triggers real execution. Only
+    the owner can do this - the single gate from proposal to real action."""
+    if authority_context(request) != AUTHORITY_OWNER:
+        return jsonify({"error": "owner authority required"}), 401
+    data = request.get_json(silent=True) or {}
+    qid = data.get("id")
+    if qid is None:
+        return jsonify({"error": "no id"}), 400
+    result = approve_and_execute_action(qid, AUTHORITY_OWNER)
+    return jsonify(result), (200 if result.get("ok") else 400)
+
+@app.route("/approvals/reject", methods=["POST"])
+def approvals_reject():
+    """Owner rejects a pending proposal - it never executes."""
+    if authority_context(request) != AUTHORITY_OWNER:
+        return jsonify({"error": "owner authority required"}), 401
+    data = request.get_json(silent=True) or {}
+    qid = data.get("id")
+    if qid is None:
+        return jsonify({"error": "no id"}), 400
+    ok = reject_action(qid)
+    return jsonify({"rejected": ok}), (200 if ok else 400)
 
 @app.route("/manifest.json")
 def manifest():
