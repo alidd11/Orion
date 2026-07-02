@@ -4398,51 +4398,15 @@ def vapid_public_key():
 
 @app.route("/push/test", methods=["GET","POST"])
 def push_test():
-    """Sends a single test notification, returning a DETAILED diagnostic so a
-    failure explains itself in the response rather than only in the logs."""
+    """Sends a single test notification so delivery can be verified. Returns
+    only a minimal ok/failed - no internal config, endpoints, or key status,
+    which an exposed endpoint should never leak. (An earlier version returned
+    a full diagnostic to debug a signing error; that is deliberately removed
+    now that push works.) PIN-protected like other sensitive endpoints."""
     if not verify_pin(request):
-        return jsonify({"error":"auth"}), 401
-    diag = {"vapid_public_set": bool(VAPID_PUBLIC_KEY),
-            "vapid_private_set": bool(VAPID_PRIVATE_KEY),
-            "vapid_subject": VAPID_SUBJECT,
-            "pywebpush_installed": None, "subscriptions_found": 0,
-            "attempts": [], "sent": False}
-    if not (VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY):
-        diag["error"] = "VAPID keys not set on the server"
-        return jsonify(diag)
-    try:
-        from pywebpush import webpush, WebPushException
-        diag["pywebpush_installed"] = True
-    except ImportError:
-        diag["pywebpush_installed"] = False
-        diag["error"] = "pywebpush is not installed - check requirements.txt was picked up by the build"
-        return jsonify(diag)
-    subs = load_push_subscriptions()
-    diag["subscriptions_found"] = len(subs)
-    if not subs:
-        diag["error"] = "No push subscriptions stored"
-        return jsonify(diag)
-    payload = json.dumps({"title": "JARVIS", "body": "Connection test - if you can see this, notifications are working.", "url": "/chat"})
-    sent = 0
-    for row in subs:
-        sub = row.get("subscription")
-        if not sub:
-            continue
-        try:
-            webpush(subscription_info=sub, data=payload,
-                    vapid_private_key=VAPID_PRIVATE_KEY,
-                    vapid_claims={"sub": VAPID_SUBJECT})
-            sent += 1
-            diag["attempts"].append({"endpoint": (sub.get("endpoint","")[:40] + "..."), "result": "ok"})
-        except WebPushException as ex:
-            status = getattr(getattr(ex, "response", None), "status_code", None)
-            diag["attempts"].append({"endpoint": (sub.get("endpoint","")[:40] + "..."),
-                                     "result": "WebPushException", "status": status, "detail": str(ex)[:300]})
-        except Exception as ex:
-            diag["attempts"].append({"result": "error", "detail": str(ex)[:300]})
-    diag["sent"] = sent > 0
-    return jsonify(diag)
-
+        return jsonify({"error": "auth"}), 401
+    ok = send_push("JARVIS", "Connection test - if you can see this, notifications are working.", url="/chat")
+    return jsonify({"sent": bool(ok)})
 @app.route("/push/subscribe", methods=["POST"])
 def push_subscribe():
     """The client posts its push subscription here after the owner grants
