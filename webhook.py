@@ -587,24 +587,79 @@ def build_event_context():
         e["seen"] = True
     return "\n".join(lines)
 
+# Phrases that mean the text is JARVIS/an agent NARRATING or DEBUGGING, not a
+# real decision the owner made. A message like "I searched the codebase and the
+# route doesn't exist, here's what needs to happen: rebuild it" hit the old
+# signal-word heuristic and got saved as a permanent open decision - which is
+# exactly how one transient debugging conclusion poisoned every later response.
+# These narration markers veto decision-logging entirely.
+_DECISION_NARRATION_VETO = [
+    "doesn't exist", "does not exist", "didn't exist", "did not exist",
+    "here's what needs to happen", "here's the straight read", "i searched",
+    "searched the codebase", "zero results", "let me try", "let me check",
+    "i can't", "i cannot", "that's a hard rule", "fair warning",
+    "no one's confirmed", "no one's pulled the trigger", "proposal ready",
+    "still unresolved", "still doesn't", "the route", "route is gone",
+    "i'll look", "i'll check", "let me look", "worth closing", "sitting open",
+]
+
 def log_decision(agent, text, mem):
-    signals = ["will ","by ","thursday","friday","monday","this week","next week",
-               "closing","onboard","build","launch","target","commit","deadline"]
+    """
+    Records a genuine, forward-looking DECISION - not narration, not
+    debugging, not JARVIS describing the state of the code. Deliberately
+    conservative after a transient 'the auth route does not exist' conclusion
+    got permanently stored and repeated for a full day. When in doubt, it does
+    NOT record - a missed decision is recoverable, a false permanent 'open
+    decision' poisons every future response until manually cleaned.
+    """
     tl = text.lower()
-    if sum(1 for s in signals if s in tl) >= 2:
-        decisions = mem.setdefault("decisions", [])
-        decisions.append({
-            "ts":      datetime.utcnow().isoformat(),
-            "agent":   agent,
-            "text":    text[:300],
-            "status":  "open",
-            "session": mem.get("session_count",0),
-        })
-        mem["decisions"] = decisions[-50:]
+    # Veto: if this reads like narration/debugging/self-reference, never store it.
+    if any(v in tl for v in _DECISION_NARRATION_VETO):
+        return
+    # Require genuinely commitment-flavoured language, not just future tense.
+    strong_signals = ["decided", "agreed", "we'll go with", "let's go with",
+                       "committing to", "the plan is", "locked in", "signed off",
+                       "green light", "approved", "we're moving forward with"]
+    time_signals = ["by thursday","by friday","by monday","by end of","this week",
+                    "next week","by the end","deadline"]
+    has_commitment = any(s in tl for s in strong_signals)
+    has_timebound_action = any(s in tl for s in time_signals) and any(
+        w in tl for w in ["launch","onboard","ship","deliver","close","send","finish","complete"])
+    if not (has_commitment or has_timebound_action):
+        return
+    decisions = mem.setdefault("decisions", [])
+    decisions.append({
+        "ts":      datetime.utcnow().isoformat(),
+        "agent":   agent,
+        "text":    text[:300],
+        "status":  "open",
+        "session": mem.get("session_count",0),
+    })
+    mem["decisions"] = decisions[-50:]
 
 def get_open_decisions(mem):
+    """
+    Returns open decisions, but AGES OUT stale ones. A decision that has been
+    'open' for many sessions or several days without being acted on is almost
+    always resolved, abandoned, or moot - continuing to surface it as 'still
+    open' is exactly what made JARVIS nag about long-dead items. Anything
+    older than ~3 days is no longer treated as live.
+    """
     decisions = mem.get("decisions",[])
-    return [d for d in decisions if d.get("status")=="open"][-10:]
+    now = datetime.utcnow()
+    live = []
+    for d in decisions:
+        if d.get("status") != "open":
+            continue
+        ts = d.get("ts","")
+        try:
+            age_days = (now - datetime.fromisoformat(ts)).total_seconds() / 86400
+        except Exception:
+            age_days = 0
+        if age_days > 3:
+            continue  # too old to still be a live "open decision"
+        live.append(d)
+    return live[-10:]
 
 MEMORY_PATH  = Path("/tmp/orion_memory.json")
 MEMORY_TABLE = "orion_memory"
@@ -718,7 +773,15 @@ def extract_facts(reply, mem, company=None):
     added = 0
     for s in reply.replace(".",".\n").split("\n"):
         s = s.strip()
-        if (len(s)>30 and any(sig in s.lower() for sig in signals)
+        sl = s.lower()
+        # Veto self-referential narration/debugging from becoming a stored fact.
+        # "Forge confirmed the /auth/google route doesn't exist" contains the
+        # signal word "confirmed" and was being auto-saved as a fact every time
+        # JARVIS repeated it - a feedback loop where restating an old (wrong)
+        # memory manufactured fresh 'confirmation'. These markers block that.
+        if any(v in sl for v in _DECISION_NARRATION_VETO):
+            continue
+        if (len(s)>30 and any(sig in sl for sig in signals)
                 and s[:60] not in existing and added<3):
             # upsert_fact handles scoring AND update-in-place if this fact shares
             # a subject with an existing one (e.g. an updated restaurant count
