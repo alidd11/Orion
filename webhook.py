@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from pathlib import Path
 from collections import OrderedDict
-from flask import Flask, request, jsonify, Response, redirect
+from flask import Flask, request, jsonify, Response, redirect, send_from_directory
 import anthropic
 
 app = Flask(__name__)
@@ -4268,6 +4268,19 @@ def auth_google_callback():
     except Exception as e:
         logger.error("Google OAuth callback error: %s", e)
         return "Something went wrong connecting Google Calendar: " + str(e), 500
+
+@app.route("/icon-<int:size>.png")
+def app_icon(size):
+    """Serves the PWA Home Screen icons referenced by the manifest. The PNG
+    files live next to webhook.py in the repo. Only 192 and 512 are valid
+    (the two sizes the manifest declares)."""
+    if size not in (192, 512):
+        return "Not found", 404
+    here = os.path.dirname(os.path.abspath(__file__))
+    try:
+        return send_from_directory(here, "icon-{}.png".format(size), mimetype="image/png")
+    except Exception:
+        return "Icon not found", 404
 
 @app.route("/manifest.json")
 def manifest():
