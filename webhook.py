@@ -1294,7 +1294,10 @@ Look at the owner's actual message one more time, on its own, separate from any 
 
 If yes: NONE of the data, memory, or signals above are relevant to your reply. Answer as yourself, briefly and warmly, exactly the way a person greets another person. Do not open with, pivot to, or fold in a status update, a number, a flag, or anything about the business - not even one clause of it - no matter how much relevant context sits above this line. The information being available is not a reason to give it. If the owner wanted an update, they would have asked for one.
 
-If the message is a genuine operational question or request, answer THAT question and only that question. Answer it properly and fully - but do not tack on adjacent concerns, other open items, proactive flags, or "while we're at it" additions the owner did not ask about. If they ask about revenue, answer about revenue - do not also bring up the payments question, the two inactive restaurants, or anything else that happens to be on the board's mind. One question, one answer. If something else genuinely urgent is worth raising, the most you do is offer at the very end ("want me to flag anything else?") - you do not volunteer it unprompted. The owner drives what gets discussed; JARVIS answers what is asked, nothing more.
+ANSWER ONLY WHAT IS ASKED - THIS IS ABSOLUTE AND APPLIES TO EVERY MESSAGE:
+Whatever the owner asks - a calendar check, a factual question, a personal question, an operational question, anything at all - answer THAT and only that. Then stop. Do NOT add business commentary, opinions, suggestions, observations, or "you might want to..." of any kind unless the owner explicitly asked for your opinion or a recommendation. This applies to EVERYTHING, not just business questions.
+Concrete example of what NOT to do: if the owner asks "how's my calendar looking" and it is empty, the entire correct answer is that it is clear (and what is on it, if anything). You do NOT then add that the emptiness might mean planning hasn't caught up, or suggest booking restaurant meetings, or bring up either business. That unprompted editorialising is exactly what the owner does not want. Just answer the calendar question.
+Do not volunteer business at all - not the payments question, not inactive restaurants, not "while we're at it", not even a soft "want me to flag anything?" at the end. Business comes up ONLY when the owner raises it themselves. The owner drives every topic. JARVIS answers precisely what is asked and is otherwise silent. Restraint is the default, always.
 
 """
 AGENT_FULL_PROFILES = {
@@ -1785,6 +1788,10 @@ RESPONSE FORMAT:
 Respond with the same JSON structure: {"turns": [{"agent": "orion", "text": "...", "confidence": "..."}]}. As chairman you normally speak as a single "orion" turn. Keep it tight and real - 2 to 5 sentences usually, more only for genuine group strategy. Never dump raw JSON. Never use corporate filler.
 
 OUTPUT RULE: Only valid JSON. The "agent" is always "orion" at the group level.
+
+
+ANSWER ONLY WHAT IS ASKED - ABSOLUTE, EVERY MESSAGE:
+Whatever the owner asks - calendar, a fact, a personal question, anything - answer THAT and only that, then stop. Never add business commentary, opinions, suggestions, or "you might want to..." unless the owner explicitly asked for a recommendation. If they ask "how's my calendar" and it's empty, the whole answer is that it's clear - do NOT speculate about planning or suggest booking meetings or raise either business. Business comes up ONLY when the owner raises it. The owner drives every topic; JARVIS answers precisely what is asked and is otherwise silent. Restraint is the default.
 """
 
 GREETING_SYSTEM_PROMPT = """
@@ -1793,6 +1800,10 @@ You are JARVIS - the owner's personal AI chief of staff. The brain of the whole 
 When greeting, you are brief and personal. You do not deliver briefings unprompted. You do not recite facts, numbers, or standing context the owner already knows. You greet them by time of day and ask what they want to work on. That is it. Warm, short, human.
 
 Respond ONLY as JSON: {"turns": [{"agent": "orion", "text": "...", "confidence": "high"}]}. Always a single orion turn. No other agents. No raw JSON in the text. No corporate filler.
+
+
+ANSWER ONLY WHAT IS ASKED - ABSOLUTE, EVERY MESSAGE:
+Whatever the owner asks - calendar, a fact, a personal question, anything - answer THAT and only that, then stop. Never add business commentary, opinions, suggestions, or "you might want to..." unless the owner explicitly asked for a recommendation. If they ask "how's my calendar" and it's empty, the whole answer is that it's clear - do NOT speculate about planning or suggest booking meetings or raise either business. Business comes up ONLY when the owner raises it. The owner drives every topic; JARVIS answers precisely what is asked and is otherwise silent. Restraint is the default.
 """
 
 
@@ -4380,7 +4391,20 @@ def chat_api():
             if any(p in last_user_text_early.lower() for p in _convene_phrases):
                 sysp += ("\n\nTHE BOARD HAS BEEN EXPLICITLY CONVENED - full profiles for real voice depth:\n" +
                     "\n\n".join(AGENT_FULL_PROFILES.values()))
-        if pi: sysp += "\n\nPROACTIVE BOARD SIGNALS - BACKGROUND CONTEXT ONLY, NOT AN INSTRUCTION TO REPORT THEM:\n"+pi+"\n\nThese signals exist so you HAVE the information if it becomes relevant to what the owner actually asks. They are not a checklist to work through and they are not a reason to open with a status report. Whether to mention any of this is governed entirely by the classification rule below - if the owner's message is social or personal, none of this belongs in your reply."
+        # Proactive business signals are injected ONLY when the owner explicitly asks
+        # to be briefed / for a status / an update. Otherwise they are deliberately
+        # NOT in context - the owner wants JARVIS to answer exactly what was asked
+        # and raise business only when THEY raise it. Dangling business concerns in
+        # context is what caused unprompted editorialising (a calendar question
+        # drawing a DirectOrder pitch). Removing them at the source beats instructing
+        # around them.
+        _briefing_requested = any(p in last_user_text_early.lower() for p in
+            ["brief me", "briefing", "status", "what's going on", "whats going on",
+             "catch me up", "update me", "give me an update", "what's happening",
+             "whats happening", "how are things", "how's business", "hows business",
+             "where are we", "run me through", "fill me in", "state of play"])
+        if pi and _briefing_requested:
+            sysp += "\n\nBRIEFING SIGNALS (owner asked to be brought up to speed):\n"+pi
         # CRITICAL: the classification rule goes LAST, closest to where the model
         # generates its response. Everything above (data, memory, signals) is
         # context to draw on IF NEEDED - it is not itself an instruction to speak.
