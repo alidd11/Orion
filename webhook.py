@@ -49,6 +49,18 @@ GOOGLE_CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar.events"
 # "America/New_York", not an abbreviation like "EST").
 GOOGLE_CALENDAR_TIMEZONE = os.environ.get("GOOGLE_CALENDAR_TIMEZONE", "Europe/London")
 
+# Gemini - used as a CO-EQUAL second mind for stress-testing consequential
+# business decisions, NOT as JARVIS's main brain (that stays Claude). The
+# value is adversarial: Gemini critiques Claude's reasoning to surface blind
+# spots, then Claude synthesises. Reserved for deliberate "second mind" calls,
+# never every message - running two models on trivial turns just adds cost and
+# latency for no gain. Called via the plain REST endpoint so no extra SDK is
+# needed (Python cannot use the @google/genai npm package the Gemini prompt
+# assumed - that prompt was written for a Node/TS backend; ours is Flask).
+GEMINI_API_KEY   = os.environ.get("GEMINI_API_KEY", "")
+GEMINI_MODEL     = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+GEMINI_ENDPOINT  = "https://generativelanguage.googleapis.com/v1beta/models/"
+
 # Web Push (PWA notifications) - VAPID keys authenticate push messages to the
 # browser's push service. Generate a keypair ONCE (instructions in the push
 # setup notes) and set both here. The public key is also sent to the client
@@ -473,6 +485,98 @@ def learn_from_exchange(user_text, jarvis_text):
             logger.info("Learned owner preference: %s", out[:80])
     except Exception as e:
         logger.warning("Preference learning skipped: %s", e)
+
+def call_gemini(prompt, system=None, max_tokens=1200):
+    """
+    Calls Gemini via its REST endpoint (no SDK needed). Returns the text, or
+    None on any failure - callers must handle None gracefully so a Gemini
+    outage never breaks JARVIS, it just means the second opinion is skipped.
+    """
+    if not GEMINI_API_KEY:
+        return None
+    try:
+        body = {"contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {"maxOutputTokens": max_tokens, "temperature": 0.7}}
+        if system:
+            body["systemInstruction"] = {"parts": [{"text": system}]}
+        r = requests.post(
+            GEMINI_ENDPOINT + GEMINI_MODEL + ":generateContent",
+            headers={"x-goog-api-key": GEMINI_API_KEY, "Content-Type": "application/json"},
+            json=body, timeout=45)
+        if not r.ok:
+            logger.warning("Gemini call failed: %s %s", r.status_code, r.text[:200])
+            return None
+        data = r.json()
+        cands = data.get("candidates", [])
+        if not cands:
+            return None
+        parts = cands[0].get("content", {}).get("parts", [])
+        return " ".join(p.get("text","") for p in parts).strip() or None
+    except Exception as e:
+        logger.warning("Gemini call error: %s", e)
+        return None
+
+def run_debate(question, context_text="", company="group"):
+    """
+    The co-equal debate loop: Claude reasons, Gemini genuinely critiques,
+    Claude synthesises. Reserved for consequential decisions - the value is
+    the adversarial middle step, not two models agreeing. Returns a dict with
+    each stage so the caller can show the reasoning, not just a verdict. If
+    Gemini is unavailable, degrades honestly to Claude-only with a note rather
+    than pretending a debate happened.
+    """
+    company_name = get_company(company)["name"] if company in ("directorder","eclipse") else "the group"
+    claude = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+
+    # STEP 1 - Claude reasons to an initial position
+    step1_prompt = ("You are advising on a consequential decision for " + company_name + ". "
+        "Reason carefully to a clear position. Be concrete and honest about tradeoffs.\n\n"
+        + ("Relevant context:\n" + context_text + "\n\n" if context_text else "")
+        + "Question: " + question)
+    try:
+        r1 = claude.messages.create(model="claude-sonnet-4-6", max_tokens=1000,
+            messages=[{"role":"user","content":step1_prompt}])
+        claude_position = next((b.text for b in r1.content if hasattr(b,"text")), "").strip()
+    except Exception as e:
+        return {"error": "Claude reasoning failed: " + str(e)}
+
+    # STEP 2 - Gemini genuinely attacks that reasoning
+    gemini_system = ("You are a sharp, independent business advisor acting as a devil's advocate. "
+        "You are NOT here to agree. Find the holes: what has this reasoning missed, where is it "
+        "overconfident, what is the strongest counter-case, what risks or edge cases are ignored? "
+        "Be specific and constructive. If the reasoning is genuinely sound, say so briefly and add "
+        "the one thing that would most strengthen it.")
+    gemini_prompt = ("Decision for " + company_name + ".\n\n"
+        + ("Context:\n" + context_text + "\n\n" if context_text else "")
+        + "Question: " + question + "\n\n"
+        "Another advisor's reasoning and position:\n" + claude_position + "\n\n"
+        "Now critique it. Where are the weaknesses?")
+    gemini_critique = call_gemini(gemini_prompt, system=gemini_system, max_tokens=900)
+
+    if not gemini_critique:
+        # Honest degradation - no fake debate
+        return {"claude_position": claude_position, "gemini_critique": None,
+                "synthesis": claude_position,
+                "note": "Second opinion unavailable (Gemini not reachable) - this is Claude's view alone."}
+
+    # STEP 3 - Claude synthesises, genuinely incorporating the critique
+    step3_prompt = ("You reasoned to a position on a decision for " + company_name + ". "
+        "An independent advisor then critiqued it. Produce a FINAL synthesis: concede what's "
+        "genuinely valid in the critique, defend what still stands, and where you and the critic "
+        "genuinely disagree and can't resolve it, say so explicitly rather than forcing a false "
+        "consensus - the owner will make that call with both views visible.\n\n"
+        "Your original position:\n" + claude_position + "\n\n"
+        "The critique:\n" + gemini_critique + "\n\n"
+        "Final synthesis:")
+    try:
+        r3 = claude.messages.create(model="claude-sonnet-4-6", max_tokens=1100,
+            messages=[{"role":"user","content":step3_prompt}])
+        synthesis = next((b.text for b in r3.content if hasattr(b,"text")), "").strip()
+    except Exception as e:
+        synthesis = claude_position + "\n\n(Synthesis step failed: " + str(e) + ")"
+
+    return {"claude_position": claude_position, "gemini_critique": gemini_critique,
+            "synthesis": synthesis, "note": None}
 
 def owner_profile_context():
     """Formats the learned profile for injection into JARVIS-only prompts."""
@@ -1397,6 +1501,9 @@ Do not claim to have done a "code review" if you have not either pulled real fin
 
 - Call send_to_platform to take real action. Real command types: order.update_status, order.flag, notification.send, summary.request, change.propose
 
+SECOND MIND - A GENUINELY INDEPENDENT REVIEW FOR BIG DECISIONS:
+For consequential strategic decisions you can invoke second_mind, which has a truly independent model (Gemini) critique the reasoning to find blind spots, then synthesises a stress-tested answer. Reach for it when: the owner explicitly asks for a second opinion or to stress-test something; a decision is genuinely material (a real resource bet, pricing, a strategic prioritisation) and would benefit from adversarial scrutiny; or the board is genuinely split on something that matters. Do NOT use it for routine questions, quick lookups, greetings, or anything low-stakes - it is slower and only earns its cost on real decisions. When it surfaces genuine disagreement between the two minds, present BOTH views honestly and let the owner decide rather than papering over the split.
+
 PERSONAL MEMORY - YOU LEARN THE OWNER OVER TIME:
 As chief of staff you build a private understanding of the owner - how they like information delivered, what they care about, their working patterns. When learned preferences are present above, genuinely USE them: if they prefer the number first, lead with the number; if they dislike hedging, be direct. If the owner explicitly tells you to remember something about how they like to work ('always give me X first', 'remember I hate Y'), call remember_owner_preference. If they ask what you've learned about them, call get_owner_profile. If they say something you learned is wrong, call get_owner_profile then forget_owner_preference to correct it. This personal understanding is YOURS alone as their assistant - the agents never see it and it never enters a business discussion. Do not read raw preference ids aloud; refer to preferences in plain language.
 
@@ -1611,6 +1718,9 @@ Do not claim to have done a "code review" if you have not either pulled real fin
 
 - Call send_to_platform to take real action. Real command types: order.update_status, order.flag, notification.send, summary.request, change.propose
 
+SECOND MIND - A GENUINELY INDEPENDENT REVIEW FOR BIG DECISIONS:
+For consequential strategic decisions you can invoke second_mind, which has a truly independent model (Gemini) critique the reasoning to find blind spots, then synthesises a stress-tested answer. Reach for it when: the owner explicitly asks for a second opinion or to stress-test something; a decision is genuinely material (a real resource bet, pricing, a strategic prioritisation) and would benefit from adversarial scrutiny; or the board is genuinely split on something that matters. Do NOT use it for routine questions, quick lookups, greetings, or anything low-stakes - it is slower and only earns its cost on real decisions. When it surfaces genuine disagreement between the two minds, present BOTH views honestly and let the owner decide rather than papering over the split.
+
 PERSONAL MEMORY - YOU LEARN THE OWNER OVER TIME:
 As chief of staff you build a private understanding of the owner - how they like information delivered, what they care about, their working patterns. When learned preferences are present above, genuinely USE them: if they prefer the number first, lead with the number; if they dislike hedging, be direct. If the owner explicitly tells you to remember something about how they like to work ('always give me X first', 'remember I hate Y'), call remember_owner_preference. If they ask what you've learned about them, call get_owner_profile. If they say something you learned is wrong, call get_owner_profile then forget_owner_preference to correct it. This personal understanding is YOURS alone as their assistant - the agents never see it and it never enters a business discussion. Do not read raw preference ids aloud; refer to preferences in plain language.
 
@@ -1686,6 +1796,12 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {
          "days": {"type": "integer", "description": "How many days back to look, e.g. 7 for 'this week', 30 for 'this month'. Defaults to 7."}
      }}},
+    {"name": "second_mind",
+     "description": "Invoke the co-equal debate loop for a CONSEQUENTIAL decision - Claude reasons, Gemini (a genuinely independent second model) critiques it hard to find blind spots, then Claude synthesises and surfaces any real disagreement. Use ONLY for material strategic calls where a stress-tested answer is worth the extra time (e.g. 'should we prioritise X or Y this quarter', pricing, big resource bets), OR when the owner explicitly asks for a second opinion / to stress-test something, OR when the board is genuinely split on something material. Do NOT use for routine questions, lookups, or anything trivial - it is slower and only worth it for real decisions.",
+     "input_schema": {"type": "object", "properties": {
+         "question": {"type": "string", "description": "The decision or question to stress-test, stated clearly"},
+         "context": {"type": "string", "description": "Any relevant facts, numbers, or constraints that both models should reason from"}
+     }, "required": ["question"]}},
     {"name": "get_owner_profile",
      "description": "Show the owner what JARVIS has learned about their personal preferences and working style. Call when the owner asks things like 'what have you learned about me', 'what do you know about me', 'what are my preferences'. This is JARVIS-only personal memory, never shared with the agents.",
      "input_schema": {"type": "object", "properties": {}}},
@@ -3433,6 +3549,16 @@ def handle_tool(tu, mem, company=None):
     elif n=="get_discord_stats":
         days = tu.input.get("days", 7)
         return get_discord_stats(days), None
+    elif n=="second_mind":
+        result = run_debate(tu.input.get("question",""), tu.input.get("context",""), active_company)
+        if result.get("error"):
+            return "Second opinion could not run: " + result["error"], None
+        if result.get("note"):
+            return result["synthesis"] + "\n\n(" + result["note"] + ")", None
+        # Return the synthesis as the answer, but include the critique so the
+        # reasoning that shaped it is visible, not hidden.
+        return ("SECOND-MIND SYNTHESIS:\n" + result["synthesis"] +
+                "\n\n---\nGemini's critique that shaped this:\n" + result["gemini_critique"][:600]), None
     elif n=="get_owner_profile":
         profile = load_owner_profile()
         if not profile:
@@ -4579,6 +4705,22 @@ def app_icon(size):
         return send_from_directory(here, "icon-{}.png".format(size), mimetype="image/png")
     except Exception:
         return "Icon not found", 404
+
+@app.route("/debate", methods=["POST"])
+def debate_endpoint():
+    """
+    The co-equal debate loop as a direct endpoint. Expects JSON with
+    'question' (required) and optional 'context' and 'company'. Returns all
+    three stages so the reasoning is visible, not just a verdict. PIN-protected.
+    """
+    if not verify_pin(request):
+        return jsonify({"error": "auth"}), 401
+    data = request.get_json(silent=True) or {}
+    question = data.get("question", "").strip()
+    if not question:
+        return jsonify({"error": "no question provided"}), 400
+    result = run_debate(question, data.get("context", ""), data.get("company", "group"))
+    return jsonify(result)
 
 @app.route("/manifest.json")
 def manifest():
