@@ -173,7 +173,7 @@ def verify_pin(req):
     if not ORION_PIN:
         return True
     pin = req.headers.get("X-Orion-Pin","") or (req.get_json(silent=True) or {}).get("pin","")
-    return pin == ORION_PIN
+    return bool(pin) and hmac.compare_digest(pin, ORION_PIN)
 
 # Celebration store
 CELEBRATION_STORE = OrderedDict()
@@ -301,9 +301,10 @@ def query_discord_events(event_type=None, since_days=7):
         return None
     since = (datetime.utcnow() - timedelta(days=since_days)).isoformat()
     try:
-        url = SUPABASE_URL.rstrip("/") + "/rest/v1/discord_events?ts=gte." + since + "&order=ts.desc&limit=1000"
+        from urllib.parse import quote
+        url = SUPABASE_URL.rstrip("/") + "/rest/v1/discord_events?ts=gte." + quote(since) + "&order=ts.desc&limit=1000"
         if event_type:
-            url += "&event_type=eq." + event_type
+            url += "&event_type=eq." + quote(event_type)
         r = requests.get(url, headers={
             "apikey": SUPABASE_KEY,
             "Authorization": "Bearer " + SUPABASE_KEY,
@@ -1245,35 +1246,6 @@ def build_board_briefing(mem):
         parts.append("AUTONOMOUS RESEARCH SINCE LAST SESSION:")
         parts.extend(auto_findings[:5])
     return "\n".join(parts) if len(parts)>1 else ""
-
-def run_proactive_research(mem):
-    if not BRAVE_API_KEY: return
-    sc = mem.get("session_count",0)
-    if sc - mem.get("last_research_session",0) < 3: return
-    research_agenda = {
-        "scout":   ["Deliveroo London news "+str(datetime.utcnow().year)],
-        "ledger":  ["food delivery startup unit economics 2025"],
-        "counsel": ["food delivery UK employment law driver 2025"],
-        "sterling":["restaurant churn food delivery platform retention"],
-        "prism":   ["food delivery marketing London independent restaurants"],
-    }
-    agent_kb = mem.setdefault("agent_knowledge",{})
-    found = False
-    for aid, queries in research_agenda.items():
-        kb = agent_kb.setdefault(aid,[])
-        for q in queries[:1]:
-            try:
-                result = do_search(q)
-                if result and len(result)>50 and "failed" not in result.lower():
-                    kb.append({"fact":"[AUTO-RESEARCH] "+q+": "+result[:400],
-                               "ts":datetime.utcnow().isoformat(),"agent":aid,"source":"autonomous"})
-                    if len(kb)>40: kb.pop(0)
-                    found = True
-            except: pass
-    if found:
-        mem["last_research_session"] = sc
-        save_memory(mem)
-        logger.info("Proactive research done for session %d", sc)
 
 FINAL_REMINDER_CLASSIFY_FIRST = """LAST CHECK BEFORE YOU ANSWER - THIS OVERRIDES EVERYTHING ABOVE IT:
 Look at the owner's actual message one more time, on its own, separate from any data or signals above. Is it genuinely social or personal ("hey jarvis", "evening", "how are you", "I'm back", a greeting, small talk) with NO real operational question in it?
@@ -3476,7 +3448,7 @@ def verify_sig(payload, header, secret=None):
         return hmac.compare_digest(exp,v1)
     except: return False
 
-def run_proactive_research(mem):
+def run_proactive_research(mem, company=None):
     """
     Autonomous research loop - runs once per session.
     Each agent searches their domain and stores findings in their knowledge base.
@@ -3484,6 +3456,12 @@ def run_proactive_research(mem):
     without being asked, and remember it across sessions.
     """
     if not BRAVE_API_KEY:
+        return
+    # This research_agenda below is DirectOrder-specific (Deliveroo, UK gig-economy
+    # law, restaurant marketing, etc). Skip for any other company - Eclipse's board
+    # was previously getting DirectOrder research seeded into its knowledge base
+    # because this ran unconditionally regardless of which company was active.
+    if company not in (None, "directorder"):
         return
 
     sc = mem.get("session_count", 0)
@@ -4296,8 +4274,8 @@ def chat_api():
         if not verify_pin(request):
             return jsonify({"turns":[{"agent":"orion","text":"Authentication required.","confidence":"high"}]}), 401
 
-        # Agents research their domains autonomously (every 3 sessions)
-        run_proactive_research(mem)
+        # Agents research their domains autonomously (every 3 sessions) - DirectOrder only for now
+        run_proactive_research(mem, active_company)
 
         mb   = build_memory_block(mem)
         ec   = build_event_context()
@@ -4873,13 +4851,13 @@ def celebrations_test():
 
 @app.route("/memory")
 def view_memory():
-    if ORION_PIN and request.headers.get("X-Orion-Pin","") != ORION_PIN:
+    if not verify_pin(request):
         return jsonify({"error":"Unauthorized"}), 401
     return jsonify(load_memory())
 
 @app.route("/memory/clear", methods=["POST"])
 def clear_memory():
-    if ORION_PIN and request.headers.get("X-Orion-Pin","") != ORION_PIN:
+    if not verify_pin(request):
         return jsonify({"error":"Unauthorized"}), 401
     save_memory({"history":[],"facts":[],"session_count":0,"decisions":[],"reflections":[],"agent_knowledge":{}})
     AUDIT_LOG.clear()
@@ -4894,7 +4872,7 @@ def platform_events():
 @app.route("/audit")
 def audit_log():
     """Full audit trail of all board activity."""
-    if ORION_PIN and request.headers.get("X-Orion-Pin","") != ORION_PIN:
+    if not verify_pin(request):
         return jsonify({"error":"Unauthorized"}), 401
     limit = int(request.args.get("limit", 50))
     event_type = request.args.get("type","")
@@ -4904,7 +4882,7 @@ def audit_log():
 @app.route("/decisions")
 def decisions():
     """All tracked board decisions with status."""
-    if ORION_PIN and request.headers.get("X-Orion-Pin","") != ORION_PIN:
+    if not verify_pin(request):
         return jsonify({"error":"Unauthorized"}), 401
     mem    = load_memory()
     all_d  = mem.get("decisions", [])
@@ -4916,7 +4894,7 @@ def decisions():
 @app.route("/decisions/<decision_ts>/close", methods=["POST"])
 def close_decision(decision_ts):
     """Mark a decision as done."""
-    if ORION_PIN and request.headers.get("X-Orion-Pin","") != ORION_PIN:
+    if not verify_pin(request):
         return jsonify({"error":"Unauthorized"}), 401
     mem = load_memory()
     for d in mem.get("decisions", []):
@@ -4929,7 +4907,7 @@ def close_decision(decision_ts):
 @app.route("/briefing")
 def briefing():
     """Get current board briefing without starting a session."""
-    if ORION_PIN and request.headers.get("X-Orion-Pin","") != ORION_PIN:
+    if not verify_pin(request):
         return jsonify({"error":"Unauthorized"}), 401
     mem = load_memory()
     return jsonify({
@@ -5099,7 +5077,7 @@ def proposal_action(proposal_id, action):
 @app.route("/lovable/ping", methods=["GET","POST"])
 def lovable_ping():
     """Fire a test ping to the Lovable inbound channel to confirm bidirectional connection."""
-    if ORION_PIN and request.headers.get("X-Orion-Pin","") != ORION_PIN:
+    if ORION_PIN and not hmac.compare_digest(request.headers.get("X-Orion-Pin",""), ORION_PIN):
         # Allow GET without PIN for easy browser testing
         if request.method == "POST":
             return jsonify({"error":"Unauthorized"}), 401
