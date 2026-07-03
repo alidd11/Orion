@@ -11,7 +11,17 @@ from flask import Flask, request, jsonify, Response, redirect, send_from_directo
 import anthropic
 
 app = Flask(__name__)
-logging.basicConfig(level=logging.INFO)
+# Structured JSON logging when available, plain logging otherwise. JSON logs are
+# far easier to search/filter in Railway; the fallback means a missing package
+# never breaks startup.
+try:
+    import pythonjsonlogger.jsonlogger
+    _logHandler = logging.StreamHandler()
+    _logHandler.setFormatter(pythonjsonlogger.jsonlogger.JsonFormatter(
+        "%(asctime)s %(levelname)s %(name)s %(message)s"))
+    logging.basicConfig(level=logging.INFO, handlers=[_logHandler])
+except Exception:
+    logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 HMAC_SECRET           = os.environ.get("ORION_HMAC_SECRET", "")
@@ -196,6 +206,19 @@ AUTHORITY_UNTRUSTED = "untrusted"
 # monitor/cron proves it is a legitimate pre-approved trigger with THIS, not by
 # impersonating the owner. Keeps the two authority levels genuinely separate.
 ORION_TRIGGER_SECRET = os.environ.get("ORION_TRIGGER_SECRET", "")
+
+# Startup validation: warn loudly if a genuinely required key is missing, so a
+# misconfiguration surfaces immediately in the logs rather than as a confusing
+# failure mid-request. Only ANTHROPIC_API_KEY is truly required to function.
+_REQUIRED_ENV = ["ANTHROPIC_API_KEY"]
+_missing_env = [v for v in _REQUIRED_ENV if not os.environ.get(v)]
+if _missing_env:
+    logger.warning("Missing required environment variables: %s", _missing_env)
+# Also note which optional-but-important integrations are unconfigured (info only).
+_OPTIONAL_IMPORTANT = ["SUPABASE_URL", "SUPABASE_SERVICE_KEY", "ORION_PIN"]
+_missing_optional = [v for v in _OPTIONAL_IMPORTANT if not os.environ.get(v)]
+if _missing_optional:
+    logger.info("Optional integrations not configured: %s", _missing_optional)
 
 def authority_context(req):
     """
