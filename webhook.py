@@ -3434,7 +3434,7 @@ function stopRec(){
   finalTx=''; accTx='';
 }
 
-document.getElementById('mic').addEventListener('click', function(){
+function handleMicTap(){
   unlockAudio();
   ensurePushSubscribed();  // first tap is a real user gesture - the moment iOS allows us to ask for push permission
   if(isRecording){
@@ -3470,7 +3470,11 @@ document.getElementById('mic').addEventListener('click', function(){
       addMsg('orion','Voice requires Chrome or Safari.','relay');
     }
   }
-});
+}
+document.getElementById('mic').addEventListener('click', handleMicTap);
+// The orb itself is also a mic trigger - tap the core to talk to JARVIS.
+(function(){ var orbC = document.getElementById('c');
+  if(orbC){ orbC.style.cursor='pointer'; orbC.addEventListener('click', handleMicTap); } })();
 
 // ── Keyboard ──────────────────────────────────────────────────────────────────
 document.getElementById('kb-btn').addEventListener('click', function(){
@@ -4895,9 +4899,25 @@ def chat_api():
                 sysp += "\n\n" + _oc
         if active_company != "group":
             sysp += "\n\nYou are currently the board of " + get_company(active_company)["name"] + "."
-        if bb: sysp += "\n\nBOARD BRIEFING FOR THIS SESSION:\n"+bb
+        # Business context (board briefing + live platform events) is injected
+        # ONLY when the turn is actually business-relevant - NOT on greetings,
+        # personal chat, or simple questions. Handing JARVIS a briefing full of
+        # DirectOrder status on a plain "hey" is exactly what made it editorialise
+        # about activation walls unprompted. Gate it at the source.
+        _greeting_or_social = any(g in last_user_text_early.lower() for g in
+            ["hey", "hi", "hello", "yo", "morning", "evening", "afternoon",
+             "how are you", "you there", "sup", "thanks", "thank you", "cheers",
+             "good to", "what's up", "whats up"])
+        _looks_business = (_briefing_requested or active_company != "group"
+                           or any(b in last_user_text_early.lower() for b in
+                               ["revenue", "order", "restaurant", "driver", "stripe", "discord",
+                                "customer", "growth", "marketing", "eclipse", "directorder",
+                                "board", "agent", "platform", "metric", "churn", "sales"]))
+        # A short greeting with no business words -> no business context at all.
+        _inject_business = _looks_business and not (_greeting_or_social and len(last_user_text_early.split()) <= 4)
+        if bb and _inject_business: sysp += "\n\nBOARD BRIEFING FOR THIS SESSION:\n"+bb
         if mb: sysp += "\n\nMEMORY FROM PREVIOUS SESSIONS:\n"+mb
-        if ec: sysp += "\n\nLIVE PLATFORM EVENTS RIGHT NOW:\n"+ec
+        if ec and _inject_business: sysp += "\n\nLIVE PLATFORM EVENTS RIGHT NOW:\n"+ec
 
         # Full agent biographies are expensive (roughly 1,700-2,000 tokens
         # EACH) and only add real value when that agent is actually going to
