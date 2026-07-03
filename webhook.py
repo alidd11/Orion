@@ -2341,7 +2341,7 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
 #transcript::-webkit-scrollbar{width:2px}
 #transcript::-webkit-scrollbar-track{background:transparent}
 #transcript::-webkit-scrollbar-thumb{background:rgba(56,150,255,.2);border-radius:2px}
-.tmsg{font-size:13px;line-height:1.65;font-weight:300;word-wrap:break-word;overflow-wrap:break-word}
+.tmsg{font-size:14.5px;line-height:1.7;font-weight:300;word-wrap:break-word;overflow-wrap:break-word;letter-spacing:.005em}
 .tmsg.chart-card{background:rgba(22,23,29,0.55);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid rgba(56,150,255,.15);border-radius:12px;padding:16px;display:flex;flex-direction:column;align-items:center;gap:10px}
 .chart-title{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:rgba(56,150,255,.7);font-weight:400;align-self:flex-start}
 .chart-series-name{font-size:9px;letter-spacing:.1em;text-transform:uppercase;color:rgba(255,255,255,.3);align-self:flex-start}
@@ -2370,13 +2370,13 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
 #kb-btn{width:40px;height:40px;border-radius:50%;border:1px solid rgba(56,150,255,.18);background:rgba(56,150,255,.03);color:rgba(56,150,255,.45);font-size:16px;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:all .3s cubic-bezier(0.16,1,0.3,1);-webkit-tap-highlight-color:transparent;touch-action:manipulation}
 #kb-btn.on{color:#3896FF;border-color:rgba(56,150,255,.35);background:rgba(56,150,255,.05)}
 #text-row{display:none;gap:8px;align-items:center;padding:8px 18px 0}
-#text-row.show{display:flex}
+#text-row.show{display:flex}#bottom.typing #controls{display:none}#bottom.typing #hint{display:none}#bottom.typing{padding-bottom:12px}
 #inp:focus{border-color:rgba(56,150,255,.5)}
 #inp{flex:1;background:rgba(22,23,29,.55);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid rgba(56,150,255,.18);border-radius:24px;color:#cfe8e0;padding:13px 18px;font-size:13px;font-family:'Inter',sans-serif;font-weight:300;outline:none;transition:border-color .3s cubic-bezier(0.16,1,0.3,1)}
 #inp:focus{border-color:rgba(56,150,255,.26)}
 #inp::placeholder{color:#192e38}
 #snd:active{transform:scale(0.95)}
-#snd{padding:13px 20px;border-radius:24px;border:1px solid rgba(56,150,255,.35);background:rgba(56,150,255,.1);color:#3896FF;font-size:10px;letter-spacing:.15em;cursor:pointer;font-weight:400;text-transform:uppercase;transition:all .3s cubic-bezier(0.16,1,0.3,1);-webkit-tap-highlight-color:transparent}
+#snd{padding:13px 22px;border-radius:24px;border:1px solid rgba(56,150,255,.45);background:rgba(56,150,255,.16);color:#5aa8ff;font-size:11px;letter-spacing:.16em;cursor:pointer;font-weight:500;text-transform:uppercase;transition:all .3s cubic-bezier(0.16,1,0.3,1);-webkit-tap-highlight-color:transparent}#snd:active{background:rgba(56,150,255,.28)}
 #snd:disabled{opacity:.2}
 #hint{text-align:center;font-size:10px;letter-spacing:.2em;color:rgba(56,150,255,.45);text-transform:uppercase;margin-top:14px;font-weight:300}
 </style>
@@ -3477,6 +3477,9 @@ document.getElementById('kb-btn').addEventListener('click', function(){
   var tr=document.getElementById('text-row');
   var on=tr.classList.toggle('show');
   document.getElementById('kb-btn').classList.toggle('on',on);
+  // Typing mode: collapse the mic/controls so only the text bar sits above the
+  // keyboard, instead of a stack of buttons being shoved upward.
+  document.getElementById('bottom').classList.toggle('typing', on);
   if(on) document.getElementById('inp').focus();
 });
 
@@ -3486,6 +3489,13 @@ function sendMsg(text){
   silEl.pause(); silEl.src=''; audioQueue=[]; audioPlaying=false;
   setState('idle'); document.getElementById('speaking-bar').style.display='none';
   document.getElementById('inp').value='';
+  // Dismiss the mobile keyboard on send so JARVIS's reply is visible, and
+  // restore the mic controls (exit typing mode cleanly).
+  document.getElementById('inp').blur();
+  var tr=document.getElementById('text-row');
+  if(tr) tr.classList.remove('show');
+  document.getElementById('kb-btn').classList.remove('on');
+  document.getElementById('bottom').classList.remove('typing');
   document.getElementById('snd').disabled=true;
   addMsg('user',text); history.push({role:'user',content:text});
   setState('processing');
