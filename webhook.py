@@ -2270,7 +2270,7 @@ TOOLS = [
      "description": "Render a real chart on screen for the owner when they explicitly ask to 'show', 'bring up', or 'display' something visual - a trend, a comparison, a breakdown. ONLY call this after pulling REAL data via query_platform_data, get_stripe_revenue, or similar - never invent numbers for a chart. If real data is not available, say so instead of calling this with fabricated numbers.",
      "input_schema": {"type": "object", "properties": {
          "title": {"type": "string", "description": "Short chart title, e.g. 'Orders - last 7 days'"},
-         "chart_type": {"type": "string", "description": "line | bar"},
+         "chart_type": {"type": "string", "description": "line | bar | pie | donut. Use line for trends over time, bar for comparing values across categories, pie or donut for showing a breakdown of parts of a whole (e.g. orders by area, traffic by source)."},
          "labels": {"type": "array", "items": {"type": "string"}, "description": "X-axis labels, e.g. ['Mon','Tue','Wed'] or dates"},
          "values": {"type": "array", "items": {"type": "number"}, "description": "The real data points, same length as labels"},
          "series_name": {"type": "string", "description": "What the values represent, e.g. 'Orders' or 'Revenue (GBP)'"}
@@ -2306,6 +2306,7 @@ CHAT_PAGE = """<!DOCTYPE html>
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JARVIS">
 <link rel="manifest" href="/manifest.json">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 <title>JARVIS</title>
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@200;300;400&display=swap');
@@ -3196,6 +3197,84 @@ function addMsg(role, text, agent) {
 // Renders a real chart card into the transcript using the actual data JARVIS
 // pulled - Canvas2D, no external library, styled to match the rest of the UI.
 function addChart(chart) {
+  // Chart.js renderer (line/bar/pie/donut). If Chart.js failed to load for any
+  // reason, fall back to the original hand-rolled renderer so charts always
+  // work - the library is an upgrade, never a single point of failure.
+  if (typeof Chart === 'undefined') { addChartFallback(chart); return; }
+  try {
+    hasMessages = true; showTranscript();
+    var wrap = document.createElement('div');
+    wrap.className = 'tmsg chart-card';
+    var title = document.createElement('div');
+    title.className = 'chart-title';
+    title.textContent = chart.title || 'Chart';
+    wrap.appendChild(title);
+
+    var holder = document.createElement('div');
+    holder.style.position = 'relative';
+    holder.style.height = '240px';
+    holder.style.width = '100%';
+    var cnv = document.createElement('canvas');
+    holder.appendChild(cnv);
+    wrap.appendChild(holder);
+    transcriptEl.appendChild(wrap);
+
+    var BLUE = '#3896FF';
+    var PALETTE = ['#3896FF','#43E0B0','#B08CFF','#FFB454','#FF6B8A','#4FD1FF','#8CFF9E'];
+    Chart.defaults.color = 'rgba(207,227,255,.6)';
+    Chart.defaults.font.family = 'Inter,system-ui,sans-serif';
+    Chart.defaults.font.weight = '300';
+
+    var type = chart.chart_type || 'line';
+    var isRound = (type === 'pie' || type === 'donut');
+    var cfgType = (type === 'donut') ? 'doughnut' : (isRound ? 'pie' : type);
+    var labels = chart.labels || [];
+    var values = (chart.values || []).map(Number);
+    if (!values.length) { transcriptEl.scrollTop = transcriptEl.scrollHeight; return; }
+
+    var ds;
+    if (isRound) {
+      ds = { data: values,
+             backgroundColor: values.map(function(_, i){ return PALETTE[i % PALETTE.length]; }),
+             borderColor: 'rgba(14,15,19,.9)', borderWidth: 2 };
+    } else if (type === 'bar') {
+      ds = { label: chart.series_name || '', data: values,
+             backgroundColor: 'rgba(56,150,255,.55)', borderColor: BLUE, borderWidth: 1, borderRadius: 6 };
+    } else {
+      ds = { label: chart.series_name || '', data: values,
+             borderColor: BLUE, backgroundColor: 'rgba(56,150,255,.12)',
+             borderWidth: 2, fill: true, tension: 0.35, pointBackgroundColor: BLUE, pointRadius: 3 };
+    }
+
+    var opts = { responsive: true, maintainAspectRatio: false,
+      plugins: {
+        legend: { display: isRound, position: 'bottom', labels: { boxWidth: 12, padding: 12 } },
+        tooltip: { backgroundColor: 'rgba(10,14,22,.95)', borderColor: 'rgba(56,150,255,.3)', borderWidth: 1 }
+      } };
+    if (!isRound) {
+      opts.scales = {
+        y: { beginAtZero: true, grid: { color: 'rgba(56,150,255,.08)' }, ticks: { padding: 6 } },
+        x: { grid: { display: false }, ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: 7 } }
+      };
+    }
+
+    new Chart(cnv.getContext('2d'), { type: cfgType, data: { labels: labels, datasets: [ds] }, options: opts });
+
+    if (chart.series_name && !isRound) {
+      var sn = document.createElement('div');
+      sn.className = 'chart-series-name';
+      sn.textContent = chart.series_name;
+      wrap.appendChild(sn);
+    }
+    setTimeout(function() { transcriptEl.scrollTop = transcriptEl.scrollHeight; }, 60);
+  } catch (e) {
+    // Any Chart.js error -> fall back to the simple renderer, never break.
+    console.log('Chart.js render failed, using fallback:', e);
+    try { addChartFallback(chart); } catch (e2) {}
+  }
+}
+
+function addChartFallback(chart) {
   hasMessages = true; showTranscript();
   var wrap = document.createElement('div');
   wrap.className = 'tmsg chart-card';
