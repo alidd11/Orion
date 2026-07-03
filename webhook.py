@@ -2393,7 +2393,7 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
 #kb-btn{width:40px;height:40px;border-radius:50%;border:1px solid rgba(56,150,255,.18);background:rgba(56,150,255,.03);color:rgba(56,150,255,.45);font-size:16px;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:all .3s cubic-bezier(0.16,1,0.3,1);-webkit-tap-highlight-color:transparent;touch-action:manipulation}
 #kb-btn.on{color:#3896FF;border-color:rgba(56,150,255,.35);background:rgba(56,150,255,.05)}
 #text-row{display:none;gap:8px;align-items:center;padding:8px 18px 0}
-#text-row.show{display:flex}#bottom.typing #controls{display:none}#bottom.typing #hint{display:none;display:none}#bottom.typing{padding-bottom:12px}
+#text-row.show{display:flex}#bottom.typing #controls{display:none}#bottom.typing #hint{display:none}#bottom.typing{padding-bottom:12px}
 #inp:focus{border-color:rgba(56,150,255,.5)}
 #inp{flex:1;background:rgba(22,23,29,.55);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid rgba(56,150,255,.18);border-radius:24px;color:#cfe8e0;padding:13px 18px;font-size:13px;font-family:'Inter',sans-serif;font-weight:300;outline:none;transition:border-color .3s cubic-bezier(0.16,1,0.3,1)}
 #inp:focus{border-color:rgba(56,150,255,.26)}
@@ -3564,7 +3564,7 @@ function handleMicTap(){
     stopAllAudio();
     stopRec();
     var hint = document.getElementById('hint');
-    if (hint) hint.textContent = 'Tap to speak with your board';
+    if (hint) hint.textContent = '';
   } else {
     // First tap: enter hands-free mode AND start listening immediately.
     // From here on, JARVIS keeps listening after every reply automatically
@@ -3580,7 +3580,7 @@ function handleMicTap(){
         setTimeout(function(){ try{ rec.start(); }catch(e3){} }, 150);
       }
       var hint = document.getElementById('hint');
-      if (hint) hint.textContent = 'Hands-free \u00b7 tap again to stop';
+      if (hint) hint.textContent = '';
     } else {
       addMsg('orion','Voice requires Chrome or Safari.','relay');
     }
@@ -3646,7 +3646,7 @@ function sendMsg(text){
       document.getElementById('mic').classList.remove('handsfree');
       stopRec();
       var hint=document.getElementById('hint');
-      if(hint) hint.textContent='STANDING BY';
+      if(hint) hint.textContent='';
       return;
     }
     if(data.searched) addMsg('search',data.searched);
@@ -3700,7 +3700,7 @@ setState('idle');
   // exists server-side if it's ever wanted again, but nothing calls it now.
   setTimeout(function() {
     var hint = document.getElementById('hint');
-    if (hint) hint.textContent = 'TAP TO SPEAK';
+    if (hint) hint.textContent = '';
   }, 600);
 })();
 
