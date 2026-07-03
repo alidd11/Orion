@@ -2313,7 +2313,7 @@ CHAT_PAGE = """<!DOCTYPE html>
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{width:100%;height:100%;overflow:hidden;background:#0E0F13}
 body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
-#c{position:fixed;top:0;left:0;width:100%;height:100%;z-index:1}#orb-tap{position:fixed;top:20%;left:50%;transform:translateX(-50%);width:230px;height:230px;border-radius:50%;z-index:9;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+#c{position:fixed;top:0;left:0;width:100%;height:100%;z-index:1}#orb-tap{position:fixed;top:20%;left:50%;transform:translateX(-50%);width:230px;height:230px;border-radius:50%;z-index:9;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation}#agent-panel{position:fixed;left:0;right:0;bottom:0;height:68vh;z-index:11;background:linear-gradient(180deg,rgba(16,22,34,.98),rgba(10,14,22,.98));backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);border-top:1px solid rgba(90,140,220,.25);border-radius:22px 22px 0 0;box-shadow:0 -20px 60px rgba(0,0,0,.55),0 0 40px rgba(56,150,255,.08) inset;transform:translateY(100%);transition:transform .5s cubic-bezier(0.16,1,0.3,1);display:flex;flex-direction:column;pointer-events:auto}#agent-panel.up{transform:translateY(0)}#ap-handle{width:44px;height:4px;border-radius:2px;background:rgba(90,140,220,.4);margin:12px auto 6px;flex-shrink:0;cursor:pointer}#ap-title{text-align:center;font-size:10px;letter-spacing:.24em;font-family:ui-monospace,monospace;color:rgba(120,160,220,.55);padding:2px 0 14px;flex-shrink:0}#ap-scroll{overflow-y:auto;padding:0 15px 28px;-webkit-overflow-scrolling:touch}.ap-biz{margin-bottom:24px}.ap-head{display:flex;align-items:center;gap:10px;padding:0 0 12px}.ap-glyph{width:26px;height:26px;border-radius:7px;display:grid;place-items:center;font-size:12px;font-weight:700;font-family:ui-monospace,monospace}.ap-btitle{font-size:13px;font-weight:600;letter-spacing:.03em;color:#e6f1ff}.ap-bsub{font-size:9.5px;font-family:ui-monospace,monospace;color:rgba(120,160,220,.4);margin-left:auto;letter-spacing:.12em}.ap-agent{position:relative;background:linear-gradient(180deg,rgba(20,28,44,.7),rgba(14,20,32,.7));border:1px solid rgba(90,140,220,.14);border-radius:10px;padding:12px 14px;margin-bottom:8px;overflow:hidden}.ap-abar{position:absolute;left:0;top:0;bottom:0;width:2px}.ap-arow{display:flex;align-items:center;gap:8px;margin-bottom:6px}.ap-status{width:6px;height:6px;border-radius:50%}.ap-nm{font-size:12.5px;font-weight:600;font-family:ui-monospace,monospace;letter-spacing:.02em}.ap-rl{font-size:9px;text-transform:uppercase;letter-spacing:.13em;color:rgba(140,175,225,.5);margin-left:auto}.ap-wk{font-size:12.5px;line-height:1.55;font-weight:300;color:#aec2dd}.ap-idle{font-size:11px;color:rgba(140,175,225,.3);font-family:ui-monospace,monospace}
 #header{display:none}
 #logo{display:flex;align-items:center;gap:10px}
 #pulse{width:6px;height:6px;border-radius:50%;background:#3896FF;box-shadow:0 0 8px #3896FF;animation:blink 2s ease-in-out infinite;flex-shrink:0}
@@ -2385,6 +2385,12 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
 <audio id="sil" playsinline webkit-playsinline preload="auto" src="data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAAAA=="></audio>
 <canvas id="c"></canvas>
 <div id="orb-tap" aria-label="Tap to speak"></div>
+
+<div id="agent-panel">
+  <div id="ap-handle"></div>
+  <div id="ap-title">BOARD ACTIVITY</div>
+  <div id="ap-scroll"></div>
+</div>
 
 <div id="header">
   <div id="logo">
@@ -2575,6 +2581,92 @@ var AGENTS = [
   {id:'counsel', name:'Counsel', color:[251,191,36],  lat:-0.55,lon:3.2},
   {id:'sterling',name:'Sterling',color:[236,72,153],  lat:0.65, lon:5.8},
 ];
+
+// ── Agent panel (Console style) - shows real agent contributions grouped by
+// business, sliding up when the board actually has something to say. JARVIS's
+// own voice stays in the clean orb view; only genuine agent turns come here.
+var AGENT_ROLE = {
+  atlas:'Restaurant Partnerships', relay:'Customer Experience', flux:'Operations & Logistics',
+  prism:'Growth & Brand', scout:'Competitive Intel', nova:'Frontend Eng', forge:'Backend Eng',
+  ledger:'Finance', counsel:'Legal & Compliance', sterling:'Restaurant Success'
+};
+// Which business each agent belongs to. (Eclipse roster shares the visual
+// engine; extend here when Eclipse agents are named.)
+var AGENT_BIZ = {
+  atlas:'DirectOrder', relay:'DirectOrder', flux:'DirectOrder', prism:'DirectOrder',
+  scout:'DirectOrder', nova:'DirectOrder', forge:'DirectOrder', ledger:'DirectOrder',
+  counsel:'DirectOrder', sterling:'DirectOrder'
+};
+var BIZ_ACCENT = { 'DirectOrder':'#4d8dff', 'EclipseRBLX':'#b08cff', 'Board':'#4d8dff' };
+
+function agentColorHex(id) {
+  var a = AGENTS.filter(function(x){return x.id===id;})[0];
+  if(!a) return '#5aa8ff';
+  return 'rgb(' + a.color[0] + ',' + a.color[1] + ',' + a.color[2] + ')';
+}
+function agentName(id) {
+  var a = AGENTS.filter(function(x){return x.id===id;})[0];
+  return a ? a.name : (id ? id.charAt(0).toUpperCase()+id.slice(1) : 'Board');
+}
+
+// Latest contribution per agent this session.
+var agentContributions = {};
+
+function isJarvisVoice(id) { return !id || id==='orion' || id==='jarvis'; }
+
+function pushAgentTurn(agentId, text) {
+  if(isJarvisVoice(agentId)) return false;  // JARVIS stays in the orb view
+  agentContributions[agentId] = text;
+  return true;
+}
+
+function renderAgentPanel() {
+  var scroll = document.getElementById('ap-scroll');
+  if(!scroll) return;
+  // Group agents that have contributed, by business.
+  var groups = {};
+  Object.keys(agentContributions).forEach(function(id){
+    var biz = AGENT_BIZ[id] || 'Board';
+    (groups[biz] = groups[biz] || []).push(id);
+  });
+  var bizOrder = Object.keys(groups);
+  if(!bizOrder.length){ scroll.innerHTML=''; return; }
+
+  var html = '';
+  bizOrder.forEach(function(biz){
+    var accent = BIZ_ACCENT[biz] || '#4d8dff';
+    html += '<div class="ap-biz"><div class="ap-head">' +
+            '<div class="ap-glyph" style="background:'+accent+'22;color:'+accent+'">'+biz.charAt(0)+'</div>' +
+            '<div class="ap-btitle">'+biz+'</div>' +
+            '<div class="ap-bsub">'+groups[biz].length+' ACTIVE</div></div>';
+    groups[biz].forEach(function(id){
+      var c = agentColorHex(id);
+      var work = agentContributions[id];
+      html += '<div class="ap-agent"><div class="ap-abar" style="background:'+c+'"></div>' +
+              '<div class="ap-arow"><span class="ap-status" style="background:'+c+';box-shadow:0 0 8px '+c+'"></span>' +
+              '<span class="ap-nm" style="color:'+c+'">'+agentName(id)+'</span>' +
+              '<span class="ap-rl">'+(AGENT_ROLE[id]||'')+'</span></div>' +
+              '<div class="ap-wk">'+work+'</div></div>';
+    });
+    html += '</div>';
+  });
+  scroll.innerHTML = html;
+}
+
+function showAgentPanel() {
+  renderAgentPanel();
+  if(Object.keys(agentContributions).length){
+    document.getElementById('agent-panel').classList.add('up');
+  }
+}
+function hideAgentPanel(){ document.getElementById('agent-panel').classList.remove('up'); }
+
+// Handle + tap-to-dismiss wiring
+(function(){
+  var h = document.getElementById('ap-handle');
+  if(h) h.addEventListener('click', hideAgentPanel);
+})();
+
 // Each agent orbits at its own speed
 var agentAngles = AGENTS.map(function(ag, i) { return i * (Math.PI * 2 / AGENTS.length); });
 var agentSpeeds = [0.22, 0.18, 0.28, 0.20, 0.25, 0.16, 0.23, 0.19, 0.24, 0.21];
@@ -3540,7 +3632,15 @@ function sendMsg(text){
     if(!turns.length){setState('idle');return;}
     var fullReply=turns.map(function(t){return t.text;}).join(' ');
     history.push({role:'assistant',content:fullReply});
-    turns.forEach(function(t){addMsg('orion',t.text,t.agent);});
+    // Route each turn: JARVIS's own voice stays in the clean main view; genuine
+    // agent contributions feed the Console panel (grouped by business).
+    var anyAgent=false;
+    turns.forEach(function(t){
+      if(pushAgentTurn(t.agent, t.text)){ anyAgent=true; }
+      else { addMsg('orion',t.text,t.agent); }
+    });
+    // If the board actually contributed, slide the panel up automatically.
+    if(anyAgent){ showAgentPanel(); }
     // Start playing first agent immediately, fetch rest in parallel
     if(turns.length>0){
       fetchAudio(turns[0].text,turns[0].agent).then(function(){
