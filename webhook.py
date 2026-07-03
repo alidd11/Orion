@@ -2345,8 +2345,8 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
 #logo-sub{font-size:7px;color:#1a3040;letter-spacing:.14em;margin-top:2px;text-transform:uppercase}
 #header-right{text-align:right}
 #clock{font-size:10px;color:#1a2e38;letter-spacing:.08em}
-#state-txt{font-size:8px;letter-spacing:.2em;text-transform:uppercase;color:#3896FF;margin-top:3px;opacity:.6;transition:all .5s cubic-bezier(0.16,1,0.3,1)}
-#centre-label{position:fixed;bottom:160px;left:50%;transform:translateX(-50%);z-index:5;font-size:9px;letter-spacing:.3em;color:#0f2530;text-transform:uppercase;font-weight:300;pointer-events:none;white-space:nowrap;transition:opacity .6s cubic-bezier(0.16,1,0.3,1)}
+#state-txt{font-size:8px;letter-spacing:.2em;text-transform:uppercase;color:#3896FF;margin-top:3px;opacity:.6;transition:all .5s cubic-bezier(0.16,1,0.3,1);display:none}
+#centre-label{position:fixed;bottom:160px;left:50%;transform:translateX(-50%);z-index:5;font-size:9px;letter-spacing:.3em;color:#0f2530;text-transform:uppercase;font-weight:300;pointer-events:none;white-space:nowrap;transition:opacity .6s cubic-bezier(0.16,1,0.3,1);display:none}
 #agent-speaking{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:6;pointer-events:none;text-align:center;transition:opacity .4s cubic-bezier(0.16,1,0.3,1)}
 #jarvis-badge{--ring-glow:.4;position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:220px;height:220px;border-radius:50%;z-index:5;pointer-events:none;
   border:1px solid rgba(56,150,255,.7);
@@ -2393,7 +2393,7 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
 #kb-btn{width:40px;height:40px;border-radius:50%;border:1px solid rgba(56,150,255,.18);background:rgba(56,150,255,.03);color:rgba(56,150,255,.45);font-size:16px;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:all .3s cubic-bezier(0.16,1,0.3,1);-webkit-tap-highlight-color:transparent;touch-action:manipulation}
 #kb-btn.on{color:#3896FF;border-color:rgba(56,150,255,.35);background:rgba(56,150,255,.05)}
 #text-row{display:none;gap:8px;align-items:center;padding:8px 18px 0}
-#text-row.show{display:flex}#bottom.typing #controls{display:none}#bottom.typing #hint{display:none}#bottom.typing{padding-bottom:12px}
+#text-row.show{display:flex}#bottom.typing #controls{display:none}#bottom.typing #hint{display:none;display:none}#bottom.typing{padding-bottom:12px}
 #inp:focus{border-color:rgba(56,150,255,.5)}
 #inp{flex:1;background:rgba(22,23,29,.55);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid rgba(56,150,255,.18);border-radius:24px;color:#cfe8e0;padding:13px 18px;font-size:13px;font-family:'Inter',sans-serif;font-weight:300;outline:none;transition:border-color .3s cubic-bezier(0.16,1,0.3,1)}
 #inp:focus{border-color:rgba(56,150,255,.26)}
@@ -2501,7 +2501,7 @@ tickClock();
 var STATE = 'idle';
 var STATE_COLORS = {
   idle:       {r:56,  g:150, b:255, label:'Standing by'},
-  listening:  {r:90,  g:190, b:255, label:'Listening\u2026'},
+  listening:  {r:52,  g:220, b:130, label:''},
   processing: {r:70,  g:130, b:230, label:'Processing\u2026'},
   speaking:   {r:70,  g:175, b:255, label:'Speaking'},
   success:    {r:110, g:230, b:180, label:'Standing by'},
