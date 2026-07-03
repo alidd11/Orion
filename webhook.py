@@ -2313,7 +2313,7 @@ CHAT_PAGE = """<!DOCTYPE html>
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{width:100%;height:100%;overflow:hidden;background:#0E0F13}
 body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
-#c{position:fixed;top:0;left:0;width:100%;height:100%;z-index:1}
+#c{position:fixed;top:0;left:0;width:100%;height:100%;z-index:1}#orb-tap{position:fixed;top:20%;left:50%;transform:translateX(-50%);width:230px;height:230px;border-radius:50%;z-index:9;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
 #header{display:none}
 #logo{display:flex;align-items:center;gap:10px}
 #pulse{width:6px;height:6px;border-radius:50%;background:#3896FF;box-shadow:0 0 8px #3896FF;animation:blink 2s ease-in-out infinite;flex-shrink:0}
@@ -2384,6 +2384,7 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
 <body>
 <audio id="sil" playsinline webkit-playsinline preload="auto" src="data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAAAA=="></audio>
 <canvas id="c"></canvas>
+<div id="orb-tap" aria-label="Tap to speak"></div>
 
 <div id="header">
   <div id="logo">
@@ -2419,8 +2420,7 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
   </div>
   <div id="controls">
     <button id="kb-btn">&#9000;</button>
-    <button id="mic">&#127908;</button>
-    <div style="width:40px"></div>
+    <button id="mic" style="display:none"></button>
   </div>
   <div id="hint">Tap to speak with your board</div>
 </div>
@@ -3472,9 +3472,10 @@ function handleMicTap(){
   }
 }
 document.getElementById('mic').addEventListener('click', handleMicTap);
-// The orb itself is also a mic trigger - tap the core to talk to JARVIS.
-(function(){ var orbC = document.getElementById('c');
-  if(orbC){ orbC.style.cursor='pointer'; orbC.addEventListener('click', handleMicTap); } })();
+// The ORB is the mic - a dedicated transparent tap-target sits over the orb
+// (above the transcript layer) so tapping the core always triggers voice.
+(function(){ var orbTap = document.getElementById('orb-tap');
+  if(orbTap){ orbTap.addEventListener('click', handleMicTap); } })();
 
 // ── Keyboard ──────────────────────────────────────────────────────────────────
 document.getElementById('kb-btn').addEventListener('click', function(){
