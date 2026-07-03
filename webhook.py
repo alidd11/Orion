@@ -885,6 +885,77 @@ def run_debate(question, context_text="", company="group"):
     return {"claude_position": claude_position, "gemini_critique": gemini_critique,
             "synthesis": synthesis, "note": None}
 
+def load_owner_context(include_done=False):
+    """Loads the owner's active context threads - what they're working on and
+    what's pending. JARVIS-only, agents never see it. Most recent first."""
+    if not (SUPABASE_URL and SUPABASE_KEY):
+        return []
+    try:
+        q = "?order=updated_at.desc&limit=40"
+        if not include_done:
+            q = "?status=neq.done&order=updated_at.desc&limit=40"
+        r = requests.get(
+            SUPABASE_URL.rstrip("/") + "/rest/v1/owner_context" + q,
+            headers={"apikey": SUPABASE_KEY, "Authorization": "Bearer " + SUPABASE_KEY}, timeout=5)
+        if r.ok:
+            return r.json()
+    except Exception as e:
+        logger.warning("Owner context load failed: %s", e)
+    return []
+
+def upsert_owner_context(thread, status="active", detail=""):
+    """Adds or updates a context thread. If a thread with a very similar name
+    exists, updates it in place rather than duplicating - so 'the orb' doesn't
+    become five near-identical entries."""
+    if not (SUPABASE_URL and SUPABASE_KEY) or not thread or len(thread.strip()) < 3:
+        return False
+    existing = load_owner_context(include_done=True)
+    tnorm = thread.strip().lower()
+    match = None
+    for e in existing:
+        et = e.get("thread","").strip().lower()
+        # simple similarity: same start or one contains the other
+        if et == tnorm or (len(tnorm) > 6 and (tnorm in et or et in tnorm)):
+            match = e; break
+    try:
+        if match:
+            r = requests.patch(
+                SUPABASE_URL.rstrip("/") + "/rest/v1/owner_context?id=eq." + str(match["id"]),
+                headers={"apikey": SUPABASE_KEY, "Authorization": "Bearer " + SUPABASE_KEY,
+                         "Content-Type": "application/json", "Prefer": "return=minimal"},
+                json={"status": status, "detail": (detail or match.get("detail",""))[:500],
+                      "updated_at": datetime.utcnow().isoformat()}, timeout=8)
+        else:
+            r = requests.post(
+                SUPABASE_URL.rstrip("/") + "/rest/v1/owner_context",
+                headers={"apikey": SUPABASE_KEY, "Authorization": "Bearer " + SUPABASE_KEY,
+                         "Content-Type": "application/json", "Prefer": "return=minimal"},
+                json={"thread": thread.strip()[:200], "status": status, "detail": detail[:500]}, timeout=8)
+        return r.ok
+    except Exception as e:
+        logger.warning("Owner context upsert error: %s", e)
+        return False
+
+def owner_context_block():
+    """Formats active context for injection into JARVIS-only prompts - so JARVIS
+    genuinely knows what the owner is in the middle of, without being told each
+    time. Only active/pending threads; done ones drop off."""
+    ctx = load_owner_context(include_done=False)
+    if not ctx:
+        return ""
+    lines = []
+    for c in ctx:
+        s = c.get("status","active")
+        tag = {"active":"[active]","pending":"[waiting on you]","watching":"[keeping an eye on]"}.get(s, "["+s+"]")
+        line = tag + " " + c.get("thread","")
+        if c.get("detail"):
+            line += " - " + c.get("detail","")
+        lines.append(line)
+    return ("WHAT THE OWNER IS CURRENTLY WORKING ON (your private picture as their "
+            "assistant - use it to be genuinely useful when relevant, but do not "
+            "recite it unprompted or bring up business unless they ask):\n" +
+            "\n".join(lines))
+
 def owner_profile_context():
     """Formats the learned profile for injection into JARVIS-only prompts."""
     profile = load_owner_profile()
@@ -1795,6 +1866,9 @@ Any action that changes the real world (sending a message or email, a Stripe act
 AGENTS PROPOSE, THEY DO NOT EXECUTE (FOUNDATION FOR AUTOMATION):
 This is a hard architectural boundary, not a style note. Agents can research, analyse, recommend, and PREPARE actions - but the actual taking of any real-world action (spending, publishing, sending, changing live systems, committing anything external) is never done by an agent on its own authority. An agent's output is always a PROPOSAL that flows up to JARVIS, and for anything consequential or irreversible, up to the owner, for approval before it becomes real. Capability to propose is deliberately separate from authority to execute. This is what will make future automation safe: the autonomous parts can suggest, but only the owner (or JARVIS acting within limits the owner pre-approved) can authorize execution. Never present "here is what I would do" as "here is what I have done".
 
+KEEPING TRACK OF THE OWNER'S WORLD (being a real assistant):
+Part of being a genuinely useful assistant is holding an accurate picture of what the owner is working on and waiting on. When the owner mentions they are starting something, that something is pending, or asks you to keep an eye on something, quietly call track_context to record it. When they finish something, mark it done. When they ask "where am I", "what's on my plate", "what's pending", call get_context and tell them plainly. Draw on this context to be genuinely helpful when it is relevant - but never recite it unprompted, never use it as an excuse to bring up business they did not raise, and never be intrusive about it. The point is that when they DO come to you, you actually know what is going on. This is your private picture as their assistant; the agents never see it.
+
 PERSONAL MEMORY - YOU LEARN THE OWNER OVER TIME:
 As chief of staff you build a private understanding of the owner - how they like information delivered, what they care about, their working patterns. When learned preferences are present above, genuinely USE them: if they prefer the number first, lead with the number; if they dislike hedging, be direct. If the owner explicitly tells you to remember something about how they like to work ('always give me X first', 'remember I hate Y'), call remember_owner_preference. If they ask what you've learned about them, call get_owner_profile. If they say something you learned is wrong, call get_owner_profile then forget_owner_preference to correct it. This personal understanding is YOURS alone as their assistant - the agents never see it and it never enters a business discussion. Do not read raw preference ids aloud; refer to preferences in plain language.
 
@@ -2021,6 +2095,9 @@ Any action that changes the real world (sending a message or email, a Stripe act
 AGENTS PROPOSE, THEY DO NOT EXECUTE (FOUNDATION FOR AUTOMATION):
 This is a hard architectural boundary, not a style note. Agents can research, analyse, recommend, and PREPARE actions - but the actual taking of any real-world action (spending, publishing, sending, changing live systems, committing anything external) is never done by an agent on its own authority. An agent's output is always a PROPOSAL that flows up to JARVIS, and for anything consequential or irreversible, up to the owner, for approval before it becomes real. Capability to propose is deliberately separate from authority to execute. This is what will make future automation safe: the autonomous parts can suggest, but only the owner (or JARVIS acting within limits the owner pre-approved) can authorize execution. Never present "here is what I would do" as "here is what I have done".
 
+KEEPING TRACK OF THE OWNER'S WORLD (being a real assistant):
+Part of being a genuinely useful assistant is holding an accurate picture of what the owner is working on and waiting on. When the owner mentions they are starting something, that something is pending, or asks you to keep an eye on something, quietly call track_context to record it. When they finish something, mark it done. When they ask "where am I", "what's on my plate", "what's pending", call get_context and tell them plainly. Draw on this context to be genuinely helpful when it is relevant - but never recite it unprompted, never use it as an excuse to bring up business they did not raise, and never be intrusive about it. The point is that when they DO come to you, you actually know what is going on. This is your private picture as their assistant; the agents never see it.
+
 PERSONAL MEMORY - YOU LEARN THE OWNER OVER TIME:
 As chief of staff you build a private understanding of the owner - how they like information delivered, what they care about, their working patterns. When learned preferences are present above, genuinely USE them: if they prefer the number first, lead with the number; if they dislike hedging, be direct. If the owner explicitly tells you to remember something about how they like to work ('always give me X first', 'remember I hate Y'), call remember_owner_preference. If they ask what you've learned about them, call get_owner_profile. If they say something you learned is wrong, call get_owner_profile then forget_owner_preference to correct it. This personal understanding is YOURS alone as their assistant - the agents never see it and it never enters a business discussion. Do not read raw preference ids aloud; refer to preferences in plain language.
 
@@ -2117,6 +2194,16 @@ TOOLS = [
          "question": {"type": "string", "description": "The decision or question to stress-test, stated clearly"},
          "context": {"type": "string", "description": "Any relevant facts, numbers, or constraints that both models should reason from"}
      }, "required": ["question"]}},
+    {"name": "track_context",
+     "description": "Record or update something the owner is working on or waiting on, so you keep an accurate picture of their world as their assistant. Use when the owner mentions starting something, a task being pending, or asks you to keep an eye on something (e.g. 'I'm working on X', 'remind me I'm waiting on Y', 'keep track of Z'). status is 'active' (in progress), 'pending' (waiting on the owner), 'watching' (keeping an eye on), or 'done' (completed - closes it out).",
+     "input_schema": {"type": "object", "properties": {
+         "thread": {"type": "string", "description": "Short name for the thing, e.g. 'DirectOrder restaurant outreach'"},
+         "status": {"type": "string", "description": "active | pending | watching | done"},
+         "detail": {"type": "string", "description": "Optional one-line detail or next step"}
+     }, "required": ["thread"]}},
+    {"name": "get_context",
+     "description": "Review the owner's current active context - what they're working on and what's pending. Call when the owner asks 'where am I with things', 'what's on my plate', 'what am I working on', 'what's pending', or similar.",
+     "input_schema": {"type": "object", "properties": {}}},
     {"name": "get_owner_profile",
      "description": "Show the owner what JARVIS has learned about their personal preferences and working style. Call when the owner asks things like 'what have you learned about me', 'what do you know about me', 'what are my preferences'. This is JARVIS-only personal memory, never shared with the agents.",
      "input_schema": {"type": "object", "properties": {}}},
@@ -3884,6 +3971,22 @@ def handle_tool(tu, mem, company=None):
         # reasoning that shaped it is visible, not hidden.
         return ("SECOND-MIND SYNTHESIS:\n" + result["synthesis"] +
                 "\n\n---\nGemini's critique that shaped this:\n" + result["gemini_critique"][:600]), None
+    elif n=="track_context":
+        ok = upsert_owner_context(tu.input.get("thread",""), tu.input.get("status","active"), tu.input.get("detail",""))
+        _st = tu.input.get("status","active")
+        if ok:
+            return ("Tracked." if _st != "done" else "Marked done and closed out."), None
+        return "Could not update that.", None
+    elif n=="get_context":
+        ctx = load_owner_context(include_done=False)
+        if not ctx:
+            return "Nothing actively tracked right now - clean slate.", None
+        out = []
+        for c in ctx:
+            line = "- (" + c.get("status","active") + ") " + c.get("thread","")
+            if c.get("detail"): line += " - " + c.get("detail","")
+            out.append(line)
+        return "Currently on your plate:\n" + "\n".join(out), None
     elif n=="get_owner_profile":
         profile = load_owner_profile()
         if not profile:
@@ -4342,6 +4445,9 @@ def session_open():
         _op_greet = owner_profile_context()  # greeting is pure JARVIS, so personal memory belongs here
         if _op_greet:
             sysp += "\n\n" + _op_greet
+        _oc_greet = owner_context_block()
+        if _oc_greet:
+            sysp += "\n\n" + _oc_greet
 
         client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
         resp = client.messages.create(
@@ -4695,6 +4801,9 @@ def chat_api():
             _op = owner_profile_context()
             if _op:
                 sysp += "\n\n" + _op
+            _oc = owner_context_block()
+            if _oc:
+                sysp += "\n\n" + _oc
         if active_company != "group":
             sysp += "\n\nYou are currently the board of " + get_company(active_company)["name"] + "."
         if bb: sysp += "\n\nBOARD BRIEFING FOR THIS SESSION:\n"+bb
