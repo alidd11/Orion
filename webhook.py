@@ -2219,13 +2219,14 @@ CHAT_PAGE = """<!DOCTYPE html>
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JARVIS">
 <link rel="manifest" href="/manifest.json">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <title>JARVIS</title>
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@200;300;400&display=swap');
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{width:100%;height:100%;overflow:hidden;background:#0E0F13}
 body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
-#c{position:fixed;top:0;left:0;width:100%;height:100%;z-index:1}
+#c{position:fixed;top:0;left:0;width:100%;height:100%;z-index:1}#orb3d{position:fixed;top:0;left:0;width:100%;height:100%;z-index:2;display:none;pointer-events:none}#orb3d.active{display:block}#c.orb3d-active{opacity:0}
 #header{display:none}
 #logo{display:flex;align-items:center;gap:10px}
 #pulse{width:6px;height:6px;border-radius:50%;background:#3896FF;box-shadow:0 0 8px #3896FF;animation:blink 2s ease-in-out infinite;flex-shrink:0}
@@ -2296,6 +2297,7 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
 <body>
 <audio id="sil" playsinline webkit-playsinline preload="auto" src="data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAAAA=="></audio>
 <canvas id="c"></canvas>
+<canvas id="orb3d"></canvas>
 
 <div id="header">
   <div id="logo">
@@ -2405,6 +2407,8 @@ function setState(name) {
   // reads as purely active - matching standby vs active from the reference.
   var badgeClock = document.getElementById('badge-clock');
   if (badgeClock) badgeClock.style.opacity = (name === 'idle') ? '1' : '0';
+  // Feed the 3D orb (no-op if 3D failed and we're on the 2D fallback).
+  if (typeof OrbEngine !== 'undefined' && OrbEngine.setOrbState) OrbEngine.setOrbState(name);
 }
 
 // ── Geodesic sphere vertices ──────────────────────────────────────────────────
@@ -2713,6 +2717,8 @@ function draw() {
     var avg = sum / orbAnalyserData.length / 255;  // 0..1
     voiceLevel += (avg * 2.2 - voiceLevel) * 0.3;   // smooth, amplified
     voiceLevel = Math.max(0, Math.min(1.4, voiceLevel));
+  // Feed the same live amplitude to the 3D orb.
+  if (typeof OrbEngine !== 'undefined' && OrbEngine.setVoiceLevel) OrbEngine.setVoiceLevel(voiceLevel / 1.4);
   } else {
     voiceLevel += (0 - voiceLevel) * 0.1;
   }
@@ -3450,6 +3456,218 @@ function ensurePushSubscribed() {
     });
   });
 }
+
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 3D ORB ENGINE - self-contained, isolated module.
+// Architecture (per review): its OWN WebGL canvas (#orb3d), consumes ONLY
+// external inputs via setOrbState(state) and setVoiceLevel(level). It does NOT
+// touch the existing 2D canvas logic or its render loop. If WebGL init fails
+// (old device, iOS context loss, no THREE), it stays hidden and the existing
+// 2D orb keeps running as the automatic fallback - nothing breaks.
+// Two performance tiers: richer on desktop, automatically lighter on mobile.
+// ═══════════════════════════════════════════════════════════════════════════
+var OrbEngine = (function () {
+  var api = { ok: false, setOrbState: function(){}, setVoiceLevel: function(){} };
+
+  // Guard: if Three.js didn't load (CDN blocked, offline), bail cleanly to 2D.
+  if (typeof THREE === 'undefined') {
+    console.log('OrbEngine: THREE not available - staying on 2D orb.');
+    return api;
+  }
+
+  var canvas = document.getElementById('orb3d');
+  if (!canvas) return api;
+
+  // ── Device tier: decide richness by capability ──────────────────────────
+  var isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent)
+                 || window.matchMedia('(max-width: 820px)').matches;
+  var TIER = isMobile ? 'mobile' : 'desktop';
+  var PARTICLE_COUNT = (TIER === 'mobile') ? 500 : 1600;
+  var PIXEL_RATIO_CAP = (TIER === 'mobile') ? 1.5 : 2.0;
+
+  // ── Renderer (fail closed to 2D if anything throws) ─────────────────────
+  var renderer, scene, camera;
+  try {
+    renderer = new THREE.WebGLRenderer({
+      canvas: canvas, alpha: true, antialias: (TIER === 'desktop'),
+      powerPreference: 'high-performance'
+    });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, PIXEL_RATIO_CAP));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  } catch (e) {
+    console.log('OrbEngine: WebGL init failed, using 2D fallback.', e);
+    return api;
+  }
+
+  scene = new THREE.Scene();
+  camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
+  camera.position.z = 4.2;
+
+  // ── Shader: internal procedural energy + fresnel glow shell ─────────────
+  // Simplex-ish noise via a compact hash; good enough for a living core and
+  // cheap on mobile. Uniforms are driven entirely by state + voice.
+  var vert = [
+    'varying vec3 vNormal;',
+    'varying vec3 vView;',
+    'varying vec3 vPos;',
+    'void main() {',
+    '  vNormal = normalize(normalMatrix * normal);',
+    '  vec4 mv = modelViewMatrix * vec4(position, 1.0);',
+    '  vView = normalize(-mv.xyz);',
+    '  vPos = position;',
+    '  gl_Position = projectionMatrix * mv;',
+    '}'
+  ].join('\n');
+
+  var frag = [
+    'precision highp float;',
+    'varying vec3 vNormal;',
+    'varying vec3 vView;',
+    'varying vec3 vPos;',
+    'uniform float uTime;',
+    'uniform vec3 uColor;',
+    'uniform float uIntensity;',
+    'uniform float uVoice;',
+    // hash + value noise
+    'float hash(vec3 p){ p=fract(p*0.3183099+0.1); p*=17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }',
+    'float noise(vec3 x){ vec3 i=floor(x); vec3 f=fract(x); f=f*f*(3.0-2.0*f);',
+    '  return mix(mix(mix(hash(i+vec3(0,0,0)),hash(i+vec3(1,0,0)),f.x),',
+    '                 mix(hash(i+vec3(0,1,0)),hash(i+vec3(1,1,0)),f.x),f.y),',
+    '             mix(mix(hash(i+vec3(0,0,1)),hash(i+vec3(1,0,1)),f.x),',
+    '                 mix(hash(i+vec3(0,1,1)),hash(i+vec3(1,1,1)),f.x),f.y),f.z); }',
+    'float fbm(vec3 p){ float v=0.0; float a=0.5; for(int i=0;i<4;i++){ v+=a*noise(p); p*=2.0; a*=0.5; } return v; }',
+    'void main() {',
+    '  float t = uTime * 0.35;',
+    // internal energy: layered noise drifting through the sphere volume
+    '  float energy = fbm(vPos * 2.4 + vec3(t, -t*0.7, t*0.4));',
+    '  energy += 0.5 * fbm(vPos * 5.0 - vec3(t*0.6));',
+    '  energy = pow(energy, 1.6);',
+    // fresnel rim glow
+    '  float fres = pow(1.0 - max(dot(vNormal, vView), 0.0), 2.5);',
+    // voice makes the core surge
+    '  float surge = 1.0 + uVoice * 1.4;',
+    '  vec3 core = uColor * (energy * 1.6 * surge * uIntensity);',
+    '  vec3 rim  = uColor * fres * 1.8;',
+    '  vec3 col = core + rim;',
+    '  float alpha = clamp(energy * 0.9 + fres * 0.9, 0.0, 1.0);',
+    '  gl_FragColor = vec4(col, alpha);',
+    '}'
+  ].join('\n');
+
+  var uniforms = {
+    uTime: { value: 0 },
+    uColor: { value: new THREE.Color(0.22, 0.59, 1.0) },
+    uIntensity: { value: 1.0 },
+    uVoice: { value: 0.0 }
+  };
+
+  var geo = new THREE.SphereGeometry(1.0, (TIER === 'mobile') ? 48 : 96, (TIER === 'mobile') ? 48 : 96);
+  var mat = new THREE.ShaderMaterial({
+    vertexShader: vert, fragmentShader: frag, uniforms: uniforms,
+    transparent: true, blending: THREE.AdditiveBlending, depthWrite: false
+  });
+  var orb = new THREE.Mesh(geo, mat);
+  scene.add(orb);
+
+  // ── Particle halo (instanced points) ────────────────────────────────────
+  var pGeo = new THREE.BufferGeometry();
+  var positions = new Float32Array(PARTICLE_COUNT * 3);
+  var seeds = new Float32Array(PARTICLE_COUNT);
+  for (var i = 0; i < PARTICLE_COUNT; i++) {
+    // distribute on a shell around the orb
+    var th = Math.random() * Math.PI * 2, ph = Math.acos(2 * Math.random() - 1);
+    var rad = 1.35 + Math.random() * 0.5;
+    positions[i*3]   = rad * Math.sin(ph) * Math.cos(th);
+    positions[i*3+1] = rad * Math.sin(ph) * Math.sin(th);
+    positions[i*3+2] = rad * Math.cos(ph);
+    seeds[i] = Math.random();
+  }
+  pGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  var pMat = new THREE.PointsMaterial({
+    size: (TIER === 'mobile') ? 0.03 : 0.025, color: new THREE.Color(0.3, 0.65, 1.0),
+    transparent: true, opacity: 0.7, blending: THREE.AdditiveBlending, depthWrite: false
+  });
+  var particles = new THREE.Points(pGeo, pMat);
+  scene.add(particles);
+
+  // ── State controller: maps orb state -> visual targets ──────────────────
+  var STATE_VISUALS = {
+    idle:       { intensity: 0.7,  scale: 1.0,  spin: 0.12, color: [0.22, 0.59, 1.0] },
+    listening:  { intensity: 1.1,  scale: 1.06, spin: 0.25, color: [0.35, 0.75, 1.0] },
+    processing: { intensity: 1.3,  scale: 1.02, spin: 0.55, color: [0.27, 0.51, 0.9] },
+    thinking:   { intensity: 1.3,  scale: 1.02, spin: 0.55, color: [0.27, 0.51, 0.9] },
+    speaking:   { intensity: 1.5,  scale: 1.08, spin: 0.30, color: [0.27, 0.68, 1.0] },
+    success:    { intensity: 1.2,  scale: 1.05, spin: 0.20, color: [0.43, 0.9,  0.7] },
+    error:      { intensity: 1.2,  scale: 1.0,  spin: 0.15, color: [0.9,  0.35, 0.35] }
+  };
+  var cur = { intensity: 0.7, scale: 1.0, spin: 0.12, color: [0.22,0.59,1.0] };
+  var tgt = STATE_VISUALS.idle;
+  var voice = 0, voiceSmooth = 0;
+
+  api.setOrbState = function (name) {
+    tgt = STATE_VISUALS[name] || STATE_VISUALS.idle;
+  };
+  api.setVoiceLevel = function (level) {
+    voice = Math.max(0, Math.min(1, level || 0));
+  };
+
+  // ── Render loop (its own, independent of the 2D draw loop) ──────────────
+  var clock = new THREE.Clock();
+  function lerp(a, b, f) { return a + (b - a) * f; }
+
+  function render() {
+    var dt = clock.getDelta();
+    uniforms.uTime.value += dt;
+
+    // smooth toward targets
+    cur.intensity = lerp(cur.intensity, tgt.intensity, 0.06);
+    cur.scale     = lerp(cur.scale,     tgt.scale,     0.06);
+    cur.spin      = lerp(cur.spin,      tgt.spin,      0.06);
+    for (var k = 0; k < 3; k++) cur.color[k] = lerp(cur.color[k], tgt.color[k], 0.05);
+    voiceSmooth = lerp(voiceSmooth, voice, 0.2);
+
+    uniforms.uIntensity.value = cur.intensity;
+    uniforms.uColor.value.setRGB(cur.color[0], cur.color[1], cur.color[2]);
+    uniforms.uVoice.value = voiceSmooth;
+
+    var s = cur.scale * (1.0 + voiceSmooth * 0.12);
+    orb.scale.set(s, s, s);
+    orb.rotation.y += cur.spin * dt;
+    orb.rotation.x += cur.spin * 0.3 * dt;
+    particles.rotation.y -= cur.spin * 0.4 * dt;
+    particles.rotation.z += cur.spin * 0.15 * dt;
+    pMat.color.setRGB(cur.color[0], cur.color[1], cur.color[2]);
+
+    renderer.render(scene, camera);
+    requestAnimationFrame(render);
+  }
+
+  function onResize() {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  }
+  window.addEventListener('resize', onResize);
+
+  // WebGL context loss (common on iOS when backgrounded) - fall back to 2D.
+  canvas.addEventListener('webglcontextlost', function (e) {
+    e.preventDefault();
+    console.log('OrbEngine: WebGL context lost - reverting to 2D orb.');
+    canvas.classList.remove('active');
+    var c2d = document.getElementById('c');
+    if (c2d) c2d.classList.remove('orb3d-active');
+  });
+
+  // Success - activate the 3D surface, dim the 2D one behind it.
+  canvas.classList.add('active');
+  var c2d = document.getElementById('c');
+  if (c2d) c2d.classList.add('orb3d-active');
+  api.ok = true;
+  render();
+  console.log('OrbEngine: 3D orb active (' + TIER + ' tier, ' + PARTICLE_COUNT + ' particles).');
+  return api;
+})();
 
 })();
 </script>
