@@ -2493,7 +2493,7 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
     <button id="kb-btn">&#9000;</button>
     <button id="mic" style="display:none"></button>
   </div>
-  <div id="hint">Tap to speak with your board</div>
+  <div id="hint"></div>
 </div>
 
 <script>
