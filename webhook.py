@@ -266,10 +266,20 @@ _missing_env = [v for v in _REQUIRED_ENV if not os.environ.get(v)]
 if _missing_env:
     logger.warning("Missing required environment variables: %s", _missing_env)
 # Also note which optional-but-important integrations are unconfigured (info only).
-_OPTIONAL_IMPORTANT = ["SUPABASE_URL", "SUPABASE_SERVICE_KEY", "ORION_PIN"]
+_OPTIONAL_IMPORTANT = ["SUPABASE_URL", "SUPABASE_SERVICE_KEY"]
 _missing_optional = [v for v in _OPTIONAL_IMPORTANT if not os.environ.get(v)]
 if _missing_optional:
     logger.info("Optional integrations not configured: %s", _missing_optional)
+# SECURITY: ORION_PIN is the owner gate for the entire app. If it is unset,
+# verify_pin() returns True for everyone, which means ANY caller reaching /chat
+# can have the AI take owner-authority actions (including the calendar
+# create/delete shortcut). This is the single most important env var for safety.
+# Warn loudly so an open gate can never be deployed by accident.
+if not os.environ.get("ORION_PIN"):
+    logger.warning(
+        "SECURITY: ORION_PIN is not set. The owner authentication gate is OPEN - "
+        "every request is treated as the owner. Set ORION_PIN in the environment "
+        "before exposing this app to anyone.")
 
 def authority_context(req):
     """
