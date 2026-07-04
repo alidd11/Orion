@@ -481,6 +481,18 @@ def _execute_registered_action(action, payload):
 import contextvars
 _in_authorized_execution = contextvars.ContextVar("_in_authorized_execution", default=False)
 
+# Per-request trace ID: a short UUID set at the start of each request and
+# threaded automatically into every audit log line for that request. Turns
+# "something went wrong" into "here is the exact chain of what happened in this
+# one request" - the first and cheapest step of real observability.
+_request_id = contextvars.ContextVar("_request_id", default="-")
+
+def new_request_id():
+    """Generate and set a fresh request id for the current request context."""
+    rid = _uuid.uuid4().hex[:12]
+    _request_id.set(rid)
+    return rid
+
 class ExecutionBypassError(Exception):
     """Raised when an external mutation is attempted outside execute_action."""
     pass
@@ -505,6 +517,34 @@ def _require_authorized_execution(what):
 # input, along what path. If this gate is bypassed, that is a bug to fix, not a
 # supported path.
 import traceback as _traceback
+
+# Idempotency: remember recently-completed executions so an identical action
+# (same action + same payload) fired twice in quick succession - a double-tap, a
+# network retry, a duplicate approval - does NOT run twice. Keyed by
+# action+input_hash, with a short TTL. This is the guard against double calendar
+# events, double refunds, double pushes.
+_recent_executions = {}
+_IDEMPOTENCY_TTL = 120  # seconds; a repeat within this window is treated as a duplicate
+
+def _idempotency_key(action_name, input_hash):
+    return action_name + ":" + input_hash
+
+def _check_idempotent(action_name, input_hash):
+    """Returns the cached result if this exact action ran very recently, else None."""
+    key = _idempotency_key(action_name, input_hash)
+    rec = _recent_executions.get(key)
+    if rec and (time.time() - rec["ts"]) < _IDEMPOTENCY_TTL:
+        return rec["result"]
+    return None
+
+def _record_execution(action_name, input_hash, result):
+    key = _idempotency_key(action_name, input_hash)
+    _recent_executions[key] = {"ts": time.time(), "result": result}
+    # prune old entries so the dict does not grow unbounded
+    if len(_recent_executions) > 200:
+        cutoff = time.time() - _IDEMPOTENCY_TTL
+        for k in [k for k, v in list(_recent_executions.items()) if v["ts"] < cutoff]:
+            _recent_executions.pop(k, None)
 
 def execute_action(action_name, payload, authority_level, caller="unknown"):
     """
@@ -532,6 +572,14 @@ def execute_action(action_name, payload, authority_level, caller="unknown"):
         log_audit("execution_denied", content=action_name,
                   meta={**fingerprint, "reason": gate["reason"]})
         return {"ok": False, "result": None, "reason": gate["reason"]}
+    # Idempotency guard: if this exact action+payload ran within the TTL window,
+    # return the prior result instead of firing it again. Prevents double
+    # calendar events, double refunds, double pushes from retries or double-taps.
+    _cached = _check_idempotent(action_name, input_hash)
+    if _cached is not None:
+        log_audit("execution_deduplicated", content=action_name,
+                  meta={**fingerprint, "note": "identical action within TTL - not re-run"})
+        return {"ok": True, "result": _cached, "reason": None, "deduplicated": True}
     # Execute through the registered executor (the only place real calls happen).
     # Set the authorized-execution flag ONLY for the duration of this call, so
     # the external-mutation functions will actually run. A reset token ensures
@@ -539,6 +587,7 @@ def execute_action(action_name, payload, authority_level, caller="unknown"):
     _token = _in_authorized_execution.set(True)
     try:
         result = _execute_registered_action(action_name, payload)
+        _record_execution(action_name, input_hash, result)
         log_audit("execution_completed", content=action_name,
                   meta={**fingerprint, "risk": gate["risk"], "result": str(result)[:300]})
         return {"ok": True, "result": result, "reason": None}
@@ -566,6 +615,7 @@ AUDIT_LOG         = []
 def log_audit(event_type, agent=None, content=None, tool=None, meta=None):
     entry = {
         "ts":      datetime.utcnow().isoformat(),
+        "request_id": _request_id.get(),
         "type":    event_type,
         "agent":   agent,
         "content": str(content or "")[:500],
@@ -5044,6 +5094,7 @@ def chat_api():
     if not ANTHROPIC_API_KEY:
         return jsonify({"turns":[{"agent":"orion","text":"API key not set."}]})
     try:
+        new_request_id()  # fresh trace id for this request
         data = request.get_json()
         bh   = data.get("history",[])
         # Classify WHO is speaking - the foundation of the owner->JARVIS->agents
@@ -5884,6 +5935,7 @@ def monitor():
     """
     if not verify_pin(request):
         return jsonify({"error":"auth"}), 401
+    new_request_id()  # fresh trace id for this monitor sweep
     mem_group = load_memory("group")
     results = {}
 
