@@ -2812,19 +2812,22 @@ var AGENTS = [
 // ── Agent panel (Console style) - shows real agent contributions grouped by
 // business, sliding up when the board actually has something to say. JARVIS's
 // own voice stays in the clean orb view; only genuine agent turns come here.
-var AGENT_ROLE = {
-  atlas:'Restaurant Partnerships', relay:'Customer Experience', flux:'Operations & Logistics',
-  prism:'Growth & Brand', scout:'Competitive Intel', nova:'Frontend Eng', forge:'Backend Eng',
-  ledger:'Finance', counsel:'Legal & Compliance', sterling:'Restaurant Success'
-};
-// Which business each agent belongs to. (Eclipse roster shares the visual
-// engine; extend here when Eclipse agents are named.)
-var AGENT_BIZ = {
-  atlas:'DirectOrder', relay:'DirectOrder', flux:'DirectOrder', prism:'DirectOrder',
-  scout:'DirectOrder', nova:'DirectOrder', forge:'DirectOrder', ledger:'DirectOrder',
-  counsel:'DirectOrder', sterling:'DirectOrder'
-};
+// Agent identity in the panel is COMPANY-AWARE: the same id (e.g. "atlas") is a
+// different person depending on the active company - Marcus at DirectOrder,
+// Kojo at Eclipse. So we resolve name, role, and business from the active
+// company at render time using the AGENT_NAMES / ECLIPSE_AGENT_NAMES maps that
+// already exist, rather than a fixed table. This gives Eclipse agents their own
+// correctly-labelled group instead of a generic "Board" bucket.
 var BIZ_ACCENT = { 'DirectOrder':'#4d8dff', 'EclipseRBLX':'#b08cff', 'Board':'#4d8dff' };
+
+function bizForCompany() {
+  return currentCompany === 'eclipse' ? 'EclipseRBLX' : 'DirectOrder';
+}
+function agentRole(id) {
+  var names = namesForCompany();
+  var info = names[id];
+  return info ? info.role : '';
+}
 
 function agentColorHex(id) {
   var a = AGENTS.filter(function(x){return x.id===id;})[0];
@@ -2832,6 +2835,10 @@ function agentColorHex(id) {
   return 'rgb(' + a.color[0] + ',' + a.color[1] + ',' + a.color[2] + ')';
 }
 function agentName(id) {
+  // Company-aware: the real person's name for this id under the active company
+  // (Marcus vs Kojo for "atlas", etc.), falling back to the short agent label.
+  var names = namesForCompany();
+  if (names[id] && names[id].name) return names[id].name;
   var a = AGENTS.filter(function(x){return x.id===id;})[0];
   return a ? a.name : (id ? id.charAt(0).toUpperCase()+id.slice(1) : 'Board');
 }
@@ -2853,7 +2860,7 @@ function renderAgentPanel() {
   // Group agents that have contributed, by business.
   var groups = {};
   Object.keys(agentContributions).forEach(function(id){
-    var biz = AGENT_BIZ[id] || 'Board';
+    var biz = bizForCompany();
     (groups[biz] = groups[biz] || []).push(id);
   });
   var bizOrder = Object.keys(groups);
@@ -2872,7 +2879,7 @@ function renderAgentPanel() {
       html += '<div class="ap-agent"><div class="ap-abar" style="background:'+c+'"></div>' +
               '<div class="ap-arow"><span class="ap-status" style="background:'+c+';box-shadow:0 0 8px '+c+'"></span>' +
               '<span class="ap-nm" style="color:'+c+'">'+agentName(id)+'</span>' +
-              '<span class="ap-rl">'+(AGENT_ROLE[id]||'')+'</span></div>' +
+              '<span class="ap-rl">'+agentRole(id)+'</span></div>' +
               '<div class="ap-wk">'+work+'</div></div>';
     });
     html += '</div>';
