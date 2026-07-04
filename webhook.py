@@ -80,6 +80,57 @@ VAPID_PUBLIC_KEY  = os.environ.get("VAPID_PUBLIC_KEY", "")
 VAPID_PRIVATE_KEY = os.environ.get("VAPID_PRIVATE_KEY", "")
 VAPID_SUBJECT     = os.environ.get("VAPID_SUBJECT", "mailto:owner@example.com")  # a contact per the web push spec
 
+# ── Model Call Seam ──────────────────────────────────────────────────────────
+# ALL model calls go through this one function. Today it uses the Anthropic
+# client directly. The point of the seam: when local/self-hosted inference is
+# introduced later (e.g. vLLM, which exposes an OpenAI-compatible API), only
+# THIS function changes - not the dozen call sites across the app. Provider,
+# base URL, and model routing become a config concern in one place rather than
+# a hunt-and-replace across thousands of lines. This is the single change that
+# turns "move to local inference" from a rewrite into a configuration swap.
+#
+# It is a transparent pass-through: same parameters, same return object as
+# client.messages.create(), so behavior is byte-for-byte identical today.
+
+# Provider selection - defaults to Anthropic. When ready to run locally, set
+# MODEL_PROVIDER=openai_compatible and MODEL_BASE_URL to the vLLM endpoint; the
+# call sites do not change.
+MODEL_PROVIDER = os.environ.get("MODEL_PROVIDER", "anthropic")
+MODEL_BASE_URL = os.environ.get("MODEL_BASE_URL", "")
+
+_anthropic_client = None
+def _get_anthropic_client():
+    global _anthropic_client
+    if _anthropic_client is None:
+        _anthropic_client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+    return _anthropic_client
+
+def call_model(model, max_tokens, messages, system=None, tools=None):
+    """
+    The single seam every model call routes through. Transparent pass-through to
+    the Anthropic client today; the swap point for local/OpenAI-compatible
+    inference tomorrow. Only builds kwargs that are actually provided so the
+    call is identical to the original inline versions.
+    """
+    if MODEL_PROVIDER == "anthropic":
+        client = _get_anthropic_client()
+        kwargs = {"model": model, "max_tokens": max_tokens, "messages": messages}
+        if system is not None:
+            kwargs["system"] = system
+        if tools is not None:
+            kwargs["tools"] = tools
+        return client.messages.create(**kwargs)
+    # Future: OpenAI-compatible / local (vLLM) branch goes here. Left unimplemented
+    # deliberately - added only when local deployment is actually introduced, so
+    # we don't ship an untested code path. Falls back to Anthropic until then.
+    client = _get_anthropic_client()
+    kwargs = {"model": model, "max_tokens": max_tokens, "messages": messages}
+    if system is not None:
+        kwargs["system"] = system
+    if tools is not None:
+        kwargs["tools"] = tools
+    return client.messages.create(**kwargs)
+
 def current_datetime_context():
     """
     Returns a clear, timezone-correct statement of the current date and time
@@ -791,7 +842,6 @@ def learn_from_exchange(user_text, jarvis_text):
     if not ANTHROPIC_API_KEY or not user_text:
         return
     try:
-        client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
         prompt = (
             "You watch a conversation between an owner and their AI chief of staff (JARVIS). "
             "Your ONLY job: decide if this exchange reveals a GENUINE, DURABLE preference about "
@@ -807,7 +857,7 @@ def learn_from_exchange(user_text, jarvis_text):
             "third-person statement starting with a verb (e.g. 'Prefers blunt, direct answers'). "
             "If there is nothing durable worth saving, reply with exactly: NONE"
         )
-        resp = client.messages.create(model="claude-sonnet-4-6", max_tokens=60,
+        resp = call_model(model="claude-sonnet-4-6", max_tokens=60,
             messages=[{"role":"user","content":prompt}])
         out = next((b.text for b in resp.content if hasattr(b,"text")), "").strip()
         if out and out.upper() != "NONE" and len(out) > 6 and len(out) < 200:
@@ -856,7 +906,6 @@ def run_debate(question, context_text="", company="group"):
     than pretending a debate happened.
     """
     company_name = get_company(company)["name"] if company in ("directorder","eclipse") else "the group"
-    claude = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
 
     # STEP 1 - Claude reasons to an initial position
     step1_prompt = ("You are advising on a consequential decision for " + company_name + ". "
@@ -864,7 +913,7 @@ def run_debate(question, context_text="", company="group"):
         + ("Relevant context:\n" + context_text + "\n\n" if context_text else "")
         + "Question: " + question)
     try:
-        r1 = claude.messages.create(model="claude-sonnet-4-6", max_tokens=1000,
+        r1 = call_model(model="claude-sonnet-4-6", max_tokens=1000,
             messages=[{"role":"user","content":step1_prompt}])
         claude_position = next((b.text for b in r1.content if hasattr(b,"text")), "").strip()
     except Exception as e:
@@ -899,7 +948,7 @@ def run_debate(question, context_text="", company="group"):
         "The critique:\n" + gemini_critique + "\n\n"
         "Final synthesis:")
     try:
-        r3 = claude.messages.create(model="claude-sonnet-4-6", max_tokens=1100,
+        r3 = call_model(model="claude-sonnet-4-6", max_tokens=1100,
             messages=[{"role":"user","content":step3_prompt}])
         synthesis = next((b.text for b in r3.content if hasattr(b,"text")), "").strip()
     except Exception as e:
@@ -4722,8 +4771,7 @@ def session_open():
         if _oc_greet:
             sysp += "\n\n" + _oc_greet
 
-        client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
-        resp = client.messages.create(
+        resp = call_model(
             model="claude-sonnet-4-6", max_tokens=300,
             system=make_cached_system(sysp),
             messages=[{"role":"user","content": opening_instruction + " [respond as JSON turns array only]"}],
@@ -5184,7 +5232,6 @@ def chat_api():
             msgs = [summary_msg] + recent
         else:
             msgs = raw_history
-        client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
         sq     = None
         chart_payload = None
 
@@ -5219,7 +5266,7 @@ def chat_api():
 
         # Fail-safe: if the strategic model is unavailable on this key, fall back to Sonnet
         def safe_create(mdl):
-            return client.messages.create(
+            return call_model(
                 model=mdl, max_tokens=2000,
                 system=make_cached_system(sysp, stable=stable_prefix),
                 tools=TOOLS,
@@ -5808,7 +5855,6 @@ def _run_monitor_sweep_for(company_id, company_name):
 
     if ANTHROPIC_API_KEY:
         try:
-            client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
             assess_prompt = (
                 "You are the monitoring system for " + company_name + ". Below is live platform data. "
                 "Identify ONLY genuinely important things the owner should know - declining accounts, "
@@ -5817,7 +5863,7 @@ def _run_monitor_sweep_for(company_id, company_name):
                 "spoken language - no markdown, no bold, no bullet points, this may be read aloud. "
                 "Return 1-3 short findings max, each one sentence.\n\nDATA:\n" + json.dumps(data)[:3000]
             )
-            resp = client.messages.create(
+            resp = call_model(
                 model="claude-sonnet-4-6", max_tokens=400,
                 messages=[{"role":"user","content":assess_prompt}],
             )
