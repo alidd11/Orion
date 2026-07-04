@@ -4245,6 +4245,18 @@ def confirm_calendar_delete(draft_id):
 # events. Deliberately NOT persisted to Supabase - these are meant to be
 # confirmed or discarded within the same conversation, not survive a restart.
 PENDING_CALENDAR_DRAFTS = {}
+
+# Short-lived, one-time-use CSRF state tokens for the Google OAuth flow (see
+# auth_google_start / auth_google_callback). Same in-memory pattern as the
+# calendar drafts - this only needs to survive the few minutes between the owner
+# clicking "connect" and Google redirecting back, not a restart.
+_OAUTH_STATE_STORE = {}
+_OAUTH_STATE_TTL = 600  # 10 minutes
+
+def _prune_oauth_states():
+    now = time.time()
+    for k in [k for k, ts in list(_OAUTH_STATE_STORE.items()) if now - ts > _OAUTH_STATE_TTL]:
+        del _OAUTH_STATE_STORE[k]
 PENDING_CALENDAR_DELETES = {}
 
 def get_stripe_balance():
@@ -5612,6 +5624,16 @@ def auth_google_start():
     if not (GOOGLE_CLIENT_ID and GOOGLE_REDIRECT_URI):
         return "Google Calendar is not configured yet - GOOGLE_CLIENT_ID and GOOGLE_REDIRECT_URI need to be set.", 500
     from urllib.parse import urlencode
+    import secrets as _secrets
+    # CSRF protection: issue a one-time, short-lived state token and require the
+    # callback to echo it back. Without this, an attacker could start their own
+    # OAuth flow and trick the owner into visiting the callback with the
+    # ATTACKER's authorization code, silently linking the attacker's Google
+    # account instead of the owner's. No Flask session infra exists here, so the
+    # state is tracked server-side in-memory (same pattern as calendar drafts).
+    _prune_oauth_states()
+    state = _secrets.token_urlsafe(24)
+    _OAUTH_STATE_STORE[state] = time.time()
     params = {
         "client_id": GOOGLE_CLIENT_ID,
         "redirect_uri": GOOGLE_REDIRECT_URI,
@@ -5619,6 +5641,7 @@ def auth_google_start():
         "scope": GOOGLE_CALENDAR_SCOPE,
         "access_type": "offline",     # REQUIRED to receive a refresh_token, not just a short-lived access token
         "prompt": "consent",          # forces Google to re-issue a refresh_token even on repeat connects
+        "state": state,
     }
     return redirect("https://accounts.google.com/o/oauth2/v2/auth?" + urlencode(params))
 
@@ -5627,10 +5650,18 @@ def auth_google_callback():
     """Google redirects here after the owner approves access."""
     code = request.args.get("code")
     error = request.args.get("error")
+    state = request.args.get("state", "")
     if error:
         return "Google Calendar connection failed: " + error, 400
     if not code:
         return "No authorization code received.", 400
+    # CSRF check: the state must match a token we actually issued and haven't
+    # used yet. This is what stops a code from a different Google account being
+    # silently accepted as if it were the owner's.
+    _prune_oauth_states()
+    if not state or state not in _OAUTH_STATE_STORE:
+        return "This authorization link is invalid or has expired - start again from /auth/google.", 400
+    del _OAUTH_STATE_STORE[state]  # one-time use
     try:
         r = requests.post("https://oauth2.googleapis.com/token", data={
             "code": code, "client_id": GOOGLE_CLIENT_ID, "client_secret": GOOGLE_CLIENT_SECRET,
