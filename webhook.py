@@ -1521,6 +1521,69 @@ def forget_fact(mem, description):
         mem["facts"] = kept
     return removed
 
+def consolidate_memory(mem, max_age_days=45, max_facts=40):
+    """
+    Periodic consolidation pass - the scheduled complement to upsert_fact's
+    write-time dedup. Three jobs the research names as essential for memory that
+    stays healthy over time rather than degrading:
+      1. MERGE: collapse facts that share a subject key but slipped through as
+         separate entries (keep the newest, highest-scored version).
+      2. AGE OUT: drop facts older than max_age_days UNLESS they are high-value
+         (a committed decision, a target) - stale low-value facts are noise.
+      3. CAP: keep the store bounded by score+recency.
+    Returns a small summary of what changed. Safe to call often; it is cheap and
+    idempotent (running it twice in a row changes nothing the second time).
+    """
+    facts = mem.get("facts", [])
+    if not facts:
+        return {"merged": 0, "aged_out": 0, "kept": 0}
+    now = datetime.utcnow()
+
+    # 1. MERGE by subject key - keep the best single fact per subject.
+    by_key = {}
+    keyless = []
+    for f in facts:
+        k = f.get("subject_key") or _fact_subject_key(f.get("fact", ""))
+        if not k:
+            keyless.append(f)
+            continue
+        prev = by_key.get(k)
+        if prev is None:
+            by_key[k] = f
+        else:
+            # keep the newer one; carry the higher score forward
+            newer = f if f.get("ts", "") >= prev.get("ts", "") else prev
+            older = prev if newer is f else f
+            newer["score"] = max(newer.get("score", 1), older.get("score", 1))
+            by_key[k] = newer
+    merged_facts = list(by_key.values()) + keyless
+    merged_count = len(facts) - len(merged_facts)
+
+    # 2. AGE OUT stale, low-value facts.
+    def is_high_value(f):
+        return f.get("score", 1) >= 4 or any(
+            w in f.get("fact", "").lower()
+            for w in ["decided", "agreed", "committed", "target", "launch", "signed", "deadline"])
+    kept = []
+    aged = 0
+    for f in merged_facts:
+        ts = f.get("ts", "")
+        try:
+            age_days = (now - datetime.fromisoformat(ts)).total_seconds() / 86400
+        except Exception:
+            age_days = 0
+        if age_days > max_age_days and not is_high_value(f):
+            aged += 1
+            continue
+        kept.append(f)
+
+    # 3. CAP by score then recency.
+    kept.sort(key=lambda f: (f.get("score", 1), f.get("ts", "")), reverse=True)
+    kept = kept[:max_facts]
+
+    mem["facts"] = kept
+    return {"merged": merged_count, "aged_out": aged, "kept": len(kept)}
+
 def _dedup_append(timeline, ts, sc, context, cap):
     """Shared helper: skip near-identical consecutive entries, cap the timeline length."""
     if not timeline or timeline[-1]["note"][:60] != context[:60]:
@@ -5117,6 +5180,12 @@ def chat_api():
         active_company, company_switched = resolve_company(last_user_text_early, current_company)
         mem  = load_memory(None if active_company=="directorder" else active_company)
         mem["session_count"] = mem.get("session_count",0)+1
+        # Periodic memory consolidation - every 5th session, merge duplicate facts
+        # and age out stale ones so memory stays healthy rather than accumulating.
+        if mem.get("session_count", 0) % 5 == 0:
+            _consol = consolidate_memory(mem)
+            if _consol.get("merged") or _consol.get("aged_out"):
+                log_audit("memory_consolidated", content=str(_consol))
         # Rate limiting
         client_ip = request.headers.get("X-Forwarded-For", request.remote_addr or "unknown").split(",")[0].strip()
         if not check_rate_limit(client_ip):
