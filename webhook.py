@@ -2540,7 +2540,7 @@ CHAT_PAGE = """<!DOCTYPE html>
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{width:100%;height:100%;overflow:hidden;background:#0E0F13}
 body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
-#c{position:fixed;top:0;left:0;width:100%;height:100%;z-index:1}#orb-tap{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:260px;height:260px;border-radius:50%;z-index:12;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation;background:rgba(0,0,0,0.001)}#agent-panel{position:fixed;left:0;right:0;bottom:0;height:68vh;z-index:11;background:linear-gradient(180deg,rgba(16,22,34,.98),rgba(10,14,22,.98));backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);border-top:1px solid rgba(90,140,220,.25);border-radius:22px 22px 0 0;box-shadow:0 -20px 60px rgba(0,0,0,.55),0 0 40px rgba(56,150,255,.08) inset;transform:translateY(101%);transition:transform .5s cubic-bezier(0.16,1,0.3,1);display:flex;flex-direction:column;pointer-events:none}#agent-panel.up{pointer-events:auto}#agent-panel.up{transform:translateY(0)}#ap-handle{width:100%;height:34px;flex-shrink:0;cursor:pointer;position:relative}#ap-handle::before{content:"";position:absolute;top:12px;left:50%;transform:translateX(-50%);width:44px;height:4px;border-radius:2px;background:rgba(90,140,220,.5)}#ap-title{text-align:center;font-size:10px;letter-spacing:.24em;font-family:ui-monospace,monospace;color:rgba(120,160,220,.55);padding:2px 0 14px;flex-shrink:0}#ap-scroll{overflow-y:auto;padding:0 15px 28px;-webkit-overflow-scrolling:touch}.ap-biz{margin-bottom:24px}.ap-head{display:flex;align-items:center;gap:10px;padding:0 0 12px}.ap-glyph{width:26px;height:26px;border-radius:7px;display:grid;place-items:center;font-size:12px;font-weight:700;font-family:ui-monospace,monospace}.ap-btitle{font-size:13px;font-weight:600;letter-spacing:.03em;color:#e6f1ff}.ap-bsub{font-size:9.5px;font-family:ui-monospace,monospace;color:rgba(120,160,220,.4);margin-left:auto;letter-spacing:.12em}.ap-agent{position:relative;background:linear-gradient(180deg,rgba(20,28,44,.7),rgba(14,20,32,.7));border:1px solid rgba(90,140,220,.14);border-radius:10px;padding:12px 14px;margin-bottom:8px;overflow:hidden}.ap-abar{position:absolute;left:0;top:0;bottom:0;width:2px}.ap-arow{display:flex;align-items:center;gap:8px;margin-bottom:6px}.ap-status{width:6px;height:6px;border-radius:50%}.ap-nm{font-size:12.5px;font-weight:600;font-family:ui-monospace,monospace;letter-spacing:.02em}.ap-rl{font-size:9px;text-transform:uppercase;letter-spacing:.13em;color:rgba(140,175,225,.5);margin-left:auto}.ap-wk{font-size:12.5px;line-height:1.55;font-weight:300;color:#aec2dd}.ap-idle{font-size:11px;color:rgba(140,175,225,.3);font-family:ui-monospace,monospace}
+#c{position:fixed;top:0;left:0;width:100%;height:100%;z-index:1}#orb-tap{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:260px;height:260px;border-radius:50%;z-index:12;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation;background:rgba(0,0,0,0.001)}#agent-panel{position:fixed;left:0;right:0;bottom:0;height:78vh;z-index:11;background:rgba(28,28,30,0.72);-webkit-backdrop-filter:saturate(180%) blur(30px);backdrop-filter:saturate(180%) blur(30px);border-top-left-radius:20px;border-top-right-radius:20px;box-shadow:0 -0.5px 0 rgba(255,255,255,0.10);padding-bottom:env(safe-area-inset-bottom,0px);transform:translateY(101%);transition:transform .5s cubic-bezier(0.16,1,0.3,1);display:flex;flex-direction:column;pointer-events:none}#agent-panel.up{pointer-events:auto}#agent-panel.up{transform:translateY(0)}#ap-handle{width:100%;height:34px;flex-shrink:0;cursor:pointer;position:relative}#ap-handle::before{content:"";position:absolute;top:10px;left:50%;transform:translateX(-50%);width:36px;height:5px;border-radius:3px;background:rgba(235,235,245,0.30)}#ap-title{text-align:center;font-size:15px;font-weight:600;letter-spacing:-0.01em;font-family:-apple-system,BlinkMacSystemFont,system-ui,sans-serif;color:#fff;padding:2px 0 14px;flex-shrink:0}#ap-scroll{overflow-y:auto;padding:0 16px 20px;-webkit-overflow-scrolling:touch;font-family:-apple-system,BlinkMacSystemFont,system-ui,sans-serif}.ap-biz{margin-bottom:26px}.ap-head{display:flex;align-items:center;gap:8px;padding:0 4px 8px}.ap-glyph{display:none}.ap-btitle{font-size:13px;font-weight:600;letter-spacing:-0.01em}.ap-bsub{font-size:13px;color:rgba(235,235,245,0.30);margin-left:auto;font-variant-numeric:tabular-nums}.ap-card{background:rgba(118,118,128,0.16);border-radius:14px;overflow:hidden}.ap-agent{position:relative;display:flex;align-items:flex-start;gap:11px;padding:12px 14px}.ap-agent + .ap-agent::before{content:"";position:absolute;top:0;left:14px;right:0;height:0.5px;background:rgba(84,84,88,0.34)}.ap-abar{display:none}.ap-arow{display:flex;align-items:baseline;gap:8px;margin-bottom:2px}.ap-status{width:9px;height:9px;border-radius:50%;margin-top:5px;flex-shrink:0;align-self:flex-start}.ap-nm{font-size:15px;font-weight:590;letter-spacing:-0.01em;color:#fff}.ap-rl{font-size:13px;color:rgba(235,235,245,0.30);margin-left:auto;flex-shrink:0}.ap-wk{font-size:14px;line-height:1.4;color:rgba(235,235,245,0.60);letter-spacing:-0.006em}.ap-idle{font-size:14px;color:rgba(235,235,245,0.30)}
 #header{display:none}
 #logo{display:flex;align-items:center;gap:10px}
 #pulse{width:6px;height:6px;border-radius:50%;background:#3896FF;box-shadow:0 0 8px #3896FF;animation:blink 2s ease-in-out infinite;flex-shrink:0}
@@ -2615,7 +2615,7 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
 
 <div id="agent-panel">
   <div id="ap-handle"></div>
-  <div id="ap-title">BOARD ACTIVITY</div>
+  <div id="ap-title">Board Activity</div>
   <div id="ap-scroll"></div>
 </div>
 
@@ -2870,19 +2870,20 @@ function renderAgentPanel() {
   bizOrder.forEach(function(biz){
     var accent = BIZ_ACCENT[biz] || '#4d8dff';
     html += '<div class="ap-biz"><div class="ap-head">' +
-            '<div class="ap-glyph" style="background:'+accent+'22;color:'+accent+'">'+biz.charAt(0)+'</div>' +
-            '<div class="ap-btitle">'+biz+'</div>' +
-            '<div class="ap-bsub">'+groups[biz].length+' ACTIVE</div></div>';
+            '<div class="ap-btitle" style="color:'+accent+'">'+biz+'</div>' +
+            '<div class="ap-bsub">'+groups[biz].length+' active</div></div>' +
+            '<div class="ap-card">';
     groups[biz].forEach(function(id){
       var c = agentColorHex(id);
       var work = agentContributions[id];
-      html += '<div class="ap-agent"><div class="ap-abar" style="background:'+c+'"></div>' +
-              '<div class="ap-arow"><span class="ap-status" style="background:'+c+';box-shadow:0 0 8px '+c+'"></span>' +
-              '<span class="ap-nm" style="color:'+c+'">'+agentName(id)+'</span>' +
+      html += '<div class="ap-agent">' +
+              '<span class="ap-status" style="background:'+c+'"></span>' +
+              '<div style="flex:1;min-width:0">' +
+              '<div class="ap-arow"><span class="ap-nm">'+agentName(id)+'</span>' +
               '<span class="ap-rl">'+agentRole(id)+'</span></div>' +
-              '<div class="ap-wk">'+work+'</div></div>';
+              '<div class="ap-wk">'+work+'</div></div></div>';
     });
-    html += '</div>';
+    html += '</div></div>';
   });
   scroll.innerHTML = html;
 }
