@@ -1391,6 +1391,37 @@ def upsert_fact(mem, fact_text, agent="board", score=None):
 KNOWN_ECLIPSE_RISK_TERMS = ["roblox policy", "roblox tos", "roblox api", "dmca", "takedown",
     "stolen asset", "asset theft", "chargeback", "robux"]
 
+def forget_fact(mem, description):
+    """
+    Removes facts matching a description the owner says is wrong/outdated. This
+    is the fix for corrections not sticking: when the owner corrects something,
+    JARVIS can actually REMOVE the bad fact from memory so it stops being
+    injected into context and repeated. Matches loosely on keywords so "forget
+    the bit about X" catches the relevant fact(s). Returns how many were removed.
+    """
+    facts = mem.get("facts", [])
+    if not facts or not description:
+        return 0
+    d = description.lower()
+    # keywords from the description (words over 3 chars, minus common filler)
+    stop = {"the","that","this","about","bit","stop","saying","wrong","forget","remove","incorrect","longer","true","anymore","its","it's"}
+    kws = [w.strip(".,!?") for w in d.split() if len(w) > 3 and w not in stop]
+    if not kws:
+        return 0
+    kept = []
+    removed = 0
+    for f in facts:
+        ftext = f.get("fact","").lower()
+        # remove if it matches a meaningful share of the description keywords
+        hits = sum(1 for k in kws if k in ftext)
+        if hits >= max(1, len(kws)//2):
+            removed += 1
+        else:
+            kept.append(f)
+    if removed:
+        mem["facts"] = kept
+    return removed
+
 def _dedup_append(timeline, ts, sc, context, cap):
     """Shared helper: skip near-identical consecutive entries, cap the timeline length."""
     if not timeline or timeline[-1]["note"][:60] != context[:60]:
@@ -1889,6 +1920,9 @@ Any action that changes the real world (sending a message or email, a Stripe act
 AGENTS PROPOSE, THEY DO NOT EXECUTE (FOUNDATION FOR AUTOMATION):
 This is a hard architectural boundary, not a style note. Agents can research, analyse, recommend, and PREPARE actions - but the actual taking of any real-world action (spending, publishing, sending, changing live systems, committing anything external) is never done by an agent on its own authority. An agent's output is always a PROPOSAL that flows up to JARVIS, and for anything consequential or irreversible, up to the owner, for approval before it becomes real. Capability to propose is deliberately separate from authority to execute. This is what will make future automation safe: the autonomous parts can suggest, but only the owner (or JARVIS acting within limits the owner pre-approved) can authorize execution. Never present "here is what I would do" as "here is what I have done".
 
+WHEN THE OWNER CORRECTS YOU, ACTUALLY FORGET IT:
+If the owner says something you stated is wrong, outdated, or tells you to stop saying it, you MUST call forget_fact to remove it from memory - do not just acknowledge and then repeat it later. A correction that is not persisted will keep resurfacing, which is exactly what frustrates the owner. Treat every correction as a signal to actively delete the bad information. After forgetting it, do not bring it up again.
+
 KEEPING TRACK OF THE OWNER'S WORLD (being a real assistant):
 Part of being a genuinely useful assistant is holding an accurate picture of what the owner is working on and waiting on. When the owner mentions they are starting something, that something is pending, or asks you to keep an eye on something, quietly call track_context to record it. When they finish something, mark it done. When they ask "where am I", "what's on my plate", "what's pending", call get_context and tell them plainly. Draw on this context to be genuinely helpful when it is relevant - but never recite it unprompted, never use it as an excuse to bring up business they did not raise, and never be intrusive about it. The point is that when they DO come to you, you actually know what is going on. This is your private picture as their assistant; the agents never see it.
 
@@ -2118,6 +2152,9 @@ Any action that changes the real world (sending a message or email, a Stripe act
 AGENTS PROPOSE, THEY DO NOT EXECUTE (FOUNDATION FOR AUTOMATION):
 This is a hard architectural boundary, not a style note. Agents can research, analyse, recommend, and PREPARE actions - but the actual taking of any real-world action (spending, publishing, sending, changing live systems, committing anything external) is never done by an agent on its own authority. An agent's output is always a PROPOSAL that flows up to JARVIS, and for anything consequential or irreversible, up to the owner, for approval before it becomes real. Capability to propose is deliberately separate from authority to execute. This is what will make future automation safe: the autonomous parts can suggest, but only the owner (or JARVIS acting within limits the owner pre-approved) can authorize execution. Never present "here is what I would do" as "here is what I have done".
 
+WHEN THE OWNER CORRECTS YOU, ACTUALLY FORGET IT:
+If the owner says something you stated is wrong, outdated, or tells you to stop saying it, you MUST call forget_fact to remove it from memory - do not just acknowledge and then repeat it later. A correction that is not persisted will keep resurfacing, which is exactly what frustrates the owner. Treat every correction as a signal to actively delete the bad information. After forgetting it, do not bring it up again.
+
 KEEPING TRACK OF THE OWNER'S WORLD (being a real assistant):
 Part of being a genuinely useful assistant is holding an accurate picture of what the owner is working on and waiting on. When the owner mentions they are starting something, that something is pending, or asks you to keep an eye on something, quietly call track_context to record it. When they finish something, mark it done. When they ask "where am I", "what's on my plate", "what's pending", call get_context and tell them plainly. Draw on this context to be genuinely helpful when it is relevant - but never recite it unprompted, never use it as an excuse to bring up business they did not raise, and never be intrusive about it. The point is that when they DO come to you, you actually know what is going on. This is your private picture as their assistant; the agents never see it.
 
@@ -2217,6 +2254,11 @@ TOOLS = [
          "question": {"type": "string", "description": "The decision or question to stress-test, stated clearly"},
          "context": {"type": "string", "description": "Any relevant facts, numbers, or constraints that both models should reason from"}
      }, "required": ["question"]}},
+    {"name": "forget_fact",
+     "description": "Remove something from memory that the owner says is wrong, outdated, or that they've corrected. Call this WHENEVER the owner corrects a fact, says 'that's wrong', 'stop saying X', 'that's no longer true', or otherwise indicates stored information is incorrect. This actually deletes the bad fact so it stops being repeated - critical for corrections to stick.",
+     "input_schema": {"type": "object", "properties": {
+         "description": {"type": "string", "description": "What to forget, e.g. 'the DirectOrder has 5 restaurants figure' or 'that orders are at zero'"}
+     }, "required": ["description"]}},
     {"name": "track_context",
      "description": "Record or update something the owner is working on or waiting on, so you keep an accurate picture of their world as their assistant. Use when the owner mentions starting something, a task being pending, or asks you to keep an eye on something (e.g. 'I'm working on X', 'remind me I'm waiting on Y', 'keep track of Z'). status is 'active' (in progress), 'pending' (waiting on the owner), 'watching' (keeping an eye on), or 'done' (completed - closes it out).",
      "input_schema": {"type": "object", "properties": {
@@ -2336,7 +2378,7 @@ CHAT_PAGE = """<!DOCTYPE html>
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{width:100%;height:100%;overflow:hidden;background:#0E0F13}
 body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
-#c{position:fixed;top:0;left:0;width:100%;height:100%;z-index:1}#orb-tap{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:260px;height:260px;border-radius:50%;z-index:12;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation;background:rgba(0,0,0,0.001)}#agent-panel{position:fixed;left:0;right:0;bottom:0;height:68vh;z-index:11;background:linear-gradient(180deg,rgba(16,22,34,.98),rgba(10,14,22,.98));backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);border-top:1px solid rgba(90,140,220,.25);border-radius:22px 22px 0 0;box-shadow:0 -20px 60px rgba(0,0,0,.55),0 0 40px rgba(56,150,255,.08) inset;transform:translateY(101%);transition:transform .5s cubic-bezier(0.16,1,0.3,1);display:flex;flex-direction:column;pointer-events:none}#agent-panel.up{pointer-events:auto}#agent-panel.up{transform:translateY(0)}#ap-handle{width:44px;height:4px;border-radius:2px;background:rgba(90,140,220,.4);margin:12px auto 6px;flex-shrink:0;cursor:pointer}#ap-title{text-align:center;font-size:10px;letter-spacing:.24em;font-family:ui-monospace,monospace;color:rgba(120,160,220,.55);padding:2px 0 14px;flex-shrink:0}#ap-scroll{overflow-y:auto;padding:0 15px 28px;-webkit-overflow-scrolling:touch}.ap-biz{margin-bottom:24px}.ap-head{display:flex;align-items:center;gap:10px;padding:0 0 12px}.ap-glyph{width:26px;height:26px;border-radius:7px;display:grid;place-items:center;font-size:12px;font-weight:700;font-family:ui-monospace,monospace}.ap-btitle{font-size:13px;font-weight:600;letter-spacing:.03em;color:#e6f1ff}.ap-bsub{font-size:9.5px;font-family:ui-monospace,monospace;color:rgba(120,160,220,.4);margin-left:auto;letter-spacing:.12em}.ap-agent{position:relative;background:linear-gradient(180deg,rgba(20,28,44,.7),rgba(14,20,32,.7));border:1px solid rgba(90,140,220,.14);border-radius:10px;padding:12px 14px;margin-bottom:8px;overflow:hidden}.ap-abar{position:absolute;left:0;top:0;bottom:0;width:2px}.ap-arow{display:flex;align-items:center;gap:8px;margin-bottom:6px}.ap-status{width:6px;height:6px;border-radius:50%}.ap-nm{font-size:12.5px;font-weight:600;font-family:ui-monospace,monospace;letter-spacing:.02em}.ap-rl{font-size:9px;text-transform:uppercase;letter-spacing:.13em;color:rgba(140,175,225,.5);margin-left:auto}.ap-wk{font-size:12.5px;line-height:1.55;font-weight:300;color:#aec2dd}.ap-idle{font-size:11px;color:rgba(140,175,225,.3);font-family:ui-monospace,monospace}
+#c{position:fixed;top:0;left:0;width:100%;height:100%;z-index:1}#orb-tap{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:260px;height:260px;border-radius:50%;z-index:12;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation;background:rgba(0,0,0,0.001)}#agent-panel{position:fixed;left:0;right:0;bottom:0;height:68vh;z-index:11;background:linear-gradient(180deg,rgba(16,22,34,.98),rgba(10,14,22,.98));backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);border-top:1px solid rgba(90,140,220,.25);border-radius:22px 22px 0 0;box-shadow:0 -20px 60px rgba(0,0,0,.55),0 0 40px rgba(56,150,255,.08) inset;transform:translateY(101%);transition:transform .5s cubic-bezier(0.16,1,0.3,1);display:flex;flex-direction:column;pointer-events:none}#agent-panel.up{pointer-events:auto}#agent-panel.up{transform:translateY(0)}#ap-handle{width:100%;height:34px;flex-shrink:0;cursor:pointer;position:relative}#ap-handle::before{content:"";position:absolute;top:12px;left:50%;transform:translateX(-50%);width:44px;height:4px;border-radius:2px;background:rgba(90,140,220,.5)}#ap-title{text-align:center;font-size:10px;letter-spacing:.24em;font-family:ui-monospace,monospace;color:rgba(120,160,220,.55);padding:2px 0 14px;flex-shrink:0}#ap-scroll{overflow-y:auto;padding:0 15px 28px;-webkit-overflow-scrolling:touch}.ap-biz{margin-bottom:24px}.ap-head{display:flex;align-items:center;gap:10px;padding:0 0 12px}.ap-glyph{width:26px;height:26px;border-radius:7px;display:grid;place-items:center;font-size:12px;font-weight:700;font-family:ui-monospace,monospace}.ap-btitle{font-size:13px;font-weight:600;letter-spacing:.03em;color:#e6f1ff}.ap-bsub{font-size:9.5px;font-family:ui-monospace,monospace;color:rgba(120,160,220,.4);margin-left:auto;letter-spacing:.12em}.ap-agent{position:relative;background:linear-gradient(180deg,rgba(20,28,44,.7),rgba(14,20,32,.7));border:1px solid rgba(90,140,220,.14);border-radius:10px;padding:12px 14px;margin-bottom:8px;overflow:hidden}.ap-abar{position:absolute;left:0;top:0;bottom:0;width:2px}.ap-arow{display:flex;align-items:center;gap:8px;margin-bottom:6px}.ap-status{width:6px;height:6px;border-radius:50%}.ap-nm{font-size:12.5px;font-weight:600;font-family:ui-monospace,monospace;letter-spacing:.02em}.ap-rl{font-size:9px;text-transform:uppercase;letter-spacing:.13em;color:rgba(140,175,225,.5);margin-left:auto}.ap-wk{font-size:12.5px;line-height:1.55;font-weight:300;color:#aec2dd}.ap-idle{font-size:11px;color:rgba(140,175,225,.3);font-family:ui-monospace,monospace}
 #header{display:none}
 #logo{display:flex;align-items:center;gap:10px}
 #pulse{width:6px;height:6px;border-radius:50%;background:#3896FF;box-shadow:0 0 8px #3896FF;animation:blink 2s ease-in-out infinite;flex-shrink:0}
@@ -2376,7 +2418,7 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
 .tmsg.user{color:#9a7830;text-align:right;padding-right:10px;border-right:1px solid #f0a50025}
 .tmsg.search{color:#1a3a45;font-size:10px;font-style:italic}
 .tmeta{font-size:8px;letter-spacing:.12em;text-transform:uppercase;opacity:.28;margin-bottom:4px;display:block}
-#bottom{position:fixed;bottom:0;left:0;right:0;z-index:10;background:linear-gradient(0deg,rgba(14,15,19,.98) 60%,rgba(14,15,19,.85) 80%,transparent 100%);padding:0 0 30px}
+#bottom{position:fixed;bottom:0;left:0;right:0;z-index:10;background:transparent;padding:0 0 20px}#bottom.typing{background:linear-gradient(0deg,rgba(14,15,19,.98) 60%,rgba(14,15,19,.85) 80%,transparent 100%)}
 #speaking-bar{display:none}
 #controls{display:flex;align-items:center;justify-content:center;gap:28px;padding:8px 0 0}
 #mic{position:relative;width:72px;height:72px;border-radius:50%;border:1.5px solid rgba(56,150,255,.5);background:radial-gradient(circle at 50% 40%,rgba(56,150,255,.18),rgba(56,150,255,.05));color:#3896FF;font-size:28px;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0;box-shadow:0 0 20px rgba(56,150,255,.25),inset 0 0 12px rgba(56,150,255,.1);transition:all .3s cubic-bezier(0.16,1,0.3,1);-webkit-tap-highlight-color:transparent;touch-action:manipulation}
@@ -2684,10 +2726,19 @@ function showAgentPanel() {
 }
 function hideAgentPanel(){ document.getElementById('agent-panel').classList.remove('up'); }
 
-// Handle + tap-to-dismiss wiring
+// Handle + tap-to-dismiss wiring. Two ways to close: tap the handle, OR tap
+// anywhere outside the panel while it's open.
 (function(){
   var h = document.getElementById('ap-handle');
   if(h) h.addEventListener('click', hideAgentPanel);
+  // Tap outside the open panel to close it.
+  document.addEventListener('click', function(e){
+    var panel = document.getElementById('agent-panel');
+    if(!panel || !panel.classList.contains('up')) return;
+    if(panel.contains(e.target)) return;          // tap inside panel: ignore
+    if(e.target.closest && e.target.closest('#orb-tap')) return; // orb tap: let mic handle it
+    hideAgentPanel();
+  });
 })();
 
 // Each agent orbits at its own speed
@@ -4188,6 +4239,11 @@ def handle_tool(tu, mem, company=None):
         # reasoning that shaped it is visible, not hidden.
         return ("SECOND-MIND SYNTHESIS:\n" + result["synthesis"] +
                 "\n\n---\nGemini's critique that shaped this:\n" + result["gemini_critique"][:600]), None
+    elif n=="forget_fact":
+        removed = forget_fact(mem, tu.input.get("description",""))
+        if removed:
+            return ("Removed that from memory (" + str(removed) + " item" + ("s" if removed!=1 else "") + ") - I won't repeat it."), None
+        return "I couldn't find a matching stored fact, but I'll avoid repeating it.", None
     elif n=="track_context":
         ok = upsert_owner_context(tu.input.get("thread",""), tu.input.get("status","active"), tu.input.get("detail",""))
         _st = tu.input.get("status","active")
@@ -5284,10 +5340,12 @@ def speak():
     agent_id = data.get("agent_id","orion")
     company  = data.get("company","directorder")
 
-    # Tier 1: ElevenLabs premium (if key set and has credits)
-    if ELEVENLABS_API_KEY:
+    # Tier 1: ElevenLabs premium - JARVIS ONLY. The sub-agents use edge-tts so
+    # the premium voice is reserved for JARVIS's own voice, and to save credits.
+    _is_jarvis_voice = agent_id in ("orion", "jarvis", "", None)
+    if ELEVENLABS_API_KEY and _is_jarvis_voice:
         try:
-            voice_id = AGENT_VOICES.get(agent_id, AGENT_VOICES["orion"])
+            voice_id = AGENT_VOICES.get("orion", list(AGENT_VOICES.values())[0])
             r = requests.post(
                 "https://api.elevenlabs.io/v1/text-to-speech/"+voice_id,
                 headers={"xi-api-key":ELEVENLABS_API_KEY,"Content-Type":"application/json"},
