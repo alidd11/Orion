@@ -4503,9 +4503,9 @@ def handle_tool(tu, mem, company=None):
         # include channel list (id + name) so the model can use ids for message reads
         if chans:
             summary += " Channels: " + ", ".join(
-                (c.get("name","?") + " [" + str(c.get("id","")) + "]") for c in chans[:40])
+                (c.get("name","?") + " [" + str(c.get("id","")) + "]") for c in chans[:200])
         if roles:
-            summary += " Roles: " + ", ".join(rl.get("name","?") for rl in roles[:40])
+            summary += " Roles: " + ", ".join(rl.get("name","?") for rl in roles[:200])
         return summary, None
     elif n=="discord_member":
         r = _discord_admin_call("/api/member", {"query": tu.input.get("query","")})
