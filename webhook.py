@@ -258,6 +258,45 @@ AUTHORITY_UNTRUSTED = "untrusted"
 # impersonating the owner. Keeps the two authority levels genuinely separate.
 ORION_TRIGGER_SECRET = os.environ.get("ORION_TRIGGER_SECRET", "")
 
+# ── Discord Admin Bot client ─────────────────────────────────────────────────
+# JARVIS reads the Discord server through the standalone read-only admin bot
+# (a separate service). Calls are signed with DISCORD_ADMIN_SECRET using the
+# SAME t=<ts>,v1=<hmac> scheme the bot verifies. Read-only today: these tools
+# only READ Discord state. Any future control actions must go through the
+# proposal -> approval -> execute_action pipeline, never here.
+DISCORD_ADMIN_URL = os.environ.get("DISCORD_ADMIN_URL", "").rstrip("/")
+DISCORD_ADMIN_SECRET = os.environ.get("DISCORD_ADMIN_SECRET", "")
+
+def _discord_admin_call(path, payload=None):
+    """
+    Make a signed request to the Discord admin bot's read API. Returns a dict
+    {"ok": bool, ...}. Never raises - on any failure returns {"ok": False,
+    "error": "..."} so a Discord hiccup can't break a chat turn.
+    """
+    if not DISCORD_ADMIN_URL:
+        return {"ok": False, "error": "discord_admin_not_configured"}
+    if not DISCORD_ADMIN_SECRET:
+        return {"ok": False, "error": "discord_admin_secret_missing"}
+    try:
+        body = json.dumps(payload or {})
+        ts = str(int(time.time()))
+        signed = ts + "." + body
+        sig = hmac.new(DISCORD_ADMIN_SECRET.encode(), signed.encode(), hashlib.sha256).hexdigest()
+        resp = requests.post(
+            DISCORD_ADMIN_URL + path,
+            data=body,
+            headers={
+                "Content-Type": "application/json",
+                "X-Orion-Signature": "t=" + ts + ",v1=" + sig,
+            },
+            timeout=10,
+        )
+        if resp.status_code != 200:
+            return {"ok": False, "error": "http_" + str(resp.status_code)}
+        return resp.json()
+    except Exception as e:
+        return {"ok": False, "error": "request_failed"}
+
 # Startup validation: warn loudly if a genuinely required key is missing, so a
 # misconfiguration surfaces immediately in the logs rather than as a confusing
 # failure mid-request. Only ANTHROPIC_API_KEY is truly required to function.
@@ -2431,6 +2470,20 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {
          "description": {"type": "string", "description": "What to forget, e.g. 'the DirectOrder has 5 restaurants figure' or 'that orders are at zero'"}
      }, "required": ["description"]}},
+    {"name": "discord_overview",
+     "description": "Read a live overview of the Eclipse Discord server - member count, channels, and roles. Use when the owner asks what's happening in Discord, how many members there are, what channels or roles exist, or wants a general read on the server. Read-only.",
+     "input_schema": {"type": "object", "properties": {}}},
+    {"name": "discord_member",
+     "description": "Look up a specific member in the Eclipse Discord server by their user ID or username. Returns their display name, join date, and roles. Use when the owner asks about a specific person in the Discord. Read-only.",
+     "input_schema": {"type": "object", "properties": {
+         "query": {"type": "string", "description": "The member's user ID or username (or part of it)"}
+     }, "required": ["query"]}},
+    {"name": "discord_recent_messages",
+     "description": "Read recent messages from a specific channel in the Eclipse Discord server. Use when the owner wants to know what's been said recently in a channel. Requires the channel ID (get it from discord_overview which lists channels). Read-only.",
+     "input_schema": {"type": "object", "properties": {
+         "channelId": {"type": "string", "description": "The Discord channel ID to read from"},
+         "limit": {"type": "integer", "description": "How many recent messages (max 50, default 20)"}
+     }, "required": ["channelId"]}},
     {"name": "track_context",
      "description": "Record or update something the owner is working on or waiting on, so you keep an accurate picture of their world as their assistant. Use when the owner mentions starting something, a task being pending, or asks you to keep an eye on something (e.g. 'I'm working on X', 'remind me I'm waiting on Y', 'keep track of Z'). status is 'active' (in progress), 'pending' (waiting on the owner), 'watching' (keeping an eye on), or 'done' (completed - closes it out).",
      "input_schema": {"type": "object", "properties": {
@@ -4436,6 +4489,46 @@ def handle_tool(tu, mem, company=None):
         if removed:
             return ("Removed that from memory (" + str(removed) + " item" + ("s" if removed!=1 else "") + ") - I won't repeat it."), None
         return "I couldn't find a matching stored fact, but I'll avoid repeating it.", None
+    elif n=="discord_overview":
+        r = _discord_admin_call("/api/overview")
+        if not r.get("ok"):
+            return "I couldn't reach the Discord server right now (" + str(r.get("error","unknown")) + ").", None
+        s = r.get("server", {})
+        chans = r.get("channels", [])
+        roles = r.get("roles", [])
+        summary = ("Discord server '" + str(s.get("name","")) + "': "
+                   + str(s.get("memberCount",0)) + " members, "
+                   + str(s.get("channelCount",0)) + " channels, "
+                   + str(s.get("roleCount",0)) + " roles.")
+        # include channel list (id + name) so the model can use ids for message reads
+        if chans:
+            summary += " Channels: " + ", ".join(
+                (c.get("name","?") + " [" + str(c.get("id","")) + "]") for c in chans[:40])
+        if roles:
+            summary += " Roles: " + ", ".join(rl.get("name","?") for rl in roles[:40])
+        return summary, None
+    elif n=="discord_member":
+        r = _discord_admin_call("/api/member", {"query": tu.input.get("query","")})
+        if not r.get("ok"):
+            return "I couldn't look that member up (" + str(r.get("error","unknown")) + ").", None
+        if not r.get("found"):
+            return "No matching member found in the Discord.", None
+        m = r.get("member", {})
+        return ("Member " + str(m.get("displayName","")) + " (@" + str(m.get("username","")) + "), "
+                + "joined " + str(m.get("joinedAt","")) + ", roles: "
+                + (", ".join(m.get("roles", [])) or "none") + "."), None
+    elif n=="discord_recent_messages":
+        r = _discord_admin_call("/api/recent-messages", {
+            "channelId": tu.input.get("channelId",""),
+            "limit": tu.input.get("limit", 20),
+        })
+        if not r.get("ok"):
+            return "I couldn't read that channel (" + str(r.get("error","unknown")) + ").", None
+        msgs = r.get("messages", [])
+        if not msgs:
+            return "No recent messages in that channel.", None
+        lines = [(mm.get("author","?") + ": " + str(mm.get("content","")))[:200] for mm in msgs[:30]]
+        return "Recent messages:\n" + "\n".join(lines), None
     elif n=="track_context":
         ok = upsert_owner_context(tu.input.get("thread",""), tu.input.get("status","active"), tu.input.get("detail",""))
         _st = tu.input.get("status","active")
