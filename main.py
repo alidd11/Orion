@@ -68,3 +68,34 @@ def run_text_loop() -> None:
             tools=get_schemas() or None,
             model=model,
             max_tokens=max_tokens,
+        ):
+            if isinstance(chunk, str):
+                print(chunk, end="", flush=True)
+                reply_chunks.append(chunk)
+            elif isinstance(chunk, dict) and chunk.get("type") == "tool_use":
+                tool_calls.append(chunk)
+
+        print("\n")
+        reply = "".join(reply_chunks)
+        if reply:
+            history.append({"role": "assistant", "content": reply})
+
+        for call in tool_calls:
+            name = call["name"]
+            if requires_confirmation(name):
+                answer = input(
+                    f"{agent_name} wants to run '{name}' with {call['input']}. Allow? [y/N] "
+                ).strip().lower()
+                if answer != "y":
+                    print(f"{agent_name}: Skipped '{name}'.")
+                    continue
+            result = dispatch(name, call["input"])
+            # send_turn streams text and tool_use events but does not expose the
+            # raw assistant content blocks, so feed results back as a plain
+            # follow-up turn - sufficient for this simple local CLI loop.
+            history.append({"role": "user",
+                            "content": f"[tool result for {name}]: {result}"})
+
+
+if __name__ == "__main__":
+    run_text_loop()

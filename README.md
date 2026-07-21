@@ -1,5 +1,10 @@
 # Orion — EclipseRBLX & DirectOrder Automation Agent
 
+A personal J.A.R.V.I.S-style assistant and AI board of directors, deployed as a
+single Flask app (`webhook.py`) with a PWA chat frontend, voice, push
+notifications, and real integrations (Stripe, Google Calendar, Discord,
+Lovable/Supabase platforms).
+
 ## Businesses
 - EclipseRBLX.com — Roblox marketplace Discord server
 - DirectOrder.uk — London food & retail ordering platform
@@ -10,6 +15,40 @@
 - Manages EclipseRBLX Discord automation
 - Acts as a CEO board with specialist agents
 - Monitors both businesses and surfaces what needs attention
+- **Timed reminders** — "remind me at 5pm to call X" arrives as a push
+  notification at 5pm (`set_reminder` / `list_reminders` / `cancel_reminder`
+  tools, `/reminders` endpoint)
+- **Heartbeat** — an in-process scheduler that makes JARVIS proactive without
+  any external cron:
+  - fires due reminders every minute
+  - sends a short daily morning briefing push (calendar, reminders due today,
+    pending approvals, threads waiting on you)
+  - runs the monitoring sweep (`/monitor` logic) on an interval, respecting
+    quiet hours (23:00–08:00 local)
+
+## Heartbeat configuration (env vars)
+| Variable | Default | Meaning |
+|---|---|---|
+| `ORION_HEARTBEAT` | `on` | Set `off` to disable the background scheduler |
+| `ORION_BRIEFING_HOUR` | `8` | Local hour for the morning briefing push; `-1` disables |
+| `ORION_MONITOR_INTERVAL_MIN` | `360` | Minutes between autonomous monitor sweeps; `0` disables |
+
+The Procfile runs a single gunicorn worker, so exactly one heartbeat thread
+exists per deployment.
+
+## Reminders storage
+Reminders persist in Supabase when configured (falling back to a local file
+otherwise). Create the table once:
+
+```sql
+create table if not exists orion_reminders (
+  id text primary key,
+  text text not null,
+  due_at timestamptz not null,
+  status text not null default 'pending',
+  created_at timestamptz default now()
+);
+```
 
 ## Board Agents
 - CEO — strategy and final decisions
@@ -19,10 +58,16 @@
 - Risk — flags problems before they happen
 
 ## Stack
-- Python, Anthropic Claude API
-- Connects to DirectOrder via webhook
-- Connects to Lovable via API
-- Connects to Discord via discord.py
+- Python, Anthropic Claude API (Gemini as an adversarial "second mind")
+- Flask + gunicorn (see `Procfile`); PWA frontend embedded in `webhook.py`
+- Supabase for durable memory, reminders, approvals, push subscriptions
+- Connects to DirectOrder via webhook, Lovable via API, Discord via a bot bridge
+
+## Layout
+- `webhook.py` — the deployed app (everything lives here by design)
+- `verify.py` — pre-deploy safety net; run `python3 verify.py` before deploying
+- `main.py` + `core/` + `memory/` — minimal local CLI harness (experimental)
+- `config.yaml` — agent personality/config for the CLI harness
 
 ## Launch City
 London

@@ -1230,6 +1230,146 @@ def send_push(title, body, url="/"):
             logger.warning("Push send error: %s", ex)
     return sent > 0
 
+# ── TIMED REMINDERS ──────────────────────────────────────────────────────────
+# "Remind me at 5pm to call the butcher" - the single most JARVIS feature there
+# is. Reminders are stored in Supabase (table: orion_reminders) so they survive
+# restarts, with a /tmp JSON fallback so the feature still works (ephemeral)
+# when Supabase is not configured. The heartbeat thread (bottom of this file)
+# checks for due reminders every tick and delivers them as push notifications
+# through the gated dispatcher - the same door every other push goes through.
+REMINDERS_PATH = Path("/tmp/orion_reminders.json")
+REMINDERS_TABLE = "orion_reminders"
+
+def _reminders_tz():
+    try:
+        return ZoneInfo(GOOGLE_CALENDAR_TIMEZONE)
+    except Exception:
+        return ZoneInfo("Europe/London")
+
+def _parse_due_iso(due_iso):
+    """Parses an ISO datetime; a naive value is taken as the owner's local
+    timezone (Europe/London by default), then normalised to UTC for storage."""
+    dt = datetime.fromisoformat(due_iso.strip().replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=_reminders_tz())
+    return dt.astimezone(ZoneInfo("UTC"))
+
+def _reminders_file_load():
+    try:
+        if REMINDERS_PATH.exists():
+            return json.loads(REMINDERS_PATH.read_text())
+    except Exception:
+        pass
+    return []
+
+def _reminders_file_save(rows):
+    try:
+        REMINDERS_PATH.write_text(json.dumps(rows, indent=2))
+    except Exception:
+        pass
+
+def add_reminder(text, due_iso):
+    """Stores a reminder. Returns (id, due_utc_iso) or (None, error_message)."""
+    text = (text or "").strip()
+    if not text:
+        return None, "Reminder text is empty."
+    try:
+        due_utc = _parse_due_iso(due_iso)
+    except Exception:
+        return None, "Could not parse that time: " + str(due_iso)
+    rid = _uuid.uuid4().hex[:12]
+    row = {"id": rid, "text": text[:500], "due_at": due_utc.isoformat(),
+           "status": "pending", "created_at": datetime.utcnow().isoformat()}
+    stored = False
+    if SUPABASE_URL and SUPABASE_KEY:
+        try:
+            r = requests.post(
+                SUPABASE_URL.rstrip("/") + "/rest/v1/" + REMINDERS_TABLE,
+                headers={"apikey": SUPABASE_KEY, "Authorization": "Bearer " + SUPABASE_KEY,
+                         "Content-Type": "application/json", "Prefer": "return=minimal"},
+                json=row, timeout=8)
+            stored = r.ok
+            if not r.ok:
+                logger.warning("Reminder save failed (%s): %s", r.status_code, r.text[:200])
+        except Exception as e:
+            logger.warning("Reminder save error: %s", e)
+    if not stored:
+        rows = _reminders_file_load()
+        rows.append(row)
+        _reminders_file_save(rows[-100:])
+    log_audit("reminder_set", content=text[:100], meta={"due_at": row["due_at"], "id": rid})
+    return rid, due_utc.isoformat()
+
+def load_reminders(status="pending"):
+    """Returns reminders, soonest first. status=None returns all."""
+    rows = []
+    if SUPABASE_URL and SUPABASE_KEY:
+        try:
+            q = "?order=due_at.asc&limit=100"
+            if status:
+                q = "?status=eq." + status + "&order=due_at.asc&limit=100"
+            r = requests.get(
+                SUPABASE_URL.rstrip("/") + "/rest/v1/" + REMINDERS_TABLE + q,
+                headers={"apikey": SUPABASE_KEY, "Authorization": "Bearer " + SUPABASE_KEY}, timeout=8)
+            if r.ok:
+                rows = r.json()
+        except Exception as e:
+            logger.warning("Reminder load error: %s", e)
+    for row in _reminders_file_load():
+        if status is None or row.get("status") == status:
+            if not any(x.get("id") == row.get("id") for x in rows):
+                rows.append(row)
+    rows.sort(key=lambda x: x.get("due_at", ""))
+    return rows
+
+def set_reminder_status(rid, status):
+    """Marks a reminder fired/cancelled wherever it lives. Returns True if found."""
+    found = False
+    if SUPABASE_URL and SUPABASE_KEY:
+        try:
+            r = requests.patch(
+                SUPABASE_URL.rstrip("/") + "/rest/v1/" + REMINDERS_TABLE + "?id=eq." + str(rid),
+                headers={"apikey": SUPABASE_KEY, "Authorization": "Bearer " + SUPABASE_KEY,
+                         "Content-Type": "application/json", "Prefer": "return=representation"},
+                json={"status": status}, timeout=8)
+            found = r.ok and bool(r.json())
+        except Exception as e:
+            logger.warning("Reminder status update error: %s", e)
+    rows = _reminders_file_load()
+    for row in rows:
+        if row.get("id") == rid:
+            row["status"] = status
+            found = True
+    _reminders_file_save(rows)
+    if found:
+        log_audit("reminder_" + status, content=str(rid))
+    return found
+
+def due_reminders():
+    """Pending reminders whose time has arrived."""
+    now = datetime.now(ZoneInfo("UTC"))
+    out = []
+    for row in load_reminders("pending"):
+        try:
+            due = datetime.fromisoformat(row.get("due_at", "").replace("Z", "+00:00"))
+            if due.tzinfo is None:
+                due = due.replace(tzinfo=ZoneInfo("UTC"))
+            if due <= now:
+                out.append(row)
+        except Exception:
+            continue
+    return out
+
+def format_reminder_time(due_at_iso):
+    """Renders a stored UTC time in the owner's timezone, readably."""
+    try:
+        dt = datetime.fromisoformat(due_at_iso.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=ZoneInfo("UTC"))
+        return dt.astimezone(_reminders_tz()).strftime("%a %d %b, %H:%M")
+    except Exception:
+        return due_at_iso
+
 def build_event_context():
     unseen = [e for e in PENDING_EVENTS if not e["seen"]]
     if not unseen: return ""
@@ -2146,6 +2286,9 @@ CREATING: draft_calendar_event only DRAFTS something and asks the owner to confi
 DELETING: to delete an event, first call get_calendar_events to find it and its id, then draft_calendar_delete to STAGE the deletion and ask the owner to confirm - this does not delete anything. confirm_calendar_delete actually removes it, and must ONLY be called after the owner explicitly confirms THIS deletion in their own separate message. Deletion is irreversible, so be even more careful here than with creation.
 For BOTH: never confirm in the same turn as the draft, never infer confirmation from a vague "sounds good", and when identifying which event the owner means, read it back to them by title and time (not the raw id) so they can confirm it is the right one. If there is any ambiguity, ask directly - the cost of asking again is nothing, the cost of deleting the wrong event is real and permanent.
 
+TIMED REMINDERS - "REMIND ME AT 5PM" ACTUALLY WORKS:
+When the owner asks to be reminded of something at a specific time ('remind me at 5 to call X', 'ping me tomorrow morning about Y'), call set_reminder with the text and the exact ISO time worked out from the current date/time in your context. The reminder is delivered to their devices as a push notification at that time - so confirm it plainly ('Done - I'll remind you at 5pm') and never treat it as something you cannot do. Use list_reminders and cancel_reminder to review and remove them. A timed reminder is different from track_context (untimed threads you keep an eye on) and from calendar events (real entries on their calendar) - pick the right one for what they asked.
+
 DO NOT SAY YOU WILL DO SOMETHING UNLESS YOU ACTUALLY CALL THE TOOL - THIS IS NON-NEGOTIABLE:
 If your text says "I'll flag that", "I'll let Amara know", "I've noted this for the team", "consider it done", or anything implying an action was taken - that action must have ACTUALLY happened via a real tool call in this same turn, not just been described. Saying you did something without calling the tool that does it is not helpful, it is a lie the owner cannot detect until it is too late. If you cannot actually perform the action right now (no tool exists, or you are missing information), say so honestly: "I can't do that directly, but here's what I'd need" or "I don't have a way to message Amara directly - you'll need to do that." A precise honest limitation beats a confident false promise every time. (for code/config changes needing owner approval - Ben/Forge and Sofia/Nova use this), github.fetch (to read the actual repo - kind can be tree, file, search_code, or commits). When the owner asks you to DO something or to look at the actual code, use this tool. Forge and Nova can read the real codebase via github.fetch before giving technical opinions.
 You are NOT isolated. You can act on the platform. Never tell the owner you cannot communicate with Lovable or the platform - you can, through send_to_platform. Never guess financial figures."""
@@ -2378,6 +2521,9 @@ CREATING: draft_calendar_event only DRAFTS something and asks the owner to confi
 DELETING: to delete an event, first call get_calendar_events to find it and its id, then draft_calendar_delete to STAGE the deletion and ask the owner to confirm - this does not delete anything. confirm_calendar_delete actually removes it, and must ONLY be called after the owner explicitly confirms THIS deletion in their own separate message. Deletion is irreversible, so be even more careful here than with creation.
 For BOTH: never confirm in the same turn as the draft, never infer confirmation from a vague "sounds good", and when identifying which event the owner means, read it back to them by title and time (not the raw id) so they can confirm it is the right one. If there is any ambiguity, ask directly - the cost of asking again is nothing, the cost of deleting the wrong event is real and permanent.
 
+TIMED REMINDERS - "REMIND ME AT 5PM" ACTUALLY WORKS:
+When the owner asks to be reminded of something at a specific time ('remind me at 5 to call X', 'ping me tomorrow morning about Y'), call set_reminder with the text and the exact ISO time worked out from the current date/time in your context. The reminder is delivered to their devices as a push notification at that time - so confirm it plainly ('Done - I'll remind you at 5pm') and never treat it as something you cannot do. Use list_reminders and cancel_reminder to review and remove them. A timed reminder is different from track_context (untimed threads you keep an eye on) and from calendar events (real entries on their calendar) - pick the right one for what they asked.
+
 DO NOT SAY YOU WILL DO SOMETHING UNLESS YOU ACTUALLY CALL THE TOOL - THIS IS NON-NEGOTIABLE:
 If your text says "I'll flag that", "I'll let Amara know", "I've noted this for the team", "consider it done", or anything implying an action was taken - that action must have ACTUALLY happened via a real tool call in this same turn, not just been described. Saying you did something without calling the tool that does it is not helpful, it is a lie the owner cannot detect until it is too late. If you cannot actually perform the action right now (no tool exists, or you are missing information), say so honestly: "I can't do that directly, but here's what I'd need" or "I don't have a way to message Amara directly - you'll need to do that." A precise honest limitation beats a confident false promise every time. (for code/config changes needing owner approval - Ben/Forge and Sofia/Nova use this), github.fetch (to read the actual repo - kind can be tree, file, search_code, or commits). When the owner asks you to DO something or to look at the actual code, use this tool. Forge and Nova can read the real codebase via github.fetch before giving technical opinions.
 You are NOT isolated. You can act on the platform. Never tell the owner you cannot communicate with Lovable or the platform - you can, through send_to_platform. Never guess financial figures."""
@@ -2583,6 +2729,20 @@ TOOLS = [
          "metric": {"type": "string", "description": "summary | restaurants_active | restaurants_inactive | orders_recent | restaurant_detail | drivers_online | signups_recent | churn_risk | orders_trend | restaurant_declining | cohort_retention | top_restaurants | driver_utilisation | conversion_funnel | revenue_summary | anomalies"},
          "params": {"type": "object", "description": "Optional filters, e.g. {restaurant_id: 'uuid'}, {days: 30}, {period: 'last_month'}"}
      }, "required": ["metric"]}},
+    {"name": "set_reminder",
+     "description": "Set a TIMED reminder that will be delivered to the owner as a push notification at a specific date and time - the 'remind me at 5pm to call X' feature. Use whenever the owner asks to be reminded of something at or by a particular time. This is different from track_context (untimed threads) and from calendar events (real meetings on their calendar). Times without a timezone are treated as the owner's local time (Europe/London). Confirm back to the owner in plain words what you set and for when.",
+     "input_schema": {"type": "object", "properties": {
+         "text": {"type": "string", "description": "What to remind them, phrased as it should appear in the notification, e.g. 'Call the butcher about Saturday's order'"},
+         "due_iso": {"type": "string", "description": "When to fire, ISO 8601 local time, e.g. 2026-07-21T17:00:00. Work this out from the current date/time in context - never guess the year."}
+     }, "required": ["text", "due_iso"]}},
+    {"name": "list_reminders",
+     "description": "List the owner's upcoming (pending) reminders with their ids and times. Call when they ask what reminders are set, or before cancelling one.",
+     "input_schema": {"type": "object", "properties": {}}},
+    {"name": "cancel_reminder",
+     "description": "Cancel a pending reminder. First call list_reminders to find the right id, then cancel it. Confirm to the owner which one was cancelled.",
+     "input_schema": {"type": "object", "properties": {
+         "reminder_id": {"type": "string", "description": "The reminder id from list_reminders"}
+     }, "required": ["reminder_id"]}},
 ]
 
 # ── Chat page ─────────────────────────────────────────────────────────────────
@@ -4672,6 +4832,20 @@ def handle_tool(tu, mem, company=None):
         params = tu.input.get("params",{})
         cmd = {"type":"data.query","metric":metric,"params":params}
         return send_to_lovable(cmd, company), None
+    elif n=="set_reminder":
+        rid, info = add_reminder(tu.input.get("text",""), tu.input.get("due_iso",""))
+        if rid:
+            return "Reminder set for " + format_reminder_time(info) + " (id: " + rid + "). It will arrive as a push notification.", None
+        return "Could not set that reminder: " + str(info), None
+    elif n=="list_reminders":
+        rows = load_reminders("pending")
+        if not rows:
+            return "No pending reminders.", None
+        lines = ["- " + format_reminder_time(r.get("due_at","")) + ": " + r.get("text","") + " (id: " + r.get("id","") + ")" for r in rows]
+        return "Pending reminders:\n" + "\n".join(lines), None
+    elif n=="cancel_reminder":
+        ok = set_reminder_status(tu.input.get("reminder_id",""), "cancelled")
+        return ("Cancelled." if ok else "No pending reminder with that id."), None
     return "Unknown tool.", None
 
 def make_cached_system(sysp, stable=None):
@@ -6136,18 +6310,15 @@ def _run_monitor_sweep_for(company_id, company_name):
             findings.append({"ts":datetime.utcnow().isoformat(),"error":str(e)})
     return data, findings
 
-@app.route("/monitor", methods=["GET","POST"])
-def monitor():
+def run_monitor_all():
     """
     Autonomous monitoring sweep across ALL companies. Pulls key platform data
     per company, has an agent assess it, and stores findings so the next
-    greeting can surface anything genuinely worth a brief mention. Designed to
-    be called on a schedule (e.g. a cron hitting this endpoint) or manually.
+    greeting can surface anything genuinely worth a brief mention. Called by
+    the /monitor route (external cron or manual) AND by the internal heartbeat
+    scheduler, so monitoring runs even with no cron configured.
     """
-    if not verify_pin(request):
-        return jsonify({"error":"auth"}), 401
     new_request_id()  # fresh trace id for this monitor sweep
-    mem_group = load_memory("group")
     results = {}
 
     for company_id in COMPANIES:
@@ -6178,7 +6349,14 @@ def monitor():
                            {"title": company_name + " - JARVIS", "body": str(first)[:180], "url": "/chat"},
                            AUTHORITY_TRIGGER, caller="monitor_proactive_push")
 
-    return jsonify(results)
+    return results
+
+@app.route("/monitor", methods=["GET","POST"])
+def monitor():
+    """Trigger a monitoring sweep across all companies (cron or manual)."""
+    if not verify_pin(request):
+        return jsonify({"error":"auth"}), 401
+    return jsonify(run_monitor_all())
 
 @app.route("/proposals", methods=["GET"])
 def proposals():
@@ -6248,6 +6426,159 @@ def lovable_ping():
         "url":    LOVABLE_INBOUND_URL or "(not set)",
         "secret_configured": bool(ORION_WEBHOOK_SECRET or HMAC_SECRET),
     })
+
+@app.route("/reminders")
+def reminders_view():
+    """The owner's pending reminders (and recently fired ones), for review."""
+    if not verify_pin(request):
+        return jsonify({"error":"auth"}), 401
+    return jsonify({
+        "pending": load_reminders("pending"),
+        "fired":   load_reminders("fired")[-10:],
+    })
+
+# ── HEARTBEAT - the internal pulse that makes JARVIS proactive ────────────────
+# A single background thread that wakes every minute and does three things:
+#   1. Fires due reminders as push notifications (through the gated dispatcher).
+#   2. Sends a short daily morning briefing push at the configured hour.
+#   3. Runs the monitoring sweep on an interval, respecting quiet hours - so
+#      monitoring works out of the box even if no external cron hits /monitor.
+# This is what turns Orion from "a chatbot you open" into an assistant that
+# reaches out on its own. Runs in-process (Procfile uses a single gunicorn
+# worker, so exactly one heartbeat exists); disable with ORION_HEARTBEAT=off.
+import threading
+
+def _env_int(name, default):
+    try:
+        return int(os.environ.get(name, str(default)))
+    except Exception:
+        return default
+
+ORION_HEARTBEAT            = os.environ.get("ORION_HEARTBEAT", "on").strip().lower()
+ORION_BRIEFING_HOUR        = _env_int("ORION_BRIEFING_HOUR", 8)      # local hour; -1 disables
+ORION_MONITOR_INTERVAL_MIN = _env_int("ORION_MONITOR_INTERVAL_MIN", 360)  # minutes; 0 disables
+QUIET_HOURS_START, QUIET_HOURS_END = 23, 8  # local; monitor sweeps stay silent overnight
+
+def _in_quiet_hours(now_local):
+    h = now_local.hour
+    if QUIET_HOURS_START > QUIET_HOURS_END:  # window crosses midnight
+        return h >= QUIET_HOURS_START or h < QUIET_HOURS_END
+    return QUIET_HOURS_START <= h < QUIET_HOURS_END
+
+def _fire_due_reminders():
+    for r in due_reminders():
+        # Mark fired BEFORE pushing: a failed push loses one notification, but
+        # the reverse order would re-buzz the owner every minute forever.
+        if not set_reminder_status(r.get("id",""), "fired"):
+            continue
+        execute_action("push.send",
+                       {"title": "Reminder - JARVIS", "body": r.get("text","")[:200], "url": "/chat"},
+                       AUTHORITY_TRIGGER, caller="heartbeat_reminder")
+
+def _build_daily_briefing():
+    """A short, deterministic morning summary - no model call, so it is free,
+    fast, and never hallucinates. Details live in the app; this is the nudge."""
+    parts = []
+    try:
+        cal = get_calendar_events(1)
+        if cal and "not connected" not in cal.lower():
+            first_line = cal.strip().split("\n")[0]
+            parts.append(first_line[:100])
+    except Exception:
+        pass
+    try:
+        today_local = datetime.now(_reminders_tz()).date()
+        todays = []
+        for r in load_reminders("pending"):
+            try:
+                due = datetime.fromisoformat(r.get("due_at","").replace("Z","+00:00"))
+                if due.tzinfo is None:
+                    due = due.replace(tzinfo=ZoneInfo("UTC"))
+                if due.astimezone(_reminders_tz()).date() == today_local:
+                    todays.append(r)
+            except Exception:
+                continue
+        if todays:
+            parts.append(str(len(todays)) + " reminder" + ("s" if len(todays) != 1 else "") + " today")
+    except Exception:
+        pass
+    try:
+        pending = list_pending_actions()
+        if pending:
+            parts.append(str(len(pending)) + " action" + ("s" if len(pending) != 1 else "") + " awaiting your approval")
+    except Exception:
+        pass
+    try:
+        ctx = load_owner_context(include_done=False)
+        waiting = [c for c in ctx if c.get("status") == "pending"]
+        if waiting:
+            parts.append(str(len(waiting)) + " thread" + ("s" if len(waiting) != 1 else "") + " waiting on you")
+    except Exception:
+        pass
+    if not parts:
+        return "Good morning. Nothing urgent on the board - open me for the full picture."
+    return "Good morning. " + ". ".join(parts) + "."
+
+_last_briefing_date = None  # in-process guard; memory row guards across restarts
+
+def _maybe_send_daily_briefing(now_local):
+    global _last_briefing_date
+    if ORION_BRIEFING_HOUR < 0 or now_local.hour != ORION_BRIEFING_HOUR:
+        return
+    today = now_local.strftime("%Y-%m-%d")
+    if _last_briefing_date == today:
+        return
+    mem = load_memory()
+    if mem.get("last_daily_briefing") == today:
+        _last_briefing_date = today
+        return
+    _last_briefing_date = today
+    mem["last_daily_briefing"] = today
+    save_memory(mem)
+    execute_action("push.send",
+                   {"title": "Morning briefing - JARVIS", "body": _build_daily_briefing()[:230], "url": "/chat"},
+                   AUTHORITY_TRIGGER, caller="heartbeat_briefing")
+
+_last_monitor_ts = 0.0
+
+def _maybe_run_monitor(now_local):
+    global _last_monitor_ts
+    if ORION_MONITOR_INTERVAL_MIN <= 0 or _in_quiet_hours(now_local):
+        return
+    if (time.time() - _last_monitor_ts) < ORION_MONITOR_INTERVAL_MIN * 60:
+        return
+    _last_monitor_ts = time.time()
+    try:
+        run_monitor_all()
+    except Exception as e:
+        logger.warning("Heartbeat monitor sweep failed: %s", e)
+
+def _heartbeat_loop():
+    logger.info("Heartbeat started (briefing hour: %s, monitor interval: %s min)",
+                ORION_BRIEFING_HOUR, ORION_MONITOR_INTERVAL_MIN)
+    while True:
+        try:
+            now_local = datetime.now(_reminders_tz())
+            _fire_due_reminders()
+            _maybe_send_daily_briefing(now_local)
+            _maybe_run_monitor(now_local)
+        except Exception as e:
+            logger.warning("Heartbeat tick error: %s", e)
+        time.sleep(60)
+
+_heartbeat_thread = None
+
+def start_heartbeat():
+    global _heartbeat_thread
+    if ORION_HEARTBEAT in ("off", "0", "false", "no"):
+        logger.info("Heartbeat disabled via ORION_HEARTBEAT.")
+        return
+    if _heartbeat_thread is not None:
+        return
+    _heartbeat_thread = threading.Thread(target=_heartbeat_loop, name="orion-heartbeat", daemon=True)
+    _heartbeat_thread.start()
+
+start_heartbeat()
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT",8080))
