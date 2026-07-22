@@ -38,10 +38,13 @@ Lovable/Supabase platforms).
 - **Live HUD stat chips** — `GET /hud/stats` (cached, 60s TTL) feeds two
   quiet corner chips on the orb screen: a revenue/community snapshot and a
   pending-approvals + last-monitor-age readout, never fabricated
-- **Neural-map visual system** — the orb sits inside a live wireframe
-  constellation with generated per-agent "constellation glyph" avatars
-  orbiting it (real depth parallax, highlight when speaking), reused in the
-  agent panel and a slim top roster bar
+- **Neural-map visual system (Three.js/WebGL)** — the orb sits inside a real
+  3D wireframe constellation rendered with Three.js (loaded via CDN), with
+  generated per-agent "constellation glyph" avatars as true 3D sprites
+  orbiting it (genuine perspective depth, highlight when speaking) - reused
+  as flat canvas images in the agent panel and top roster bar. Degrades
+  silently to badge-only if the CDN is unreachable (offline, blocked) -
+  nothing else in the app depends on it.
 
 ## Heartbeat configuration (env vars)
 | Variable | Default | Meaning |
