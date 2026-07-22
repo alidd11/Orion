@@ -3031,7 +3031,7 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
   </div>
 </div>
 
-<div id="centre-label">Say &ldquo;Hey JARVIS&rdquo;</div>
+<div id="centre-label">Tap the mic to talk</div>
 <div id="hud-left" class="hud-chip">&mdash;</div>
 <div id="hud-right" class="hud-chip">&mdash;</div>
 <div id="jarvis-badge"></div>

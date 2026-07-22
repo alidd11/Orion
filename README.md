@@ -31,6 +31,17 @@ Lovable/Supabase platforms).
 - **Engineering oversight** — `get_ci_status` reads the real latest commit and
   its real check status directly from the GitHub API (not proxied through
   Lovable) so the board can answer "is the build actually green" honestly
+- **Competitive intel automation** — Scout's job made proactive: real Brave
+  searches per company, assessed for genuinely new developments, run on a
+  daily heartbeat interval and pushed only when something material surfaces
+  (`get_competitive_intel` tool for on-demand checks)
+- **Live HUD stat chips** — `GET /hud/stats` (cached, 60s TTL) feeds two
+  quiet corner chips on the orb screen: a revenue/community snapshot and a
+  pending-approvals + last-monitor-age readout, never fabricated
+- **Neural-map visual system** — the orb sits inside a live wireframe
+  constellation with generated per-agent "constellation glyph" avatars
+  orbiting it (real depth parallax, highlight when speaking), reused in the
+  agent panel and a slim top roster bar
 
 ## Heartbeat configuration (env vars)
 | Variable | Default | Meaning |
@@ -39,6 +50,11 @@ Lovable/Supabase platforms).
 | `ORION_BRIEFING_HOUR` | `8` | Local hour for the morning briefing push; `-1` disables |
 | `ORION_MONITOR_INTERVAL_MIN` | `360` | Minutes between autonomous monitor sweeps; `0` disables |
 | `ORION_CI_CHECK_INTERVAL_MIN` | `15` | Minutes between GitHub build-status checks; `0` disables |
+| `ORION_INTEL_INTERVAL_MIN` | `1440` | Minutes between competitive intel sweeps; `0` disables |
+
+`BRAVE_API_KEY` must be set for competitive intel sweeps to run at all -
+without it the heartbeat silently skips that step, same as any other
+unconfigured integration.
 
 The Procfile runs a single gunicorn worker, so exactly one heartbeat thread
 exists per deployment.
@@ -95,6 +111,14 @@ DeskLabs itself — JARVIS is explicitly instructed never to attempt one via
 - Flask + gunicorn (see `Procfile`); PWA frontend embedded in `webhook.py`
 - Supabase for durable memory, reminders, approvals, push subscriptions
 - Connects to DirectOrder via webhook, Lovable via API, Discord via a bot bridge
+
+## Voice
+Voice input runs on the browser's native SpeechRecognition (Chrome/Safari) -
+tap the mic once to enter hands-free mode, JARVIS keeps listening after every
+reply until you tap out again. `DEEPGRAM_API_KEY` / `GET /stt/token` exist in
+the backend but are **not currently wired to the frontend** - a real
+Deepgram-based streaming STT upgrade (better accuracy, works uniformly across
+browsers) is a genuine follow-up project, not something silently half-built.
 
 ## Layout
 - `webhook.py` — the deployed app (everything lives here by design)
