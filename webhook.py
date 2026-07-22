@@ -2911,13 +2911,16 @@ CHAT_PAGE = """<!DOCTYPE html>
 <meta name="apple-mobile-web-app-title" content="JARVIS">
 <link rel="manifest" href="/manifest.json">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
 <title>JARVIS</title>
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@200;300;400&display=swap');
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{width:100%;height:100%;overflow:hidden;background:#0E0F13}
 body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
-#c{position:fixed;top:0;left:0;width:100%;height:100%;z-index:1}#orb-tap{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:260px;height:260px;border-radius:50%;z-index:12;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation;background:rgba(0,0,0,0.001)}#agent-panel{position:fixed;left:0;right:0;bottom:0;height:78vh;z-index:11;background:rgba(28,28,30,0.72);-webkit-backdrop-filter:saturate(180%) blur(30px);backdrop-filter:saturate(180%) blur(30px);border-top-left-radius:20px;border-top-right-radius:20px;box-shadow:0 -0.5px 0 rgba(255,255,255,0.10);padding-bottom:env(safe-area-inset-bottom,0px);transform:translateY(101%);transition:transform .5s cubic-bezier(0.16,1,0.3,1);display:flex;flex-direction:column;pointer-events:none}#agent-panel.up{pointer-events:auto}#agent-panel.up{transform:translateY(0)}#ap-handle{width:100%;height:34px;flex-shrink:0;cursor:pointer;position:relative}#ap-handle::before{content:"";position:absolute;top:10px;left:50%;transform:translateX(-50%);width:36px;height:5px;border-radius:3px;background:rgba(235,235,245,0.30)}#ap-title{text-align:center;font-size:15px;font-weight:600;letter-spacing:-0.01em;font-family:-apple-system,BlinkMacSystemFont,system-ui,sans-serif;color:#fff;padding:2px 0 14px;flex-shrink:0}#ap-scroll{overflow-y:auto;padding:0 16px 20px;-webkit-overflow-scrolling:touch;font-family:-apple-system,BlinkMacSystemFont,system-ui,sans-serif}.ap-biz{margin-bottom:26px}.ap-head{display:flex;align-items:center;gap:8px;padding:0 4px 8px}.ap-glyph{width:34px;height:34px;border-radius:50%;display:block;box-shadow:0 0 6px rgba(56,150,255,.3)}.ap-avatar-wrap{position:relative;flex-shrink:0}.ap-btitle{font-size:13px;font-weight:600;letter-spacing:-0.01em}.ap-bsub{font-size:13px;color:rgba(235,235,245,0.30);margin-left:auto;font-variant-numeric:tabular-nums}.ap-card{background:rgba(118,118,128,0.16);border-radius:14px;overflow:hidden}.ap-agent{position:relative;display:flex;align-items:flex-start;gap:11px;padding:12px 14px}.ap-agent + .ap-agent::before{content:"";position:absolute;top:0;left:14px;right:0;height:0.5px;background:rgba(84,84,88,0.34)}.ap-abar{display:none}.ap-arow{display:flex;align-items:baseline;gap:8px;margin-bottom:2px}.ap-status{width:9px;height:9px;border-radius:50%;position:absolute;bottom:-1px;right:-1px;border:2px solid rgba(28,28,30,.9);box-sizing:content-box}.ap-nm{font-size:15px;font-weight:590;letter-spacing:-0.01em;color:#fff}.ap-rl{font-size:13px;color:rgba(235,235,245,0.30);margin-left:auto;flex-shrink:0}.ap-wk{font-size:14px;line-height:1.4;color:rgba(235,235,245,0.60);letter-spacing:-0.006em}.ap-idle{font-size:14px;color:rgba(235,235,245,0.30)}
+#c{position:fixed;top:0;left:0;width:100%;height:100%;z-index:1}
+#gl{position:fixed;top:0;left:0;width:100%;height:100%;z-index:2;pointer-events:none}
+#orb-tap{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:260px;height:260px;border-radius:50%;z-index:12;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation;background:rgba(0,0,0,0.001)}#agent-panel{position:fixed;left:0;right:0;bottom:0;height:78vh;z-index:11;background:rgba(28,28,30,0.72);-webkit-backdrop-filter:saturate(180%) blur(30px);backdrop-filter:saturate(180%) blur(30px);border-top-left-radius:20px;border-top-right-radius:20px;box-shadow:0 -0.5px 0 rgba(255,255,255,0.10);padding-bottom:env(safe-area-inset-bottom,0px);transform:translateY(101%);transition:transform .5s cubic-bezier(0.16,1,0.3,1);display:flex;flex-direction:column;pointer-events:none}#agent-panel.up{pointer-events:auto}#agent-panel.up{transform:translateY(0)}#ap-handle{width:100%;height:34px;flex-shrink:0;cursor:pointer;position:relative}#ap-handle::before{content:"";position:absolute;top:10px;left:50%;transform:translateX(-50%);width:36px;height:5px;border-radius:3px;background:rgba(235,235,245,0.30)}#ap-title{text-align:center;font-size:15px;font-weight:600;letter-spacing:-0.01em;font-family:-apple-system,BlinkMacSystemFont,system-ui,sans-serif;color:#fff;padding:2px 0 14px;flex-shrink:0}#ap-scroll{overflow-y:auto;padding:0 16px 20px;-webkit-overflow-scrolling:touch;font-family:-apple-system,BlinkMacSystemFont,system-ui,sans-serif}.ap-biz{margin-bottom:26px}.ap-head{display:flex;align-items:center;gap:8px;padding:0 4px 8px}.ap-glyph{width:34px;height:34px;border-radius:50%;display:block;box-shadow:0 0 6px rgba(56,150,255,.3)}.ap-avatar-wrap{position:relative;flex-shrink:0}.ap-btitle{font-size:13px;font-weight:600;letter-spacing:-0.01em}.ap-bsub{font-size:13px;color:rgba(235,235,245,0.30);margin-left:auto;font-variant-numeric:tabular-nums}.ap-card{background:rgba(118,118,128,0.16);border-radius:14px;overflow:hidden}.ap-agent{position:relative;display:flex;align-items:flex-start;gap:11px;padding:12px 14px}.ap-agent + .ap-agent::before{content:"";position:absolute;top:0;left:14px;right:0;height:0.5px;background:rgba(84,84,88,0.34)}.ap-abar{display:none}.ap-arow{display:flex;align-items:baseline;gap:8px;margin-bottom:2px}.ap-status{width:9px;height:9px;border-radius:50%;position:absolute;bottom:-1px;right:-1px;border:2px solid rgba(28,28,30,.9);box-sizing:content-box}.ap-nm{font-size:15px;font-weight:590;letter-spacing:-0.01em;color:#fff}.ap-rl{font-size:13px;color:rgba(235,235,245,0.30);margin-left:auto;flex-shrink:0}.ap-wk{font-size:14px;line-height:1.4;color:rgba(235,235,245,0.60);letter-spacing:-0.006em}.ap-idle{font-size:14px;color:rgba(235,235,245,0.30)}
 #header{display:flex;align-items:center;justify-content:space-between;position:fixed;top:0;left:0;right:0;z-index:9;padding:calc(env(safe-area-inset-top,0px) + 14px) 18px 12px;background:linear-gradient(180deg,rgba(14,15,19,.85) 0%,rgba(14,15,19,.45) 70%,transparent 100%);pointer-events:none}
 #header-left{display:flex;align-items:center;gap:12px;flex:1;min-width:0}
 #roster-row{display:flex;align-items:center;gap:5px;pointer-events:auto;overflow-x:auto;min-width:0;scrollbar-width:none;-webkit-overflow-scrolling:touch;-webkit-mask-image:linear-gradient(90deg,#000 82%,transparent 100%);mask-image:linear-gradient(90deg,#000 82%,transparent 100%)}
@@ -3006,6 +3009,7 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
 <body>
 <audio id="sil" playsinline webkit-playsinline preload="auto" src="data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAAAA=="></audio>
 <canvas id="c"></canvas>
+<canvas id="gl"></canvas>
 <div id="orb-tap" aria-label="Tap to speak"></div>
 
 <div id="agent-panel">
@@ -3414,6 +3418,171 @@ var agentSpeeds = [0.22, 0.18, 0.28, 0.20, 0.25, 0.16, 0.23, 0.19, 0.24, 0.21];
 
 var activeAgent = 'atlas';
 
+// ── Neural map (Three.js) - real WebGL depth instead of a flat 2D projection ──
+// Reuses the SAME geometry (VERTS/EDGES/THIN_EDGES/NODE_VERTS), the SAME
+// cached agent glyph canvases (agentGlyphCanvas), and reads the SAME shared
+// state (t, speakAmp, rotY, rotX, STATE, activeAgent, curR/curG/curB,
+// agentAngles) that the 2D draw() loop already computes every frame - the
+// two stay visually in sync without being the same render loop. If THREE
+// fails to load (CDN blocked, offline), this silently does nothing and the
+// rest of the app - badge, glow, chat, voice - is completely unaffected.
+var glScene = null, glCamera = null, glRenderer = null, glGroup = null;
+var glWireMat = null, glNodeMat = null, glSprites = {};
+
+function makeDotTexture() {
+  var c = document.createElement('canvas');
+  c.width = c.height = 32;
+  var g = c.getContext('2d');
+  var grad = g.createRadialGradient(16, 16, 0, 16, 16, 16);
+  grad.addColorStop(0, 'rgba(255,255,255,1)');
+  grad.addColorStop(0.4, 'rgba(255,255,255,0.7)');
+  grad.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 32, 32);
+  return new THREE.CanvasTexture(c);
+}
+
+function initNeuralMap() {
+  if (typeof THREE === 'undefined') return;  // CDN blocked/offline - degrade silently
+  try {
+    var canvasGL = document.getElementById('gl');
+    glRenderer = new THREE.WebGLRenderer({ canvas: canvasGL, alpha: true, antialias: true });
+    glRenderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    glRenderer.setSize(window.innerWidth, window.innerHeight);
+
+    glScene = new THREE.Scene();
+    glCamera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
+    glCamera.position.z = 4.6;
+
+    glGroup = new THREE.Group();
+    glScene.add(glGroup);
+
+    // Wireframe sphere - built once from the SAME EDGES data the old 2D
+    // version used, re-displaced per-frame for the speaking wave.
+    var wirePositions = new Float32Array(THIN_EDGES.length * 2 * 3);
+    var wireGeo = new THREE.BufferGeometry();
+    wireGeo.setAttribute('position', new THREE.BufferAttribute(wirePositions, 3));
+    glWireMat = new THREE.LineBasicMaterial({
+      color: 0x3896ff, transparent: true, opacity: 0.14,
+      blending: THREE.AdditiveBlending, depthWrite: false,
+    });
+    var wireLines = new THREE.LineSegments(wireGeo, glWireMat);
+    glGroup.add(wireLines);
+    glGroup.userData.wireLines = wireLines;
+
+    // Bright network nodes - a soft circular sprite texture, not square GL points.
+    var dotTex = makeDotTexture();
+    var nodePositions = new Float32Array(NODE_VERTS.length * 3);
+    var nodeGeo = new THREE.BufferGeometry();
+    nodeGeo.setAttribute('position', new THREE.BufferAttribute(nodePositions, 3));
+    glNodeMat = new THREE.PointsMaterial({
+      map: dotTex, size: 0.045, transparent: true, alphaTest: 0.01,
+      blending: THREE.AdditiveBlending, depthWrite: false, sizeAttenuation: true,
+    });
+    var nodePoints = new THREE.Points(nodeGeo, glNodeMat);
+    glGroup.add(nodePoints);
+    glGroup.userData.nodePoints = nodePoints;
+
+    // Agent glyphs - real sprites, reusing the SAME cached canvases used in
+    // the agent panel and top roster row. Perspective gives genuine depth
+    // scaling for free - no manual depth-fudging needed like the old 2D version.
+    AGENTS.forEach(function(ag) {
+      var canvas = agentGlyphCanvas(ag.id);
+      if (!canvas) return;
+      var tex = new THREE.CanvasTexture(canvas);
+      var mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false });
+      var sprite = new THREE.Sprite(mat);
+      sprite.scale.set(0.24, 0.24, 1);
+      glGroup.add(sprite);
+      glSprites[ag.id] = sprite;
+    });
+
+    canvasGL._glReady = true;
+  } catch (e) {
+    console.warn('Neural map (WebGL) init failed - falling back to badge-only view:', e);
+    glRenderer = null;
+  }
+}
+
+function resizeNeuralMap() {
+  if (!glRenderer || !glCamera) return;
+  glCamera.aspect = window.innerWidth / window.innerHeight;
+  glCamera.updateProjectionMatrix();
+  glRenderer.setSize(window.innerWidth, window.innerHeight);
+}
+window.addEventListener('resize', resizeNeuralMap);
+
+function renderNeuralMap() {
+  if (glRenderer) {
+    // Same wave-distortion math the old project(v, true) used, applied to
+    // real vertex positions before the GPU transforms them - so the wireframe
+    // still breathes and pulses when JARVIS speaks, not just rotates.
+    var wireLines = glGroup.userData.wireLines;
+    var posAttr = wireLines.geometry.getAttribute('position');
+    var applyWave = speakAmp > 0.01;
+    var env = 0.7 + 0.3 * Math.sin(t * 9);
+    var idx = 0;
+    for (var ei = 0; ei < THIN_EDGES.length; ei++) {
+      var e = THIN_EDGES[ei];
+      [e[0], e[1]].forEach(function(vi) {
+        var v = VERTS[vi];
+        var r = 1;
+        if (applyWave) {
+          var w1 = Math.sin(v[1]*4 + t*7)   * 0.11;
+          var w2 = Math.sin(v[0]*5 + t*5.5) * 0.08;
+          var w3 = Math.sin(v[2]*6 + t*9)   * 0.06;
+          var w4 = Math.sin(v[0]*8 + v[1]*8 + t*12) * 0.04;
+          r = 1 + (w1 + w2 + w3 + w4) * speakAmp * env;
+        }
+        posAttr.array[idx*3]   = v[0]*r;
+        posAttr.array[idx*3+1] = v[1]*r;
+        posAttr.array[idx*3+2] = v[2]*r;
+        idx++;
+      });
+    }
+    posAttr.needsUpdate = true;
+
+    var nodePoints = glGroup.userData.nodePoints;
+    var nodePosAttr = nodePoints.geometry.getAttribute('position');
+    NODE_VERTS.forEach(function(vi, i) {
+      var v = VERTS[vi];
+      nodePosAttr.array[i*3]   = v[0];
+      nodePosAttr.array[i*3+1] = v[1];
+      nodePosAttr.array[i*3+2] = v[2];
+    });
+    nodePosAttr.needsUpdate = true;
+
+    glGroup.rotation.y = rotY;
+    glGroup.rotation.x = rotX;
+
+    var wireAlpha = 0.14 + speakAmp*0.12;
+    glWireMat.opacity = wireAlpha;
+    glWireMat.color.setRGB(Math.min(1,curR/255+0.15), Math.min(1,curG/255+0.15), Math.min(1,curB/255+0.15));
+    glNodeMat.opacity = 0.55 + speakAmp*0.4;
+    glNodeMat.color.setRGB(Math.min(1,(curR+50)/255), Math.min(1,(curG+50)/255), Math.min(1,(curB+50)/255));
+
+    var orbitR = 1.15;
+    AGENTS.forEach(function(ag, i) {
+      var sprite = glSprites[ag.id];
+      if (!sprite) return;
+      sprite.position.set(
+        Math.cos(ag.lat) * Math.cos(agentAngles[i]) * orbitR,
+        Math.sin(ag.lat) * orbitR,
+        Math.cos(ag.lat) * Math.sin(agentAngles[i]) * orbitR
+      );
+      var isActive = (ag.id === activeAgent) && STATE === 'speaking';
+      var s = isActive ? 0.3 : 0.22;
+      sprite.scale.set(s, s, 1);
+      sprite.material.opacity = isActive ? 1 : 0.85;
+    });
+
+    glRenderer.render(glScene, glCamera);
+  }
+  requestAnimationFrame(renderNeuralMap);
+}
+initNeuralMap();
+renderNeuralMap();
+
 // Browser TTS fallback profiles - distinct pitch/rate per agent
 var AGENT_TTS = {
   'atlas':   {pitch:0.9,  rate:1.05, gender:'male'},
@@ -3592,29 +3761,6 @@ for (var w=0; w<40; w++) {
 }
 
 // ── 3D projection ─────────────────────────────────────────────────────────────
-function project(v, wave) {
-  // Optional speaking wave deformation
-  var r = 1;
-  if (wave && speakAmp > 0.01) {
-    // Multiple sine waves at different frequencies create organic pulsing.
-    // Larger amplitudes + a pulsing envelope make speaking feel alive.
-    var env = 0.7 + 0.3 * Math.sin(t * 9);  // fast pulse envelope
-    var w1 = Math.sin(v[1]*4 + t*7)   * 0.11;
-    var w2 = Math.sin(v[0]*5 + t*5.5) * 0.08;
-    var w3 = Math.sin(v[2]*6 + t*9)   * 0.06;
-    var w4 = Math.sin(v[0]*8 + v[1]*8 + t*12) * 0.04;  // high-freq shimmer
-    r = 1 + (w1 + w2 + w3 + w4) * speakAmp * env;
-  }
-  // Rotate around Y then X
-  var cosY = Math.cos(rotY), sinY = Math.sin(rotY);
-  var cosX = Math.cos(rotX), sinX = Math.sin(rotX);
-  var x = v[0]*cosY + v[2]*sinY;
-  var z = -v[0]*sinY + v[2]*cosY;
-  var y = v[1]*cosX - z*sinX;
-  var z2 = v[1]*sinX + z*cosX;
-  return {x: CX + x*R*r, y: CY + y*R*r, z: z2};
-}
-
 // ── Draw ──────────────────────────────────────────────────────────────────────
 var t = 0;
 
@@ -3680,63 +3826,13 @@ function draw() {
   bloomLayer(R*1.5, 0.05);   // medium
   bloomLayer(R*0.9, 0.06);   // tight core bloom
 
-  // ═══ NEURAL MAP - the badge sits INSIDE a living constellation, not just a
-  // glow ═══ Faint wireframe + bright network nodes, projected through the
-  // SAME rotation/wave math as the core (project(v, true)) so the whole
-  // structure breathes and rotates together as one thing, never a separate
-  // disconnected layer bolted on top.
-  var wireAlpha = 0.11 + speakAmp*0.1;
-  ctx.lineWidth = 0.6;
-  for (var ei=0; ei<THIN_EDGES.length; ei++) {
-    var e = THIN_EDGES[ei];
-    var pa = project(VERTS[e[0]], true);
-    var pb = project(VERTS[e[1]], true);
-    var depth = (pa.z + pb.z) / 2;
-    var wa = wireAlpha * (0.4 + 0.6*((depth+1)/2));
-    if (wa < 0.008) continue;
-    ctx.strokeStyle = 'rgba('+cr+','+cg+','+cb+','+wa+')';
-    ctx.beginPath();
-    ctx.moveTo(pa.x, pa.y);
-    ctx.lineTo(pb.x, pb.y);
-    ctx.stroke();
-  }
-  NODE_VERTS.forEach(function(vi) {
-    var np = project(VERTS[vi], true);
-    var depthT = (np.z + 1) / 2;
-    var nr = 0.7 + depthT*1.6;
-    var na = (0.28 + depthT*0.5) * (0.6 + speakAmp*0.6);
-    ctx.fillStyle = 'rgba('+Math.min(255,cr+50)+','+Math.min(255,cg+50)+','+Math.min(255,cb+50)+','+na+')';
-    ctx.beginPath();
-    ctx.arc(np.x, np.y, nr, 0, Math.PI*2);
-    ctx.fill();
-  });
-
-  // Floating agent glyphs, orbiting just outside the badge - the visible team
-  // the neural map belongs to. Same projection as the wireframe (so they sit
-  // believably in the same 3D space) at a slightly larger radius, with
-  // depth-based size/opacity for real parallax - front ones read sharp and
-  // near, back ones soft and distant, like the reference.
-  AGENTS.forEach(function(ag, i) {
-    var vec = [Math.cos(ag.lat)*Math.cos(agentAngles[i]), Math.sin(ag.lat), Math.cos(ag.lat)*Math.sin(agentAngles[i])];
-    var ap = project(vec, false);
-    var orbitScale = 1.32;
-    var apx = CX + (ap.x - CX) * orbitScale;
-    var apy = CY + (ap.y - CY) * orbitScale;
-    var adepthT = (ap.z + 1) / 2;   // 0 = back, 1 = front
-    var isActive = (ag.id === activeAgent) && STATE === 'speaking';
-    var asize = (18 + adepthT*20) * (isActive ? 1.35 : 1);
-    var aalpha = (0.3 + adepthT*0.6) * (isActive ? 1 : 0.85);
-    var glyph = agentGlyphCanvas(ag.id);
-    if (!glyph) return;
-    ctx.save();
-    ctx.globalAlpha = aalpha;
-    if (isActive) {
-      ctx.shadowColor = 'rgba('+ag.color[0]+','+ag.color[1]+','+ag.color[2]+',0.9)';
-      ctx.shadowBlur = 18;
-    }
-    ctx.drawImage(glyph, apx - asize/2, apy - asize/2, asize, asize);
-    ctx.restore();
-  });
+  // NEURAL MAP + agent glyphs: now rendered by the real WebGL layer
+  // (renderNeuralMap(), a separate Three.js scene layered behind the badge -
+  // see "Neural map (Three.js)" below) instead of the flat 2D projection that
+  // used to live here. That layer reads the same shared state (t, speakAmp,
+  // voiceLevel, rotY, rotX, STATE, activeAgent, curR/curG/curB, agentAngles)
+  // computed in this loop, so the two stay visually in sync without being
+  // the same render loop.
 
   // ═══ LIVING CORE - this is what makes JARVIS feel alive, not a static glow ═══
   // The old version was two perfectly symmetric, dead-centered circles that
