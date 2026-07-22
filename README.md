@@ -50,6 +50,22 @@ create table if not exists orion_reminders (
 );
 ```
 
+## DeskLabs — the Eclipse Discord bot suite
+DeskLabs is the umbrella name for the standalone bots that run the Eclipse
+Discord server day to day. Orion does not duplicate their job — it reads
+their real state, read-only, through a shared HMAC-signed bridge
+(`_desklabs_call`), and reports it honestly rather than guessing:
+
+| Bot | Env vars | Tools |
+|---|---|---|
+| Community bot | `DISCORD_ADMIN_URL`, `DISCORD_ADMIN_SECRET` | `discord_overview`, `discord_member`, `discord_recent_messages`, `get_discord_stats` |
+| ModerationDesk | `DESKLABS_MODERATION_URL`, `DESKLABS_MODERATION_SECRET` | `moderation_overview`, `moderation_case` |
+| TicketDesk | `DESKLABS_TICKET_URL`, `DESKLABS_TICKET_SECRET` | `ticket_overview`, `get_ticket` |
+
+Any real DeskLabs action (a ban, a mute, closing a ticket) happens in
+DeskLabs itself — JARVIS is explicitly instructed never to attempt one via
+`propose_action`, since none of these are registered actions.
+
 ## Board Agents
 - CEO — strategy and final decisions
 - CTO — tech decisions and Lovable build specs

@@ -258,32 +258,42 @@ AUTHORITY_UNTRUSTED = "untrusted"
 # impersonating the owner. Keeps the two authority levels genuinely separate.
 ORION_TRIGGER_SECRET = os.environ.get("ORION_TRIGGER_SECRET", "")
 
-# ── Discord Admin Bot client ─────────────────────────────────────────────────
-# JARVIS reads the Discord server through the standalone read-only admin bot
-# (a separate service). Calls are signed with DISCORD_ADMIN_SECRET using the
-# SAME t=<ts>,v1=<hmac> scheme the bot verifies. Read-only today: these tools
-# only READ Discord state. Any future control actions must go through the
-# proposal -> approval -> execute_action pipeline, never here.
-DISCORD_ADMIN_URL = os.environ.get("DISCORD_ADMIN_URL", "").rstrip("/")
+# ── DeskLabs bot suite client ────────────────────────────────────────────────
+# DeskLabs is the umbrella name for the standalone Discord bots this business
+# runs on Eclipse's server: the community bot (member/channel/message reads -
+# the original integration below), ModerationDesk (moderation cases, reports,
+# actions taken), and TicketDesk (support tickets). All three are separate
+# services with their own read-only admin API, signed the SAME way with a
+# per-bot secret (t=<ts>,v1=<hmac> over "<ts>.<json body>"), so ONE signer is
+# shared rather than reimplemented three times. Read-only today: these tools
+# only READ state from each bot. Any future control action (a ban, closing a
+# ticket, deleting a message) must go through the proposal -> approval ->
+# execute_action pipeline, never called directly from here - JARVIS reads
+# DeskLabs' state, it does not run DeskLabs' job.
+DISCORD_ADMIN_URL   = os.environ.get("DISCORD_ADMIN_URL", "").rstrip("/")
 DISCORD_ADMIN_SECRET = os.environ.get("DISCORD_ADMIN_SECRET", "")
+DESKLABS_MODERATION_URL    = os.environ.get("DESKLABS_MODERATION_URL", "").rstrip("/")
+DESKLABS_MODERATION_SECRET = os.environ.get("DESKLABS_MODERATION_SECRET", "")
+DESKLABS_TICKET_URL    = os.environ.get("DESKLABS_TICKET_URL", "").rstrip("/")
+DESKLABS_TICKET_SECRET = os.environ.get("DESKLABS_TICKET_SECRET", "")
 
-def _discord_admin_call(path, payload=None):
+def _desklabs_call(base_url, secret, not_configured_error, path, payload=None):
     """
-    Make a signed request to the Discord admin bot's read API. Returns a dict
-    {"ok": bool, ...}. Never raises - on any failure returns {"ok": False,
-    "error": "..."} so a Discord hiccup can't break a chat turn.
+    Shared signed-request client for any DeskLabs bot's read API. Returns a
+    dict {"ok": bool, ...}. Never raises - on any failure returns
+    {"ok": False, "error": "..."} so one bot's hiccup can't break a chat turn.
     """
-    if not DISCORD_ADMIN_URL:
-        return {"ok": False, "error": "discord_admin_not_configured"}
-    if not DISCORD_ADMIN_SECRET:
-        return {"ok": False, "error": "discord_admin_secret_missing"}
+    if not base_url:
+        return {"ok": False, "error": not_configured_error}
+    if not secret:
+        return {"ok": False, "error": not_configured_error + "_secret_missing"}
     try:
         body = json.dumps(payload or {})
         ts = str(int(time.time()))
         signed = ts + "." + body
-        sig = hmac.new(DISCORD_ADMIN_SECRET.encode(), signed.encode(), hashlib.sha256).hexdigest()
+        sig = hmac.new(secret.encode(), signed.encode(), hashlib.sha256).hexdigest()
         resp = requests.post(
-            DISCORD_ADMIN_URL + path,
+            base_url + path,
             data=body,
             headers={
                 "Content-Type": "application/json",
@@ -294,8 +304,17 @@ def _discord_admin_call(path, payload=None):
         if resp.status_code != 200:
             return {"ok": False, "error": "http_" + str(resp.status_code)}
         return resp.json()
-    except Exception as e:
+    except Exception:
         return {"ok": False, "error": "request_failed"}
+
+def _discord_admin_call(path, payload=None):
+    return _desklabs_call(DISCORD_ADMIN_URL, DISCORD_ADMIN_SECRET, "discord_admin_not_configured", path, payload)
+
+def _moderation_call(path, payload=None):
+    return _desklabs_call(DESKLABS_MODERATION_URL, DESKLABS_MODERATION_SECRET, "moderationdesk_not_configured", path, payload)
+
+def _ticket_call(path, payload=None):
+    return _desklabs_call(DESKLABS_TICKET_URL, DESKLABS_TICKET_SECRET, "ticketdesk_not_configured", path, payload)
 
 # Startup validation: warn loudly if a genuinely required key is missing, so a
 # misconfiguration surfaces immediately in the logs rather than as a confusing
@@ -2482,6 +2501,9 @@ You ARE connected to the DirectOrder platform through Lovable. You can receive e
 - Call get_failed_payments when discussing payment issues
 - Call get_platform_events to check live platform activity
 - Call get_discord_stats whenever the owner asks about the Discord community - member count, new joins, people leaving, growth. This is real logged data, never a guess. If asked about a period before the bot was connected, say so honestly rather than estimating.
+
+DESKLABS - THE DISCORD BOT SUITE, NOT YOUR JOB TO DUPLICATE:
+DeskLabs is the umbrella name for the standalone bots that actually run the Eclipse Discord day to day: the community bot (server/member reads - discord_overview, discord_member, discord_recent_messages, get_discord_stats), ModerationDesk (moderation_overview, moderation_case - reports, warnings, mutes, bans), and TicketDesk (ticket_overview, get_ticket - support tickets). Each owns its domain; when the owner asks about moderation or support load, use the matching tool and report the REAL numbers rather than guessing or reasoning from general Discord knowledge. Sterling/Bex leans on ModerationDesk and TicketDesk data for anything about community health, trust & safety, or support backlog. All of these are READ-ONLY - JARVIS reports what DeskLabs has done, it never bans, mutes, closes a ticket, or takes any DeskLabs action directly. If the owner wants an action taken (banning someone, closing a ticket), say plainly that this happens in DeskLabs itself, not through JARVIS - do not propose_action for something these tools cannot execute.
 THE CODE CHANGE WORKFLOW - how the board actually ships fixes:
 When the board identifies a code fix or improvement, the flow is: (1) Forge or Nova reads the actual files with github.fetch so the proposal is grounded in real code, (2) the board agrees the specific change, (3) propose_change files a COMPLETE, paste-ready spec, (4) the owner drops that spec into Lovable which writes the code, (5) it syncs to GitHub and the owner reviews and merges. Your job in that chain is steps 1-3: read the real code, agree the change, and write a spec so precise that Lovable can implement it without guessing. A vague proposal wastes everyone's time. A precise one gets shipped.
 
@@ -2630,6 +2652,22 @@ TOOLS = [
          "channelId": {"type": "string", "description": "The Discord channel ID to read from"},
          "limit": {"type": "integer", "description": "How many recent messages (max 50, default 20)"}
      }, "required": ["channelId"]}},
+    {"name": "moderation_overview",
+     "description": "Read a live overview from ModerationDesk - the standalone bot that owns moderation on the Eclipse Discord (reports, actions taken, active mutes/bans). Use when the owner asks about moderation activity, open reports, or trust & safety health. Read-only - JARVIS reports what ModerationDesk has done, it does not moderate directly.",
+     "input_schema": {"type": "object", "properties": {}}},
+    {"name": "moderation_case",
+     "description": "Look up a member's moderation history in ModerationDesk - past reports, warnings, and actions taken against them. Use when the owner asks about a specific person's moderation record. Read-only.",
+     "input_schema": {"type": "object", "properties": {
+         "query": {"type": "string", "description": "The member's user ID or username (or part of it)"}
+     }, "required": ["query"]}},
+    {"name": "ticket_overview",
+     "description": "Read a live overview from TicketDesk - the standalone bot that owns support tickets on the Eclipse Discord (open/closed counts, categories, oldest unresolved). Use when the owner asks about support load, open tickets, or backlog. Read-only - JARVIS reports on tickets, it does not open or close them.",
+     "input_schema": {"type": "object", "properties": {}}},
+    {"name": "get_ticket",
+     "description": "Look up a specific support ticket in TicketDesk by its id. Use when the owner asks about a particular ticket. Read-only.",
+     "input_schema": {"type": "object", "properties": {
+         "ticket_id": {"type": "string", "description": "The ticket id"}
+     }, "required": ["ticket_id"]}},
     {"name": "track_context",
      "description": "Record or update something the owner is working on or waiting on, so you keep an accurate picture of their world as their assistant. Use when the owner mentions starting something, a task being pending, or asks you to keep an eye on something (e.g. 'I'm working on X', 'remind me I'm waiting on Y', 'keep track of Z'). status is 'active' (in progress), 'pending' (waiting on the owner), 'watching' (keeping an eye on), or 'done' (completed - closes it out).",
      "input_schema": {"type": "object", "properties": {
@@ -4689,6 +4727,42 @@ def handle_tool(tu, mem, company=None):
             return "No recent messages in that channel.", None
         lines = [(mm.get("author","?") + ": " + str(mm.get("content","")))[:200] for mm in msgs[:30]]
         return "Recent messages:\n" + "\n".join(lines), None
+    elif n=="moderation_overview":
+        r = _moderation_call("/api/overview")
+        if not r.get("ok"):
+            return "I couldn't reach ModerationDesk right now (" + str(r.get("error","unknown")) + ").", None
+        return ("ModerationDesk: " + str(r.get("open_reports",0)) + " open reports, "
+                + str(r.get("actions_7d",0)) + " actions in the last 7 days, "
+                + str(r.get("active_mutes",0)) + " active mutes, "
+                + str(r.get("active_bans",0)) + " active bans."), None
+    elif n=="moderation_case":
+        r = _moderation_call("/api/case", {"query": tu.input.get("query","")})
+        if not r.get("ok"):
+            return "I couldn't look that up in ModerationDesk (" + str(r.get("error","unknown")) + ").", None
+        if not r.get("found"):
+            return "No moderation record found for that member.", None
+        c = r.get("case", {})
+        return ("Moderation record for " + str(c.get("displayName","")) + ": "
+                + str(c.get("warnings",0)) + " warnings, "
+                + str(c.get("mutes",0)) + " mutes, "
+                + str(c.get("bans",0)) + " bans. Last action: "
+                + str(c.get("last_action","none")) + "."), None
+    elif n=="ticket_overview":
+        r = _ticket_call("/api/overview")
+        if not r.get("ok"):
+            return "I couldn't reach TicketDesk right now (" + str(r.get("error","unknown")) + ").", None
+        return ("TicketDesk: " + str(r.get("open",0)) + " open tickets, "
+                + str(r.get("closed_7d",0)) + " closed in the last 7 days, "
+                + "oldest open ticket " + str(r.get("oldest_open_age","unknown")) + "."), None
+    elif n=="get_ticket":
+        r = _ticket_call("/api/ticket", {"ticket_id": tu.input.get("ticket_id","")})
+        if not r.get("ok"):
+            return "I couldn't look up that ticket (" + str(r.get("error","unknown")) + ").", None
+        if not r.get("found"):
+            return "No ticket found with that id.", None
+        t = r.get("ticket", {})
+        return ("Ticket " + str(t.get("id","")) + " (" + str(t.get("status","")) + "): "
+                + str(t.get("subject","")) + ", opened by " + str(t.get("opener","")) + "."), None
     elif n=="track_context":
         ok = upsert_owner_context(tu.input.get("thread",""), tu.input.get("status","active"), tu.input.get("detail",""))
         _st = tu.input.get("status","active")
