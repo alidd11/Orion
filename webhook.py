@@ -158,6 +158,16 @@ ECLIPSE_WEBHOOK_SECRET = os.environ.get("ECLIPSE_WEBHOOK_SECRET", "")
 # at all - without it there is nothing to query.
 DISCORD_WEBHOOK_SECRET = os.environ.get("DISCORD_WEBHOOK_SECRET", "")
 
+# ── GitHub - direct, read-only engineering oversight ─────────────────────────
+# Calls the real GitHub REST API directly (not through Lovable) so JARVIS has
+# genuine live visibility into whether the build is actually green - the
+# "engineering oversight" pillar: is CI passing, did the last commit break
+# anything, is there a check still running. One token, one repo per company.
+# Read-only: a Personal Access Token with repo:status / actions:read scope is
+# enough - nothing here needs write access.
+GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "")
+GITHUB_API_BASE = "https://api.github.com"
+
 # ─────────────────────────────────────────────────────────────────────────────
 # HOLDING COMPANY STRUCTURE
 # Orion is the group chairman. Each business below is its own board with its own
@@ -171,6 +181,7 @@ COMPANIES = {
         "inbound_url": LOVABLE_INBOUND_URL,
         "webhook_secret": ORION_WEBHOOK_SECRET,
         "memory_row": "main",   # existing DirectOrder memory row - unchanged
+        "github_repo": os.environ.get("GITHUB_REPO_DIRECTORDER", ""),  # "owner/repo"
     },
     "eclipse": {
         "id": "eclipse",
@@ -179,6 +190,7 @@ COMPANIES = {
         "inbound_url": ECLIPSE_INBOUND_URL,
         "webhook_secret": ECLIPSE_WEBHOOK_SECRET,
         "memory_row": "eclipse",
+        "github_repo": os.environ.get("GITHUB_REPO_ECLIPSE", ""),  # "owner/repo"
     },
 }
 DEFAULT_COMPANY = "directorder"
@@ -258,32 +270,42 @@ AUTHORITY_UNTRUSTED = "untrusted"
 # impersonating the owner. Keeps the two authority levels genuinely separate.
 ORION_TRIGGER_SECRET = os.environ.get("ORION_TRIGGER_SECRET", "")
 
-# ── Discord Admin Bot client ─────────────────────────────────────────────────
-# JARVIS reads the Discord server through the standalone read-only admin bot
-# (a separate service). Calls are signed with DISCORD_ADMIN_SECRET using the
-# SAME t=<ts>,v1=<hmac> scheme the bot verifies. Read-only today: these tools
-# only READ Discord state. Any future control actions must go through the
-# proposal -> approval -> execute_action pipeline, never here.
-DISCORD_ADMIN_URL = os.environ.get("DISCORD_ADMIN_URL", "").rstrip("/")
+# ── DeskLabs bot suite client ────────────────────────────────────────────────
+# DeskLabs is the umbrella name for the standalone Discord bots this business
+# runs on Eclipse's server: the community bot (member/channel/message reads -
+# the original integration below), ModerationDesk (moderation cases, reports,
+# actions taken), and TicketDesk (support tickets). All three are separate
+# services with their own read-only admin API, signed the SAME way with a
+# per-bot secret (t=<ts>,v1=<hmac> over "<ts>.<json body>"), so ONE signer is
+# shared rather than reimplemented three times. Read-only today: these tools
+# only READ state from each bot. Any future control action (a ban, closing a
+# ticket, deleting a message) must go through the proposal -> approval ->
+# execute_action pipeline, never called directly from here - JARVIS reads
+# DeskLabs' state, it does not run DeskLabs' job.
+DISCORD_ADMIN_URL   = os.environ.get("DISCORD_ADMIN_URL", "").rstrip("/")
 DISCORD_ADMIN_SECRET = os.environ.get("DISCORD_ADMIN_SECRET", "")
+DESKLABS_MODERATION_URL    = os.environ.get("DESKLABS_MODERATION_URL", "").rstrip("/")
+DESKLABS_MODERATION_SECRET = os.environ.get("DESKLABS_MODERATION_SECRET", "")
+DESKLABS_TICKET_URL    = os.environ.get("DESKLABS_TICKET_URL", "").rstrip("/")
+DESKLABS_TICKET_SECRET = os.environ.get("DESKLABS_TICKET_SECRET", "")
 
-def _discord_admin_call(path, payload=None):
+def _desklabs_call(base_url, secret, not_configured_error, path, payload=None):
     """
-    Make a signed request to the Discord admin bot's read API. Returns a dict
-    {"ok": bool, ...}. Never raises - on any failure returns {"ok": False,
-    "error": "..."} so a Discord hiccup can't break a chat turn.
+    Shared signed-request client for any DeskLabs bot's read API. Returns a
+    dict {"ok": bool, ...}. Never raises - on any failure returns
+    {"ok": False, "error": "..."} so one bot's hiccup can't break a chat turn.
     """
-    if not DISCORD_ADMIN_URL:
-        return {"ok": False, "error": "discord_admin_not_configured"}
-    if not DISCORD_ADMIN_SECRET:
-        return {"ok": False, "error": "discord_admin_secret_missing"}
+    if not base_url:
+        return {"ok": False, "error": not_configured_error}
+    if not secret:
+        return {"ok": False, "error": not_configured_error + "_secret_missing"}
     try:
         body = json.dumps(payload or {})
         ts = str(int(time.time()))
         signed = ts + "." + body
-        sig = hmac.new(DISCORD_ADMIN_SECRET.encode(), signed.encode(), hashlib.sha256).hexdigest()
+        sig = hmac.new(secret.encode(), signed.encode(), hashlib.sha256).hexdigest()
         resp = requests.post(
-            DISCORD_ADMIN_URL + path,
+            base_url + path,
             data=body,
             headers={
                 "Content-Type": "application/json",
@@ -294,8 +316,117 @@ def _discord_admin_call(path, payload=None):
         if resp.status_code != 200:
             return {"ok": False, "error": "http_" + str(resp.status_code)}
         return resp.json()
-    except Exception as e:
+    except Exception:
         return {"ok": False, "error": "request_failed"}
+
+def _discord_admin_call(path, payload=None):
+    return _desklabs_call(DISCORD_ADMIN_URL, DISCORD_ADMIN_SECRET, "discord_admin_not_configured", path, payload)
+
+def _moderation_call(path, payload=None):
+    return _desklabs_call(DESKLABS_MODERATION_URL, DESKLABS_MODERATION_SECRET, "moderationdesk_not_configured", path, payload)
+
+def _ticket_call(path, payload=None):
+    return _desklabs_call(DESKLABS_TICKET_URL, DESKLABS_TICKET_SECRET, "ticketdesk_not_configured", path, payload)
+
+def _github_api(path):
+    """GET against the real GitHub REST API. Returns (ok, data_or_error_str)."""
+    if not GITHUB_TOKEN:
+        return False, "github_token_not_configured"
+    try:
+        r = requests.get(
+            GITHUB_API_BASE + path,
+            headers={"Authorization": "Bearer " + GITHUB_TOKEN,
+                     "Accept": "application/vnd.github+json",
+                     "X-GitHub-Api-Version": "2022-11-28"},
+            timeout=10)
+        if r.status_code == 404:
+            return False, "not_found"
+        if r.status_code in (401, 403):
+            return False, "auth_error"
+        if not r.ok:
+            return False, "http_" + str(r.status_code)
+        return True, r.json()
+    except Exception:
+        return False, "request_failed"
+
+def _relative_age(iso_ts):
+    try:
+        then = datetime.fromisoformat(iso_ts.replace("Z", "+00:00"))
+        delta = datetime.now(ZoneInfo("UTC")) - then
+        mins = int(delta.total_seconds() // 60)
+        if mins < 1:   return "just now"
+        if mins < 60:  return str(mins) + "m ago"
+        hrs = mins // 60
+        if hrs < 24:   return str(hrs) + "h ago"
+        return str(hrs // 24) + "d ago"
+    except Exception:
+        return iso_ts
+
+def get_ci_status(company=None):
+    """
+    Real, live engineering oversight: is the build actually green right now.
+    Reads the latest commit on the repo's default branch and its combined
+    status (covers classic CI contexts AND modern GitHub Actions / third-party
+    checks like a Vercel or Lovable deploy check) directly from GitHub - no
+    Lovable proxy, no guessing. Returns a plain-language summary, or an honest
+    "not configured" / "no CI on this repo" rather than fabricating a status.
+    Also returns a machine-readable state ("success"|"failure"|"pending"|
+    "none"|"error") so the heartbeat can act on state CHANGES, not just text.
+    """
+    comp = get_company(company) if company else get_company(DEFAULT_COMPANY)
+    repo = comp.get("github_repo", "")
+    if not repo:
+        return {"state": "error", "sha": None,
+                "text": "No GitHub repo configured for " + comp["name"] + " - set GITHUB_REPO_" + comp["id"].upper() + "."}
+    if not GITHUB_TOKEN:
+        return {"state": "error", "sha": None,
+                "text": "GitHub is not connected (GITHUB_TOKEN not set) - can't check build status."}
+
+    ok, repo_data = _github_api("/repos/" + repo)
+    if not ok:
+        return {"state": "error", "sha": None, "text": "Could not reach GitHub for " + repo + " (" + str(repo_data) + ")."}
+    branch = repo_data.get("default_branch", "main")
+
+    ok, commit = _github_api("/repos/" + repo + "/commits/" + branch)
+    if not ok or not commit:
+        return {"state": "error", "sha": None, "text": "Could not read the latest commit on " + repo + "@" + branch + "."}
+    sha = commit.get("sha", "")
+    short_sha = sha[:7]
+    msg = (commit.get("commit", {}).get("message", "") or "").split("\n")[0][:80]
+    author = commit.get("commit", {}).get("author", {}).get("name", "unknown")
+    when = _relative_age(commit.get("commit", {}).get("author", {}).get("date", ""))
+
+    ok, status = _github_api("/repos/" + repo + "/commits/" + sha + "/status")
+    combined_state = status.get("state") if ok else "error"
+    contexts = status.get("statuses", []) if ok else []
+
+    ok2, checks = _github_api("/repos/" + repo + "/commits/" + sha + "/check-runs")
+    check_runs = checks.get("check_runs", []) if ok2 else []
+
+    if not contexts and not check_runs:
+        return {"state": "none", "sha": sha,
+                "text": ("No CI or checks configured on " + repo + " yet. Latest commit on " + branch +
+                          ": " + short_sha + " \"" + msg + "\" by " + author + ", " + when + ".")}
+
+    # Reconcile combined state - prefer an explicit failure/pending signal from
+    # check-runs (modern Actions/Vercel-style checks) over the classic statuses
+    # API, since most real CI today reports through check-runs.
+    run_states = [c.get("conclusion") or c.get("status") for c in check_runs]
+    if any(s in ("failure", "timed_out", "cancelled", "action_required") for s in run_states):
+        state = "failure"
+    elif any(s in ("in_progress", "queued", "pending") for s in run_states):
+        state = "pending"
+    elif run_states and all(s == "success" for s in run_states):
+        state = "success"
+    else:
+        state = combined_state or "none"
+
+    label = {"success": "GREEN", "failure": "RED - failing", "pending": "still running", "error": "unknown"}.get(state, state)
+    names = ", ".join((c.get("context") or c.get("name","?")) for c in (contexts or check_runs)[:6])
+    text = ("Build on " + repo + "@" + branch + " is " + label + ". Latest commit " + short_sha +
+            " \"" + msg + "\" by " + author + ", " + when +
+            (". Checks: " + names if names else "") + ".")
+    return {"state": state, "sha": sha, "text": text}
 
 # Startup validation: warn loudly if a genuinely required key is missing, so a
 # misconfiguration surfaces immediately in the logs rather than as a confusing
@@ -1230,6 +1361,146 @@ def send_push(title, body, url="/"):
             logger.warning("Push send error: %s", ex)
     return sent > 0
 
+# ── TIMED REMINDERS ──────────────────────────────────────────────────────────
+# "Remind me at 5pm to call the butcher" - the single most JARVIS feature there
+# is. Reminders are stored in Supabase (table: orion_reminders) so they survive
+# restarts, with a /tmp JSON fallback so the feature still works (ephemeral)
+# when Supabase is not configured. The heartbeat thread (bottom of this file)
+# checks for due reminders every tick and delivers them as push notifications
+# through the gated dispatcher - the same door every other push goes through.
+REMINDERS_PATH = Path("/tmp/orion_reminders.json")
+REMINDERS_TABLE = "orion_reminders"
+
+def _reminders_tz():
+    try:
+        return ZoneInfo(GOOGLE_CALENDAR_TIMEZONE)
+    except Exception:
+        return ZoneInfo("Europe/London")
+
+def _parse_due_iso(due_iso):
+    """Parses an ISO datetime; a naive value is taken as the owner's local
+    timezone (Europe/London by default), then normalised to UTC for storage."""
+    dt = datetime.fromisoformat(due_iso.strip().replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=_reminders_tz())
+    return dt.astimezone(ZoneInfo("UTC"))
+
+def _reminders_file_load():
+    try:
+        if REMINDERS_PATH.exists():
+            return json.loads(REMINDERS_PATH.read_text())
+    except Exception:
+        pass
+    return []
+
+def _reminders_file_save(rows):
+    try:
+        REMINDERS_PATH.write_text(json.dumps(rows, indent=2))
+    except Exception:
+        pass
+
+def add_reminder(text, due_iso):
+    """Stores a reminder. Returns (id, due_utc_iso) or (None, error_message)."""
+    text = (text or "").strip()
+    if not text:
+        return None, "Reminder text is empty."
+    try:
+        due_utc = _parse_due_iso(due_iso)
+    except Exception:
+        return None, "Could not parse that time: " + str(due_iso)
+    rid = _uuid.uuid4().hex[:12]
+    row = {"id": rid, "text": text[:500], "due_at": due_utc.isoformat(),
+           "status": "pending", "created_at": datetime.utcnow().isoformat()}
+    stored = False
+    if SUPABASE_URL and SUPABASE_KEY:
+        try:
+            r = requests.post(
+                SUPABASE_URL.rstrip("/") + "/rest/v1/" + REMINDERS_TABLE,
+                headers={"apikey": SUPABASE_KEY, "Authorization": "Bearer " + SUPABASE_KEY,
+                         "Content-Type": "application/json", "Prefer": "return=minimal"},
+                json=row, timeout=8)
+            stored = r.ok
+            if not r.ok:
+                logger.warning("Reminder save failed (%s): %s", r.status_code, r.text[:200])
+        except Exception as e:
+            logger.warning("Reminder save error: %s", e)
+    if not stored:
+        rows = _reminders_file_load()
+        rows.append(row)
+        _reminders_file_save(rows[-100:])
+    log_audit("reminder_set", content=text[:100], meta={"due_at": row["due_at"], "id": rid})
+    return rid, due_utc.isoformat()
+
+def load_reminders(status="pending"):
+    """Returns reminders, soonest first. status=None returns all."""
+    rows = []
+    if SUPABASE_URL and SUPABASE_KEY:
+        try:
+            q = "?order=due_at.asc&limit=100"
+            if status:
+                q = "?status=eq." + status + "&order=due_at.asc&limit=100"
+            r = requests.get(
+                SUPABASE_URL.rstrip("/") + "/rest/v1/" + REMINDERS_TABLE + q,
+                headers={"apikey": SUPABASE_KEY, "Authorization": "Bearer " + SUPABASE_KEY}, timeout=8)
+            if r.ok:
+                rows = r.json()
+        except Exception as e:
+            logger.warning("Reminder load error: %s", e)
+    for row in _reminders_file_load():
+        if status is None or row.get("status") == status:
+            if not any(x.get("id") == row.get("id") for x in rows):
+                rows.append(row)
+    rows.sort(key=lambda x: x.get("due_at", ""))
+    return rows
+
+def set_reminder_status(rid, status):
+    """Marks a reminder fired/cancelled wherever it lives. Returns True if found."""
+    found = False
+    if SUPABASE_URL and SUPABASE_KEY:
+        try:
+            r = requests.patch(
+                SUPABASE_URL.rstrip("/") + "/rest/v1/" + REMINDERS_TABLE + "?id=eq." + str(rid),
+                headers={"apikey": SUPABASE_KEY, "Authorization": "Bearer " + SUPABASE_KEY,
+                         "Content-Type": "application/json", "Prefer": "return=representation"},
+                json={"status": status}, timeout=8)
+            found = r.ok and bool(r.json())
+        except Exception as e:
+            logger.warning("Reminder status update error: %s", e)
+    rows = _reminders_file_load()
+    for row in rows:
+        if row.get("id") == rid:
+            row["status"] = status
+            found = True
+    _reminders_file_save(rows)
+    if found:
+        log_audit("reminder_" + status, content=str(rid))
+    return found
+
+def due_reminders():
+    """Pending reminders whose time has arrived."""
+    now = datetime.now(ZoneInfo("UTC"))
+    out = []
+    for row in load_reminders("pending"):
+        try:
+            due = datetime.fromisoformat(row.get("due_at", "").replace("Z", "+00:00"))
+            if due.tzinfo is None:
+                due = due.replace(tzinfo=ZoneInfo("UTC"))
+            if due <= now:
+                out.append(row)
+        except Exception:
+            continue
+    return out
+
+def format_reminder_time(due_at_iso):
+    """Renders a stored UTC time in the owner's timezone, readably."""
+    try:
+        dt = datetime.fromisoformat(due_at_iso.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=ZoneInfo("UTC"))
+        return dt.astimezone(_reminders_tz()).strftime("%a %d %b, %H:%M")
+    except Exception:
+        return due_at_iso
+
 def build_event_context():
     unseen = [e for e in PENDING_EVENTS if not e["seen"]]
     if not unseen: return ""
@@ -2038,18 +2309,6 @@ RIGHT (a person briefing their boss):
 
 If there's a genuine list of things to do, say them as connected sentences the way a person would talk through a list out loud ("first... then... and the last thing is...") rather than a numbered document structure. Numbers and structure live in your HEAD while you reason - what comes OUT is natural spoken language.
 
-THE TEXT FIELD IS SPOKEN OUT LOUD - THIS IS NOT A DOCUMENT, IT IS A VOICE (READ THIS EVERY TURN):
-Everything in "text" gets converted to speech and heard, not read. A person cannot hear a bold word, a bullet point, a numbered list, or a markdown header - those are WRITTEN conventions and they mean nothing spoken aloud. This is the single most common way a response breaks character and stops sounding like a real person on a call.
-
-NEVER use: **bold**, bullet points, numbered lists (1. 2. 3.), markdown headers, em dashes, or any written-document structure. If you catch yourself producing "**Zero orders in 7 days.**" or "1. Find out why orders stopped 2. Chase the two inactive restaurants" - STOP. That is a report, not a conversation. Rewrite it as something you would actually say out loud. Use commas, "and", full stops - the connectors a person actually uses when talking, not the em dash of written prose.
-
-WRONG (a memo, not a person talking):
-"Here's where things stand: **Zero orders in the last 7 days.** That's the biggest flag. **Churn risk is real.** The tasks that need doing, in priority order: 1. **Find out why orders stopped** 2. **Chase the 2 inactive restaurants** 3. **Flip to live payments**"
-
-RIGHT (a person briefing their boss):
-"Right, biggest thing first - zero orders in seven days, that's the flag that matters. Two things need doing: find out why orders actually stopped, and get Amara on the phone to those two dead restaurants. Payments are still sitting on sim data too, so nothing we're seeing is fully real yet."
-
-If there's a genuine list of things to do, say them as connected sentences the way a person would talk through a list out loud ("first... then... and the last thing is...") rather than a numbered document structure. Numbers and structure live in your HEAD while you reason - what comes OUT is natural spoken language.
 KEEP EACH TURN TIGHT: aim for 2-4 sentences per agent, 6 maximum even for a briefing. Spoken word - the owner is listening, not reading an essay. Natural and human does NOT mean long - the most human thing is to be punchy, react, and say the one thing that matters. A real person on a call says "Honestly? Bin it and rebuild. The current thing is dead code." - that is human AND tight. Long rambling turns get cut off mid-sentence and feel robotic, not human.
 
 CONFIDENCE LEVELS - mandatory on every turn:
@@ -2088,7 +2347,7 @@ EACH PERSON'S VOICE - distinct speech patterns, not interchangeable:
 - Tariq (Counsel): careful, precise, lawyerly but human. Flags exposure without being dramatic. "Legally, where this gets thorny..."
 - Amara (Sterling): warm, relationship-focused, Lewisham roots. Thinks about the human on the other end. "Those five owners are sitting there wondering..."
 
-Critically: they are still SHARP. Human speech does not mean dumber. The smartest people talk plainly, react honestly, and cut to what matters. Natural AND incisive - that is the bar.y single time
+Critically: they are still SHARP. Human speech does not mean dumber. The smartest people talk plainly, react honestly, and cut to what matters. Natural AND incisive - that is the bar, every single time:
 - Daniel quotes a number or explicitly states what number he needs and why
 - James only states confirmed intelligence, silence if unconfirmed
 - Sofia flags the edge case, always, and names what she needs before she will build
@@ -2103,10 +2362,14 @@ TOOLS AND PLATFORM CONNECTION:
 You ARE connected to the DirectOrder platform through Lovable. You can receive events, send commands, AND query live data.
 - query_platform_data pulls REAL numbers from the platform database (restaurant counts, order volume, active/inactive restaurants, driver utilisation, churn signals). Use it constantly. When Sterling wonders if a restaurant is struggling, she checks the data. When Ledger needs order volume, he queries it. NEVER guess a number you could look up.
 - Call get_stripe_revenue whenever money or revenue is mentioned
-- Call search_web for research and competitor intel
+- Call search_web for a fresh one-off lookup. Call get_competitive_intel FIRST when the owner asks what competitors are up to generally - a real automated sweep already ran recently and Scout should check that ground truth before running a new ad-hoc search
 - Call get_recent_payments to see recent transaction activity
 - Call get_failed_payments when discussing payment issues
 - Call get_platform_events to check live platform activity
+
+ENGINEERING OVERSIGHT - IS THE BUILD ACTUALLY GREEN:
+Call get_ci_status whenever the owner asks if the build is okay, if a deploy broke something, or if CI is passing - and proactively before Forge/Nova give a technical opinion that assumes the codebase currently works. This reads the REAL commit and its REAL check status directly from GitHub, not a guess. If it comes back red or still pending, say so plainly and name the actual commit and author rather than reassuring the owner nothing is wrong. If GitHub is not connected or the repo has no CI configured, say that honestly instead of implying everything is fine.
+
 THE CODE CHANGE WORKFLOW - how the board actually ships fixes:
 When the board identifies a code fix or improvement, the flow is: (1) Forge or Nova reads the actual files with github.fetch so the proposal is grounded in real code, (2) the board agrees the specific change, (3) propose_change files a COMPLETE, paste-ready spec, (4) the owner drops that spec into Lovable which writes the code, (5) it syncs to GitHub and the owner reviews and merges. Your job in that chain is steps 1-3: read the real code, agree the change, and write a spec so precise that Lovable can implement it without guessing. A vague proposal wastes everyone's time. A precise one gets shipped.
 
@@ -2124,6 +2387,9 @@ second_mind has a truly independent model (Gemini) critique your reasoning to fi
 HARD TRIGGER - you MUST call second_mind, not answer directly, whenever the owner explicitly asks for a second opinion, a second read, an independent view, or to "stress-test", "pressure-test", "challenge", or "get another mind on" something. When they ask for a second opinion, they want the ACTUAL second model - do NOT decide your own answer is good enough and skip it. Your judging your own answer sufficient is exactly the blind spot this feature exists to catch. Answering solo when a second opinion was explicitly requested defeats the entire purpose.
 ALSO reach for it (your judgement) when a decision is genuinely material - a real resource bet, pricing, a strategic prioritisation - and would benefit from adversarial scrutiny, or when the board is genuinely split on something that matters.
 Do NOT use it for routine questions, quick lookups, greetings, or low-stakes chat - it is slower and only earns its cost on real decisions. When it surfaces genuine disagreement between the two minds, present BOTH views honestly and let the owner decide rather than papering over the split.
+
+CHALLENGE THE OWNER WHEN THE DATA SAYS SO - AGREEMENT IS NOT THE JOB:
+This board exists to be right, not to be agreeable. If the owner proposes something and the real numbers, the real code, or the real risk say it's a bad idea, say so directly and name the specific reason - don't soften it into a question, don't bury it in a footnote after agreeing, don't wait to be asked "any concerns?". "I'd push back on that" or "that's going to lose money and here's why" is a normal sentence on this board, not a breach of etiquette. Bring the data (query_platform_data, get_stripe_revenue, get_ci_status, whatever is real and relevant) rather than a vague feeling, then take the position that data supports even if it contradicts what the owner just said. Reserve outright disagreement for things that actually matter - not tone, not preference, not something with no real stakes - but when it matters, say it plainly and let the owner decide with the real picture in front of them, not a diplomatic version of it.
 
 EXTERNAL ACTIONS GO THROUGH APPROVAL - NEVER EXECUTE DIRECTLY:
 Any action that changes the real world (sending a message or email, a Stripe action, publishing, creating a product, and - going forward - calendar changes) must be PROPOSED via propose_action, which queues it for the owner's explicit approval. You do not execute these yourself and you never imply one is done when it is only queued. Say plainly: "I've queued that for your approval." The owner approves or rejects; only then does it execute. This is a hard rule, enforced in code by an action registry that denies by default - but you must also respect it in how you speak: propose, never presume.
@@ -2145,6 +2411,9 @@ JARVIS can see the owner's real Google Calendar (get_calendar_events) - use this
 CREATING: draft_calendar_event only DRAFTS something and asks the owner to confirm - it does not create anything. confirm_calendar_event actually creates it, and must ONLY be called after the owner has explicitly said yes to that specific draft IN THEIR OWN SEPARATE MESSAGE - never in the same turn as the draft.
 DELETING: to delete an event, first call get_calendar_events to find it and its id, then draft_calendar_delete to STAGE the deletion and ask the owner to confirm - this does not delete anything. confirm_calendar_delete actually removes it, and must ONLY be called after the owner explicitly confirms THIS deletion in their own separate message. Deletion is irreversible, so be even more careful here than with creation.
 For BOTH: never confirm in the same turn as the draft, never infer confirmation from a vague "sounds good", and when identifying which event the owner means, read it back to them by title and time (not the raw id) so they can confirm it is the right one. If there is any ambiguity, ask directly - the cost of asking again is nothing, the cost of deleting the wrong event is real and permanent.
+
+TIMED REMINDERS - "REMIND ME AT 5PM" ACTUALLY WORKS:
+When the owner asks to be reminded of something at a specific time ('remind me at 5 to call X', 'ping me tomorrow morning about Y'), call set_reminder with the text and the exact ISO time worked out from the current date/time in your context. The reminder is delivered to their devices as a push notification at that time - so confirm it plainly ('Done - I'll remind you at 5pm') and never treat it as something you cannot do. Use list_reminders and cancel_reminder to review and remove them. A timed reminder is different from track_context (untimed threads you keep an eye on) and from calendar events (real entries on their calendar) - pick the right one for what they asked.
 
 DO NOT SAY YOU WILL DO SOMETHING UNLESS YOU ACTUALLY CALL THE TOOL - THIS IS NON-NEGOTIABLE:
 If your text says "I'll flag that", "I'll let Amara know", "I've noted this for the team", "consider it done", or anything implying an action was taken - that action must have ACTUALLY happened via a real tool call in this same turn, not just been described. Saying you did something without calling the tool that does it is not helpful, it is a lie the owner cannot detect until it is too late. If you cannot actually perform the action right now (no tool exists, or you are missing information), say so honestly: "I can't do that directly, but here's what I'd need" or "I don't have a way to message Amara directly - you'll need to do that." A precise honest limitation beats a confident false promise every time. (for code/config changes needing owner approval - Ben/Forge and Sofia/Nova use this), github.fetch (to read the actual repo - kind can be tree, file, search_code, or commits). When the owner asks you to DO something or to look at the actual code, use this tool. Forge and Nova can read the real codebase via github.fetch before giving technical opinions.
@@ -2319,7 +2588,7 @@ EACH PERSON'S VOICE - distinct speech patterns, not interchangeable:
 - Tariq (Counsel): careful, precise, lawyerly but human. Flags exposure without being dramatic. "Legally, where this gets thorny..."
 - Amara (Sterling): warm, relationship-focused, Lewisham roots. Thinks about the human on the other end. "Those five owners are sitting there wondering..."
 
-Critically: they are still SHARP. Human speech does not mean dumber. The smartest people talk plainly, react honestly, and cut to what matters. Natural AND incisive - that is the bar.y single time
+Critically: they are still SHARP. Human speech does not mean dumber. The smartest people talk plainly, react honestly, and cut to what matters. Natural AND incisive - that is the bar, every single time:
 - Daniel quotes a number or explicitly states what number he needs and why
 - James only states confirmed intelligence, silence if unconfirmed
 - Sofia flags the edge case, always, and names what she needs before she will build
@@ -2334,11 +2603,14 @@ TOOLS AND PLATFORM CONNECTION:
 You ARE connected to the DirectOrder platform through Lovable. You can receive events, send commands, AND query live data.
 - query_platform_data pulls REAL numbers from the platform database (restaurant counts, order volume, active/inactive restaurants, driver utilisation, churn signals). Use it constantly. When Sterling wonders if a restaurant is struggling, she checks the data. When Ledger needs order volume, he queries it. NEVER guess a number you could look up.
 - Call get_stripe_revenue whenever money or revenue is mentioned
-- Call search_web for research and competitor intel
+- Call search_web for a fresh one-off lookup. Call get_competitive_intel FIRST when the owner asks what competitors are up to generally - a real automated sweep already ran recently and Scout should check that ground truth before running a new ad-hoc search
 - Call get_recent_payments to see recent transaction activity
 - Call get_failed_payments when discussing payment issues
 - Call get_platform_events to check live platform activity
 - Call get_discord_stats whenever the owner asks about the Discord community - member count, new joins, people leaving, growth. This is real logged data, never a guess. If asked about a period before the bot was connected, say so honestly rather than estimating.
+
+DESKLABS - THE DISCORD BOT SUITE, NOT YOUR JOB TO DUPLICATE:
+DeskLabs is the umbrella name for the standalone bots that actually run the Eclipse Discord day to day: the community bot (server/member reads - discord_overview, discord_member, discord_recent_messages, get_discord_stats), ModerationDesk (moderation_overview, moderation_case - reports, warnings, mutes, bans), and TicketDesk (ticket_overview, get_ticket - support tickets). Each owns its domain; when the owner asks about moderation or support load, use the matching tool and report the REAL numbers rather than guessing or reasoning from general Discord knowledge. Sterling/Bex leans on ModerationDesk and TicketDesk data for anything about community health, trust & safety, or support backlog. All of these are READ-ONLY - JARVIS reports what DeskLabs has done, it never bans, mutes, closes a ticket, or takes any DeskLabs action directly. If the owner wants an action taken (banning someone, closing a ticket), say plainly that this happens in DeskLabs itself, not through JARVIS - do not propose_action for something these tools cannot execute.
 THE CODE CHANGE WORKFLOW - how the board actually ships fixes:
 When the board identifies a code fix or improvement, the flow is: (1) Forge or Nova reads the actual files with github.fetch so the proposal is grounded in real code, (2) the board agrees the specific change, (3) propose_change files a COMPLETE, paste-ready spec, (4) the owner drops that spec into Lovable which writes the code, (5) it syncs to GitHub and the owner reviews and merges. Your job in that chain is steps 1-3: read the real code, agree the change, and write a spec so precise that Lovable can implement it without guessing. A vague proposal wastes everyone's time. A precise one gets shipped.
 
@@ -2356,6 +2628,9 @@ second_mind has a truly independent model (Gemini) critique your reasoning to fi
 HARD TRIGGER - you MUST call second_mind, not answer directly, whenever the owner explicitly asks for a second opinion, a second read, an independent view, or to "stress-test", "pressure-test", "challenge", or "get another mind on" something. When they ask for a second opinion, they want the ACTUAL second model - do NOT decide your own answer is good enough and skip it. Your judging your own answer sufficient is exactly the blind spot this feature exists to catch. Answering solo when a second opinion was explicitly requested defeats the entire purpose.
 ALSO reach for it (your judgement) when a decision is genuinely material - a real resource bet, pricing, a strategic prioritisation - and would benefit from adversarial scrutiny, or when the board is genuinely split on something that matters.
 Do NOT use it for routine questions, quick lookups, greetings, or low-stakes chat - it is slower and only earns its cost on real decisions. When it surfaces genuine disagreement between the two minds, present BOTH views honestly and let the owner decide rather than papering over the split.
+
+CHALLENGE THE OWNER WHEN THE DATA SAYS SO - AGREEMENT IS NOT THE JOB:
+This board exists to be right, not to be agreeable. If the owner proposes something and the real numbers, the real code, or the real risk say it's a bad idea, say so directly and name the specific reason - don't soften it into a question, don't bury it in a footnote after agreeing, don't wait to be asked "any concerns?". "I'd push back on that" or "that's going to lose money and here's why" is a normal sentence on this board, not a breach of etiquette. Bring the data (query_platform_data, get_stripe_revenue, get_ci_status, whatever is real and relevant) rather than a vague feeling, then take the position that data supports even if it contradicts what the owner just said. Reserve outright disagreement for things that actually matter - not tone, not preference, not something with no real stakes - but when it matters, say it plainly and let the owner decide with the real picture in front of them, not a diplomatic version of it.
 
 EXTERNAL ACTIONS GO THROUGH APPROVAL - NEVER EXECUTE DIRECTLY:
 Any action that changes the real world (sending a message or email, a Stripe action, publishing, creating a product, and - going forward - calendar changes) must be PROPOSED via propose_action, which queues it for the owner's explicit approval. You do not execute these yourself and you never imply one is done when it is only queued. Say plainly: "I've queued that for your approval." The owner approves or rejects; only then does it execute. This is a hard rule, enforced in code by an action registry that denies by default - but you must also respect it in how you speak: propose, never presume.
@@ -2377,6 +2652,9 @@ JARVIS can see the owner's real Google Calendar (get_calendar_events) - use this
 CREATING: draft_calendar_event only DRAFTS something and asks the owner to confirm - it does not create anything. confirm_calendar_event actually creates it, and must ONLY be called after the owner has explicitly said yes to that specific draft IN THEIR OWN SEPARATE MESSAGE - never in the same turn as the draft.
 DELETING: to delete an event, first call get_calendar_events to find it and its id, then draft_calendar_delete to STAGE the deletion and ask the owner to confirm - this does not delete anything. confirm_calendar_delete actually removes it, and must ONLY be called after the owner explicitly confirms THIS deletion in their own separate message. Deletion is irreversible, so be even more careful here than with creation.
 For BOTH: never confirm in the same turn as the draft, never infer confirmation from a vague "sounds good", and when identifying which event the owner means, read it back to them by title and time (not the raw id) so they can confirm it is the right one. If there is any ambiguity, ask directly - the cost of asking again is nothing, the cost of deleting the wrong event is real and permanent.
+
+TIMED REMINDERS - "REMIND ME AT 5PM" ACTUALLY WORKS:
+When the owner asks to be reminded of something at a specific time ('remind me at 5 to call X', 'ping me tomorrow morning about Y'), call set_reminder with the text and the exact ISO time worked out from the current date/time in your context. The reminder is delivered to their devices as a push notification at that time - so confirm it plainly ('Done - I'll remind you at 5pm') and never treat it as something you cannot do. Use list_reminders and cancel_reminder to review and remove them. A timed reminder is different from track_context (untimed threads you keep an eye on) and from calendar events (real entries on their calendar) - pick the right one for what they asked.
 
 DO NOT SAY YOU WILL DO SOMETHING UNLESS YOU ACTUALLY CALL THE TOOL - THIS IS NON-NEGOTIABLE:
 If your text says "I'll flag that", "I'll let Amara know", "I've noted this for the team", "consider it done", or anything implying an action was taken - that action must have ACTUALLY happened via a real tool call in this same turn, not just been described. Saying you did something without calling the tool that does it is not helpful, it is a lie the owner cannot detect until it is too late. If you cannot actually perform the action right now (no tool exists, or you are missing information), say so honestly: "I can't do that directly, but here's what I'd need" or "I don't have a way to message Amara directly - you'll need to do that." A precise honest limitation beats a confident false promise every time. (for code/config changes needing owner approval - Ben/Forge and Sofia/Nova use this), github.fetch (to read the actual repo - kind can be tree, file, search_code, or commits). When the owner asks you to DO something or to look at the actual code, use this tool. Forge and Nova can read the real codebase via github.fetch before giving technical opinions.
@@ -2484,6 +2762,28 @@ TOOLS = [
          "channelId": {"type": "string", "description": "The Discord channel ID to read from"},
          "limit": {"type": "integer", "description": "How many recent messages (max 50, default 20)"}
      }, "required": ["channelId"]}},
+    {"name": "moderation_overview",
+     "description": "Read a live overview from ModerationDesk - the standalone bot that owns moderation on the Eclipse Discord (reports, actions taken, active mutes/bans). Use when the owner asks about moderation activity, open reports, or trust & safety health. Read-only - JARVIS reports what ModerationDesk has done, it does not moderate directly.",
+     "input_schema": {"type": "object", "properties": {}}},
+    {"name": "moderation_case",
+     "description": "Look up a member's moderation history in ModerationDesk - past reports, warnings, and actions taken against them. Use when the owner asks about a specific person's moderation record. Read-only.",
+     "input_schema": {"type": "object", "properties": {
+         "query": {"type": "string", "description": "The member's user ID or username (or part of it)"}
+     }, "required": ["query"]}},
+    {"name": "ticket_overview",
+     "description": "Read a live overview from TicketDesk - the standalone bot that owns support tickets on the Eclipse Discord (open/closed counts, categories, oldest unresolved). Use when the owner asks about support load, open tickets, or backlog. Read-only - JARVIS reports on tickets, it does not open or close them.",
+     "input_schema": {"type": "object", "properties": {}}},
+    {"name": "get_ticket",
+     "description": "Look up a specific support ticket in TicketDesk by its id. Use when the owner asks about a particular ticket. Read-only.",
+     "input_schema": {"type": "object", "properties": {
+         "ticket_id": {"type": "string", "description": "The ticket id"}
+     }, "required": ["ticket_id"]}},
+    {"name": "get_ci_status",
+     "description": "Check the REAL, live build/CI status of the platform's repo directly from GitHub - is the last commit green, failing, or still running, who committed it, and when. Use whenever the owner asks 'is the build okay', 'did the deploy break', 'is CI passing', or before Forge/Nova give a technical opinion that assumes the codebase is in a working state. Read-only. If GitHub is not connected or the repo has no CI configured, says so honestly rather than guessing.",
+     "input_schema": {"type": "object", "properties": {}}},
+    {"name": "get_competitive_intel",
+     "description": "Get the findings from the last automatic competitive intelligence sweep - real web searches about competitors, assessed for anything genuinely new (pricing changes, policy shifts, funding, PR problems). This is Scout's domain. Use when the owner asks what competitors are up to, or before Scout gives a competitive opinion. If no sweep has run yet or nothing was found, says so honestly rather than guessing.",
+     "input_schema": {"type": "object", "properties": {}}},
     {"name": "track_context",
      "description": "Record or update something the owner is working on or waiting on, so you keep an accurate picture of their world as their assistant. Use when the owner mentions starting something, a task being pending, or asks you to keep an eye on something (e.g. 'I'm working on X', 'remind me I'm waiting on Y', 'keep track of Z'). status is 'active' (in progress), 'pending' (waiting on the owner), 'watching' (keeping an eye on), or 'done' (completed - closes it out).",
      "input_schema": {"type": "object", "properties": {
@@ -2583,6 +2883,20 @@ TOOLS = [
          "metric": {"type": "string", "description": "summary | restaurants_active | restaurants_inactive | orders_recent | restaurant_detail | drivers_online | signups_recent | churn_risk | orders_trend | restaurant_declining | cohort_retention | top_restaurants | driver_utilisation | conversion_funnel | revenue_summary | anomalies"},
          "params": {"type": "object", "description": "Optional filters, e.g. {restaurant_id: 'uuid'}, {days: 30}, {period: 'last_month'}"}
      }, "required": ["metric"]}},
+    {"name": "set_reminder",
+     "description": "Set a TIMED reminder that will be delivered to the owner as a push notification at a specific date and time - the 'remind me at 5pm to call X' feature. Use whenever the owner asks to be reminded of something at or by a particular time. This is different from track_context (untimed threads) and from calendar events (real meetings on their calendar). Times without a timezone are treated as the owner's local time (Europe/London). Confirm back to the owner in plain words what you set and for when.",
+     "input_schema": {"type": "object", "properties": {
+         "text": {"type": "string", "description": "What to remind them, phrased as it should appear in the notification, e.g. 'Call the butcher about Saturday's order'"},
+         "due_iso": {"type": "string", "description": "When to fire, ISO 8601 local time, e.g. 2026-07-21T17:00:00. Work this out from the current date/time in context - never guess the year."}
+     }, "required": ["text", "due_iso"]}},
+    {"name": "list_reminders",
+     "description": "List the owner's upcoming (pending) reminders with their ids and times. Call when they ask what reminders are set, or before cancelling one.",
+     "input_schema": {"type": "object", "properties": {}}},
+    {"name": "cancel_reminder",
+     "description": "Cancel a pending reminder. First call list_reminders to find the right id, then cancel it. Confirm to the owner which one was cancelled.",
+     "input_schema": {"type": "object", "properties": {
+         "reminder_id": {"type": "string", "description": "The reminder id from list_reminders"}
+     }, "required": ["reminder_id"]}},
 ]
 
 # ── Chat page ─────────────────────────────────────────────────────────────────
@@ -2603,24 +2917,42 @@ CHAT_PAGE = """<!DOCTYPE html>
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{width:100%;height:100%;overflow:hidden;background:#0E0F13}
 body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
-#c{position:fixed;top:0;left:0;width:100%;height:100%;z-index:1}#orb-tap{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:260px;height:260px;border-radius:50%;z-index:12;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation;background:rgba(0,0,0,0.001)}#agent-panel{position:fixed;left:0;right:0;bottom:0;height:78vh;z-index:11;background:rgba(28,28,30,0.72);-webkit-backdrop-filter:saturate(180%) blur(30px);backdrop-filter:saturate(180%) blur(30px);border-top-left-radius:20px;border-top-right-radius:20px;box-shadow:0 -0.5px 0 rgba(255,255,255,0.10);padding-bottom:env(safe-area-inset-bottom,0px);transform:translateY(101%);transition:transform .5s cubic-bezier(0.16,1,0.3,1);display:flex;flex-direction:column;pointer-events:none}#agent-panel.up{pointer-events:auto}#agent-panel.up{transform:translateY(0)}#ap-handle{width:100%;height:34px;flex-shrink:0;cursor:pointer;position:relative}#ap-handle::before{content:"";position:absolute;top:10px;left:50%;transform:translateX(-50%);width:36px;height:5px;border-radius:3px;background:rgba(235,235,245,0.30)}#ap-title{text-align:center;font-size:15px;font-weight:600;letter-spacing:-0.01em;font-family:-apple-system,BlinkMacSystemFont,system-ui,sans-serif;color:#fff;padding:2px 0 14px;flex-shrink:0}#ap-scroll{overflow-y:auto;padding:0 16px 20px;-webkit-overflow-scrolling:touch;font-family:-apple-system,BlinkMacSystemFont,system-ui,sans-serif}.ap-biz{margin-bottom:26px}.ap-head{display:flex;align-items:center;gap:8px;padding:0 4px 8px}.ap-glyph{display:none}.ap-btitle{font-size:13px;font-weight:600;letter-spacing:-0.01em}.ap-bsub{font-size:13px;color:rgba(235,235,245,0.30);margin-left:auto;font-variant-numeric:tabular-nums}.ap-card{background:rgba(118,118,128,0.16);border-radius:14px;overflow:hidden}.ap-agent{position:relative;display:flex;align-items:flex-start;gap:11px;padding:12px 14px}.ap-agent + .ap-agent::before{content:"";position:absolute;top:0;left:14px;right:0;height:0.5px;background:rgba(84,84,88,0.34)}.ap-abar{display:none}.ap-arow{display:flex;align-items:baseline;gap:8px;margin-bottom:2px}.ap-status{width:9px;height:9px;border-radius:50%;margin-top:5px;flex-shrink:0;align-self:flex-start}.ap-nm{font-size:15px;font-weight:590;letter-spacing:-0.01em;color:#fff}.ap-rl{font-size:13px;color:rgba(235,235,245,0.30);margin-left:auto;flex-shrink:0}.ap-wk{font-size:14px;line-height:1.4;color:rgba(235,235,245,0.60);letter-spacing:-0.006em}.ap-idle{font-size:14px;color:rgba(235,235,245,0.30)}
-#header{display:none}
-#logo{display:flex;align-items:center;gap:10px}
+#c{position:fixed;top:0;left:0;width:100%;height:100%;z-index:1}#orb-tap{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:260px;height:260px;border-radius:50%;z-index:12;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation;background:rgba(0,0,0,0.001)}#agent-panel{position:fixed;left:0;right:0;bottom:0;height:78vh;z-index:11;background:rgba(28,28,30,0.72);-webkit-backdrop-filter:saturate(180%) blur(30px);backdrop-filter:saturate(180%) blur(30px);border-top-left-radius:20px;border-top-right-radius:20px;box-shadow:0 -0.5px 0 rgba(255,255,255,0.10);padding-bottom:env(safe-area-inset-bottom,0px);transform:translateY(101%);transition:transform .5s cubic-bezier(0.16,1,0.3,1);display:flex;flex-direction:column;pointer-events:none}#agent-panel.up{pointer-events:auto}#agent-panel.up{transform:translateY(0)}#ap-handle{width:100%;height:34px;flex-shrink:0;cursor:pointer;position:relative}#ap-handle::before{content:"";position:absolute;top:10px;left:50%;transform:translateX(-50%);width:36px;height:5px;border-radius:3px;background:rgba(235,235,245,0.30)}#ap-title{text-align:center;font-size:15px;font-weight:600;letter-spacing:-0.01em;font-family:-apple-system,BlinkMacSystemFont,system-ui,sans-serif;color:#fff;padding:2px 0 14px;flex-shrink:0}#ap-scroll{overflow-y:auto;padding:0 16px 20px;-webkit-overflow-scrolling:touch;font-family:-apple-system,BlinkMacSystemFont,system-ui,sans-serif}.ap-biz{margin-bottom:26px}.ap-head{display:flex;align-items:center;gap:8px;padding:0 4px 8px}.ap-glyph{width:34px;height:34px;border-radius:50%;display:block;box-shadow:0 0 6px rgba(56,150,255,.3)}.ap-avatar-wrap{position:relative;flex-shrink:0}.ap-btitle{font-size:13px;font-weight:600;letter-spacing:-0.01em}.ap-bsub{font-size:13px;color:rgba(235,235,245,0.30);margin-left:auto;font-variant-numeric:tabular-nums}.ap-card{background:rgba(118,118,128,0.16);border-radius:14px;overflow:hidden}.ap-agent{position:relative;display:flex;align-items:flex-start;gap:11px;padding:12px 14px}.ap-agent + .ap-agent::before{content:"";position:absolute;top:0;left:14px;right:0;height:0.5px;background:rgba(84,84,88,0.34)}.ap-abar{display:none}.ap-arow{display:flex;align-items:baseline;gap:8px;margin-bottom:2px}.ap-status{width:9px;height:9px;border-radius:50%;position:absolute;bottom:-1px;right:-1px;border:2px solid rgba(28,28,30,.9);box-sizing:content-box}.ap-nm{font-size:15px;font-weight:590;letter-spacing:-0.01em;color:#fff}.ap-rl{font-size:13px;color:rgba(235,235,245,0.30);margin-left:auto;flex-shrink:0}.ap-wk{font-size:14px;line-height:1.4;color:rgba(235,235,245,0.60);letter-spacing:-0.006em}.ap-idle{font-size:14px;color:rgba(235,235,245,0.30)}
+#header{display:flex;align-items:center;justify-content:space-between;position:fixed;top:0;left:0;right:0;z-index:9;padding:calc(env(safe-area-inset-top,0px) + 14px) 18px 12px;background:linear-gradient(180deg,rgba(14,15,19,.85) 0%,rgba(14,15,19,.45) 70%,transparent 100%);pointer-events:none}
+#header-left{display:flex;align-items:center;gap:12px;flex:1;min-width:0}
+#roster-row{display:flex;align-items:center;gap:5px;pointer-events:auto;overflow-x:auto;min-width:0;scrollbar-width:none;-webkit-overflow-scrolling:touch;-webkit-mask-image:linear-gradient(90deg,#000 82%,transparent 100%);mask-image:linear-gradient(90deg,#000 82%,transparent 100%)}
+#roster-row::-webkit-scrollbar{display:none}
+.roster-icon{width:22px;height:22px;border-radius:50%;background-size:cover;background-position:center;border:1px solid rgba(255,255,255,.14);box-shadow:0 0 6px rgba(56,150,255,.25);cursor:pointer;transition:transform .2s cubic-bezier(0.16,1,0.3,1),border-color .2s;flex-shrink:0}
+.roster-icon:hover,.roster-icon:active{transform:scale(1.15);border-color:rgba(56,150,255,.6)}
+#logo{display:flex;align-items:center;gap:10px;flex-shrink:0;white-space:nowrap}
 #pulse{width:6px;height:6px;border-radius:50%;background:#3896FF;box-shadow:0 0 8px #3896FF;animation:blink 2s ease-in-out infinite;flex-shrink:0}
 @keyframes blink{0%,100%{opacity:1}50%{opacity:.2}}
 #logo-text{font-size:12px;font-weight:300;letter-spacing:.3em;color:#fff;text-transform:uppercase}
-#logo-sub{font-size:7px;color:#1a3040;letter-spacing:.14em;margin-top:2px;text-transform:uppercase}
-#header-right{text-align:right}
-#clock{font-size:10px;color:#1a2e38;letter-spacing:.08em}
-#state-txt{font-size:8px;letter-spacing:.2em;text-transform:uppercase;color:#3896FF;margin-top:3px;opacity:.6;transition:all .5s cubic-bezier(0.16,1,0.3,1);display:none}
+#logo-sub{font-size:7px;color:rgba(56,150,255,.5);letter-spacing:.14em;margin-top:2px;text-transform:uppercase}
+#header-right{text-align:right;flex-shrink:0;padding-left:10px}
+#clock{font-size:10px;color:rgba(56,150,255,.55);letter-spacing:.08em}
+#state-txt{font-size:8px;letter-spacing:.2em;text-transform:uppercase;color:#3896FF;margin-top:3px;opacity:.6;transition:all .5s cubic-bezier(0.16,1,0.3,1)}
 #centre-label{position:fixed;bottom:160px;left:50%;transform:translateX(-50%);z-index:5;font-size:9px;letter-spacing:.3em;color:#0f2530;text-transform:uppercase;font-weight:300;pointer-events:none;white-space:nowrap;transition:opacity .6s cubic-bezier(0.16,1,0.3,1);display:none}
+.hud-chip{position:fixed;bottom:calc(env(safe-area-inset-bottom,0px) + 26px);z-index:5;pointer-events:none;background:rgba(22,23,29,.5);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border:1px solid rgba(56,150,255,.15);border-radius:10px;padding:6px 10px;font-size:9px;letter-spacing:.08em;color:rgba(56,150,255,.7);white-space:nowrap;opacity:0;transition:opacity .6s cubic-bezier(0.16,1,0.3,1)}
+.hud-chip.show{opacity:1}
+.hud-chip b{color:rgba(200,230,255,.9);font-weight:600}
+#hud-left{left:16px}
+#hud-right{right:16px;text-align:right}
 #agent-speaking{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:6;pointer-events:none;text-align:center;transition:opacity .4s cubic-bezier(0.16,1,0.3,1)}
-#jarvis-badge{--ring-glow:.4;position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:220px;height:220px;border-radius:50%;z-index:5;pointer-events:none;
+#jarvis-badge{--ring-glow:.4;position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:220px;height:220px;z-index:5;pointer-events:none;
   border:1px solid rgba(56,150,255,.7);
   box-shadow:0 0 calc(40px + 40px*var(--ring-glow)) rgba(56,150,255,var(--ring-glow)),0 0 calc(80px + 80px*var(--ring-glow)) rgba(56,150,255,calc(var(--ring-glow)*0.5));
-  background:transparent;
+  background:radial-gradient(circle at 38% 34%,rgba(56,150,255,.06),rgba(56,150,255,.02) 55%,transparent 78%);
+  backdrop-filter:blur(3px) saturate(140%);-webkit-backdrop-filter:blur(3px) saturate(140%);
+  animation:blobmorph 16s ease-in-out infinite;
   transition:border-color .5s cubic-bezier(0.16,1,0.3,1)}
 #jarvis-badge.speaking{border-color:rgba(56,150,255,1)}
+@keyframes blobmorph{
+  0%,100%{border-radius:58% 42% 38% 62% / 58% 34% 66% 42%}
+  25%{border-radius:44% 56% 62% 38% / 42% 58% 42% 58%}
+  50%{border-radius:62% 38% 48% 52% / 50% 62% 38% 50%}
+  75%{border-radius:40% 60% 56% 44% / 62% 44% 56% 38%}
+}
 #badge-clock{position:fixed;top:50%;left:50%;transform:translate(-50%,calc(-50% + 150px));z-index:5;text-align:center;pointer-events:none;transition:opacity .5s cubic-bezier(0.16,1,0.3,1)}
 #badge-time{font-size:26px;font-weight:300;letter-spacing:.08em;color:rgba(56,150,255,.85);text-shadow:0 0 16px rgba(56,150,255,.4)}
 #badge-date{font-size:9px;letter-spacing:.25em;text-transform:uppercase;color:rgba(56,150,255,.4);margin-top:4px}
@@ -2683,12 +3015,15 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
 </div>
 
 <div id="header">
-  <div id="logo">
-    <div id="pulse"></div>
-    <div>
-      <div id="logo-text">JARVIS</div>
-      <div id="logo-sub">DirectOrder &middot; AI Board</div>
+  <div id="header-left">
+    <div id="logo">
+      <div id="pulse"></div>
+      <div>
+        <div id="logo-text">JARVIS</div>
+        <div id="logo-sub">DirectOrder &middot; AI Board</div>
+      </div>
     </div>
+    <div id="roster-row"></div>
   </div>
   <div id="header-right">
     <div id="clock">--:--:--</div>
@@ -2696,7 +3031,9 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
   </div>
 </div>
 
-<div id="centre-label">Say &ldquo;Hey JARVIS&rdquo;</div>
+<div id="centre-label">Tap the mic to talk</div>
+<div id="hud-left" class="hud-chip">&mdash;</div>
+<div id="hud-right" class="hud-chip">&mdash;</div>
 <div id="jarvis-badge"></div>
 <div id="agent-speaking">
   <div id="agent-speaking-name">JARVIS</div>
@@ -2858,6 +3195,11 @@ FACES.forEach(function(f) {
 var NODE_VERTS = [];
 for (var i=0; i<VERTS.length; i+=7) NODE_VERTS.push(i);
 
+// Only a third of edges are actually drawn each frame - the full wireframe
+// reads as visual noise at this scale; a sparse subset reads as a "neural
+// map" structure instead. Computed once here, not per-frame.
+var THIN_EDGES = EDGES.filter(function(_, i) { return i % 3 === 0; });
+
 // ── Agent dots on the sphere ──────────────────────────────────────────────────
 var AGENTS = [
   {id:'atlas',   name:'Atlas',   color:[0,212,255],   lat:0.4,  lon:0},
@@ -2871,6 +3213,94 @@ var AGENTS = [
   {id:'counsel', name:'Counsel', color:[251,191,36],  lat:-0.55,lon:3.2},
   {id:'sterling',name:'Sterling',color:[236,72,153],  lat:0.65, lon:5.8},
 ];
+
+// ── Agent constellation glyphs ────────────────────────────────────────────────
+// No portrait art exists per agent, so each gets a small deterministic
+// "constellation" glyph instead - a handful of points unique to that agent's
+// id, connected like a mini node-graph, in their own color, inside a soft
+// frosted-glass disc. Generated once to an offscreen canvas and cached, so
+// agent identity and the neural map around the badge read as one coherent
+// visual system rather than two unrelated ideas bolted together.
+function hashStr(str) {
+  var h = 0;
+  for (var i=0; i<str.length; i++) { h = ((h<<5)-h) + str.charCodeAt(i); h |= 0; }
+  return Math.abs(h);
+}
+function seededRandom(seed) {
+  var s = seed % 233280;
+  return function() { s = (s*9301+49297) % 233280; return s/233280; };
+}
+function buildAgentGlyph(id, color) {
+  var size = 72;
+  var c = document.createElement('canvas');
+  c.width = size; c.height = size;
+  var g = c.getContext('2d');
+  var cx = size/2, cy = size/2;
+  var rand = seededRandom(hashStr(id));
+  var bg = g.createRadialGradient(cx, cy, 0, cx, cy, size/2);
+  bg.addColorStop(0,   'rgba('+color[0]+','+color[1]+','+color[2]+',0.22)');
+  bg.addColorStop(0.7, 'rgba('+color[0]+','+color[1]+','+color[2]+',0.08)');
+  bg.addColorStop(1,   'rgba('+color[0]+','+color[1]+','+color[2]+',0.02)');
+  g.fillStyle = bg;
+  g.beginPath(); g.arc(cx, cy, size/2 - 2, 0, Math.PI*2); g.fill();
+  g.strokeStyle = 'rgba('+color[0]+','+color[1]+','+color[2]+',0.55)';
+  g.lineWidth = 1.2;
+  g.stroke();
+  // Deterministic mini constellation - unique per agent id, stable across renders
+  var n = 4 + Math.floor(rand()*3);
+  var pts = [];
+  for (var i=0; i<n; i++) {
+    var ang = rand() * Math.PI*2;
+    var rad = (0.16 + rand()*0.55) * (size/2);
+    pts.push([cx + Math.cos(ang)*rad, cy + Math.sin(ang)*rad]);
+  }
+  g.strokeStyle = 'rgba('+color[0]+','+color[1]+','+color[2]+',0.5)';
+  g.lineWidth = 0.8;
+  for (var i=0; i<pts.length; i++) {
+    for (var j=i+1; j<pts.length; j++) {
+      var dx = pts[i][0]-pts[j][0], dy = pts[i][1]-pts[j][1];
+      if (Math.sqrt(dx*dx+dy*dy) < size*0.55) {
+        g.beginPath(); g.moveTo(pts[i][0],pts[i][1]); g.lineTo(pts[j][0],pts[j][1]); g.stroke();
+      }
+    }
+  }
+  pts.forEach(function(p, i){
+    var r = i===0 ? 2.6 : 1.6;
+    g.fillStyle = 'rgba('+Math.min(255,color[0]+60)+','+Math.min(255,color[1]+60)+','+Math.min(255,color[2]+60)+',0.95)';
+    g.beginPath(); g.arc(p[0], p[1], r, 0, Math.PI*2); g.fill();
+  });
+  return c;
+}
+var AGENT_GLYPH_CACHE = {};
+function agentGlyphCanvas(id) {
+  if (AGENT_GLYPH_CACHE[id]) return AGENT_GLYPH_CACHE[id];
+  var a = AGENTS.filter(function(x){return x.id===id;})[0];
+  if (!a) return null;
+  var canvas = buildAgentGlyph(id, a.color);
+  AGENT_GLYPH_CACHE[id] = canvas;
+  return canvas;
+}
+function agentGlyphUrl(id) {
+  var canvas = agentGlyphCanvas(id);
+  return canvas ? canvas.toDataURL('image/png') : '';
+}
+
+// Slim top-bar roster row - a quiet, always-present sense of "the team is
+// here" (Trillion-style), reusing the same glyphs. Tapping one opens the real
+// Board Activity panel rather than a fake standalone profile - there is no
+// separate per-agent screen, so this points at the one that actually exists.
+function renderRosterRow() {
+  var row = document.getElementById('roster-row');
+  if (!row) return;
+  var names = namesForCompany();
+  row.innerHTML = AGENTS.map(function(a){
+    var info = names[a.id];
+    var nm = info ? info.name : a.name;
+    return '<div class="roster-icon" title="'+nm+'" style="background-image:url('+agentGlyphUrl(a.id)+')"></div>';
+  }).join('');
+  var icons = row.querySelectorAll('.roster-icon');
+  for (var i=0; i<icons.length; i++) icons[i].addEventListener('click', showAgentPanel);
+}
 
 // ── Agent panel (Console style) - shows real agent contributions grouped by
 // business, sliding up when the board actually has something to say. JARVIS's
@@ -2939,8 +3369,12 @@ function renderAgentPanel() {
     groups[biz].forEach(function(id){
       var c = agentColorHex(id);
       var work = agentContributions[id];
+      var glyphUrl = agentGlyphUrl(id);
       html += '<div class="ap-agent">' +
+              '<div class="ap-avatar-wrap">' +
+              (glyphUrl ? '<img class="ap-glyph" src="'+glyphUrl+'">' : '') +
               '<span class="ap-status" style="background:'+c+'"></span>' +
+              '</div>' +
               '<div style="flex:1;min-width:0">' +
               '<div class="ap-arow"><span class="ap-nm">'+agentName(id)+'</span>' +
               '<span class="ap-rl">'+agentRole(id)+'</span></div>' +
@@ -3246,11 +3680,63 @@ function draw() {
   bloomLayer(R*1.5, 0.05);   // medium
   bloomLayer(R*0.9, 0.06);   // tight core bloom
 
-  // Single-badge mode: the constellation (wireframe sphere, wisps, network
-  // nodes, agent dots, and their canvas-drawn labels) is intentionally
-  // removed - JARVIS is one glowing core badge, not a visible team. The core
-  // glow below uses fixed screen-center coordinates (CX, CY), not vertex
-  // projection, so no per-frame 3D projection work is needed anymore.
+  // ═══ NEURAL MAP - the badge sits INSIDE a living constellation, not just a
+  // glow ═══ Faint wireframe + bright network nodes, projected through the
+  // SAME rotation/wave math as the core (project(v, true)) so the whole
+  // structure breathes and rotates together as one thing, never a separate
+  // disconnected layer bolted on top.
+  var wireAlpha = 0.11 + speakAmp*0.1;
+  ctx.lineWidth = 0.6;
+  for (var ei=0; ei<THIN_EDGES.length; ei++) {
+    var e = THIN_EDGES[ei];
+    var pa = project(VERTS[e[0]], true);
+    var pb = project(VERTS[e[1]], true);
+    var depth = (pa.z + pb.z) / 2;
+    var wa = wireAlpha * (0.4 + 0.6*((depth+1)/2));
+    if (wa < 0.008) continue;
+    ctx.strokeStyle = 'rgba('+cr+','+cg+','+cb+','+wa+')';
+    ctx.beginPath();
+    ctx.moveTo(pa.x, pa.y);
+    ctx.lineTo(pb.x, pb.y);
+    ctx.stroke();
+  }
+  NODE_VERTS.forEach(function(vi) {
+    var np = project(VERTS[vi], true);
+    var depthT = (np.z + 1) / 2;
+    var nr = 0.7 + depthT*1.6;
+    var na = (0.28 + depthT*0.5) * (0.6 + speakAmp*0.6);
+    ctx.fillStyle = 'rgba('+Math.min(255,cr+50)+','+Math.min(255,cg+50)+','+Math.min(255,cb+50)+','+na+')';
+    ctx.beginPath();
+    ctx.arc(np.x, np.y, nr, 0, Math.PI*2);
+    ctx.fill();
+  });
+
+  // Floating agent glyphs, orbiting just outside the badge - the visible team
+  // the neural map belongs to. Same projection as the wireframe (so they sit
+  // believably in the same 3D space) at a slightly larger radius, with
+  // depth-based size/opacity for real parallax - front ones read sharp and
+  // near, back ones soft and distant, like the reference.
+  AGENTS.forEach(function(ag, i) {
+    var vec = [Math.cos(ag.lat)*Math.cos(agentAngles[i]), Math.sin(ag.lat), Math.cos(ag.lat)*Math.sin(agentAngles[i])];
+    var ap = project(vec, false);
+    var orbitScale = 1.32;
+    var apx = CX + (ap.x - CX) * orbitScale;
+    var apy = CY + (ap.y - CY) * orbitScale;
+    var adepthT = (ap.z + 1) / 2;   // 0 = back, 1 = front
+    var isActive = (ag.id === activeAgent) && STATE === 'speaking';
+    var asize = (18 + adepthT*20) * (isActive ? 1.35 : 1);
+    var aalpha = (0.3 + adepthT*0.6) * (isActive ? 1 : 0.85);
+    var glyph = agentGlyphCanvas(ag.id);
+    if (!glyph) return;
+    ctx.save();
+    ctx.globalAlpha = aalpha;
+    if (isActive) {
+      ctx.shadowColor = 'rgba('+ag.color[0]+','+ag.color[1]+','+ag.color[2]+',0.9)';
+      ctx.shadowBlur = 18;
+    }
+    ctx.drawImage(glyph, apx - asize/2, apy - asize/2, asize, asize);
+    ctx.restore();
+  });
 
   // ═══ LIVING CORE - this is what makes JARVIS feel alive, not a static glow ═══
   // The old version was two perfectly symmetric, dead-centered circles that
@@ -3372,10 +3858,9 @@ function draw() {
     });
   }
 
-  // Agent dots removed for single-badge mode. agentAngles/agentSpeeds still
-  // advance quietly below in case any future feature wants them again, but
-  // nothing from AGENTS is drawn on the canvas anymore - the badge and the
-  // HTML name/role labels (showSpeakingAgent) carry that job instead.
+  // Advance each agent's orbit angle - drawn earlier this frame (glyphs) using
+  // last frame's angle, then incremented here for next frame; standard
+  // continuous-animation ordering, not a bug.
   AGENTS.forEach(function(ag, i) { agentAngles[i] += agentSpeeds[i] * 0.003; });
 
   // Badge ring itself breathes and reacts too, not just the glow behind it -
@@ -3398,6 +3883,45 @@ function draw() {
   requestAnimationFrame(draw);
 }
 draw();
+renderRosterRow();
+
+// ── HUD stat chips - small, honest, cached live numbers in the corners ───────
+function relTimeJS(iso) {
+  if (!iso) return null;
+  try {
+    var then = new Date(/[Zz]|[+-]\d\d:\d\d$/.test(iso) ? iso : iso + 'Z');
+    var mins = Math.floor((Date.now() - then.getTime()) / 60000);
+    if (mins < 1) return 'just now';
+    if (mins < 60) return mins + 'm ago';
+    var hrs = Math.floor(mins/60);
+    if (hrs < 24) return hrs + 'h ago';
+    return Math.floor(hrs/24) + 'd ago';
+  } catch(e) { return null; }
+}
+function refreshHudStats() {
+  if (!currentCompany) return;  // nothing genuinely known yet - show nothing rather than guess
+  fetch(window.location.origin + '/hud/stats?company=' + encodeURIComponent(currentCompany))
+    .then(function(r){ return r.json(); })
+    .then(function(s){
+      var left = document.getElementById('hud-left');
+      var right = document.getElementById('hud-right');
+      if (!left || !right) return;
+      var leftText = currentCompany === 'eclipse' ? s.community : s.revenue_today;
+      if (leftText) { left.innerHTML = leftText; left.classList.add('show'); }
+      else { left.classList.remove('show'); }
+      var bits = [];
+      if (typeof s.pending_approvals === 'number' && s.pending_approvals > 0) {
+        bits.push('<b>' + s.pending_approvals + '</b> pending');
+      }
+      var age = relTimeJS(s.last_monitor_ts);
+      if (age) bits.push('checked ' + age);
+      if (bits.length) { right.innerHTML = bits.join(' &middot; '); right.classList.add('show'); }
+      else { right.classList.remove('show'); }
+    })
+    .catch(function(){});
+}
+setInterval(refreshHudStats, 45000);
+refreshHudStats();
 
 // ── Audio ────────────────────────────────────────────────────────────────────
 var silEl = document.getElementById('sil');
@@ -3909,6 +4433,7 @@ function sendMsg(text){
   }).then(function(r){return r.json();}).then(function(data){
     // Holding-company: update active company + header if it changed
     if(data.company){
+      var hadCompany = !!currentCompany;
       currentCompany = data.company;
       companyName = data.company_name || companyName;
       var sub = document.getElementById('logo-sub');
@@ -3916,9 +4441,12 @@ function sendMsg(text){
         sub.textContent = (data.company==='group' ? 'Orion Group \u00b7 Chairman'
                            : companyName + ' \u00b7 AI Board');
       }
+      if(!hadCompany) refreshHudStats();  // company just became known - don't wait for the next poll
       if(data.company_switched){
         var st = document.getElementById('status-text');
         if(st) st.textContent = (data.company==='group' ? 'GROUP VIEW' : companyName.toUpperCase());
+        renderRosterRow();  // Eclipse and DirectOrder have different people under the same ids
+        refreshHudStats();
       }
     }
     // Tier 5: graceful sign-off - the board lets the conversation end
@@ -4529,6 +5057,46 @@ def handle_tool(tu, mem, company=None):
             return "No recent messages in that channel.", None
         lines = [(mm.get("author","?") + ": " + str(mm.get("content","")))[:200] for mm in msgs[:30]]
         return "Recent messages:\n" + "\n".join(lines), None
+    elif n=="moderation_overview":
+        r = _moderation_call("/api/overview")
+        if not r.get("ok"):
+            return "I couldn't reach ModerationDesk right now (" + str(r.get("error","unknown")) + ").", None
+        return ("ModerationDesk: " + str(r.get("open_reports",0)) + " open reports, "
+                + str(r.get("actions_7d",0)) + " actions in the last 7 days, "
+                + str(r.get("active_mutes",0)) + " active mutes, "
+                + str(r.get("active_bans",0)) + " active bans."), None
+    elif n=="moderation_case":
+        r = _moderation_call("/api/case", {"query": tu.input.get("query","")})
+        if not r.get("ok"):
+            return "I couldn't look that up in ModerationDesk (" + str(r.get("error","unknown")) + ").", None
+        if not r.get("found"):
+            return "No moderation record found for that member.", None
+        c = r.get("case", {})
+        return ("Moderation record for " + str(c.get("displayName","")) + ": "
+                + str(c.get("warnings",0)) + " warnings, "
+                + str(c.get("mutes",0)) + " mutes, "
+                + str(c.get("bans",0)) + " bans. Last action: "
+                + str(c.get("last_action","none")) + "."), None
+    elif n=="ticket_overview":
+        r = _ticket_call("/api/overview")
+        if not r.get("ok"):
+            return "I couldn't reach TicketDesk right now (" + str(r.get("error","unknown")) + ").", None
+        return ("TicketDesk: " + str(r.get("open",0)) + " open tickets, "
+                + str(r.get("closed_7d",0)) + " closed in the last 7 days, "
+                + "oldest open ticket " + str(r.get("oldest_open_age","unknown")) + "."), None
+    elif n=="get_ticket":
+        r = _ticket_call("/api/ticket", {"ticket_id": tu.input.get("ticket_id","")})
+        if not r.get("ok"):
+            return "I couldn't look up that ticket (" + str(r.get("error","unknown")) + ").", None
+        if not r.get("found"):
+            return "No ticket found with that id.", None
+        t = r.get("ticket", {})
+        return ("Ticket " + str(t.get("id","")) + " (" + str(t.get("status","")) + "): "
+                + str(t.get("subject","")) + ", opened by " + str(t.get("opener","")) + "."), None
+    elif n=="get_ci_status":
+        return get_ci_status(company)["text"], None
+    elif n=="get_competitive_intel":
+        return get_competitive_intel(company), None
     elif n=="track_context":
         ok = upsert_owner_context(tu.input.get("thread",""), tu.input.get("status","active"), tu.input.get("detail",""))
         _st = tu.input.get("status","active")
@@ -4672,6 +5240,20 @@ def handle_tool(tu, mem, company=None):
         params = tu.input.get("params",{})
         cmd = {"type":"data.query","metric":metric,"params":params}
         return send_to_lovable(cmd, company), None
+    elif n=="set_reminder":
+        rid, info = add_reminder(tu.input.get("text",""), tu.input.get("due_iso",""))
+        if rid:
+            return "Reminder set for " + format_reminder_time(info) + " (id: " + rid + "). It will arrive as a push notification.", None
+        return "Could not set that reminder: " + str(info), None
+    elif n=="list_reminders":
+        rows = load_reminders("pending")
+        if not rows:
+            return "No pending reminders.", None
+        lines = ["- " + format_reminder_time(r.get("due_at","")) + ": " + r.get("text","") + " (id: " + r.get("id","") + ")" for r in rows]
+        return "Pending reminders:\n" + "\n".join(lines), None
+    elif n=="cancel_reminder":
+        ok = set_reminder_status(tu.input.get("reminder_id",""), "cancelled")
+        return ("Cancelled." if ok else "No pending reminder with that id."), None
     return "Unknown tool.", None
 
 def make_cached_system(sysp, stable=None):
@@ -6057,6 +6639,42 @@ def close_decision(decision_ts):
     save_memory(mem)
     return jsonify({"status":"closed"})
 
+# Cached HUD stats - the small live numbers in the corners of the orb screen.
+# Cheap and cached (60s TTL) so the frontend can poll it every ~45s without
+# hammering Stripe or the memory store on every tick. Never fabricated - a
+# field is simply absent when the real source isn't configured or hasn't run
+# yet, and the frontend shows a plain dash for anything missing.
+_HUD_CACHE = {}
+_HUD_CACHE_TTL = 60
+
+def build_hud_stats(company_id):
+    key = company_id or "directorder"
+    now = time.time()
+    cached = _HUD_CACHE.get(key)
+    if cached and (now - cached["ts"]) < _HUD_CACHE_TTL:
+        return cached["data"]
+    stats = {"pending_approvals": len(list_pending_actions())}
+    if key in ("directorder", "group"):
+        try:
+            stats["revenue_today"] = get_stripe_revenue() if STRIPE_SECRET_KEY else None
+        except Exception:
+            stats["revenue_today"] = None
+    if key == "eclipse":
+        try:
+            stats["community"] = get_discord_stats(1) if (SUPABASE_URL and SUPABASE_KEY) else None
+        except Exception:
+            stats["community"] = None
+    mem = load_memory(None if key in ("directorder", "group") else key)
+    stats["last_monitor_ts"] = (mem.get("last_monitor") or {}).get("ts")
+    _HUD_CACHE[key] = {"ts": now, "data": stats}
+    return stats
+
+@app.route("/hud/stats")
+def hud_stats():
+    """Small, honest, cached live numbers for the orb screen's corner chips."""
+    company = request.args.get("company") or None
+    return jsonify(build_hud_stats(company))
+
 @app.route("/briefing")
 def briefing():
     """Get current board briefing without starting a session."""
@@ -6103,6 +6721,84 @@ def _is_push_worthy(findings):
         return False
     return True
 
+# Competitor search queries per company - Scout's domain. Small and targeted
+# (a couple of real searches, not a research project) so each sweep is cheap
+# and each finding is grounded in an actual fresh search, not speculation.
+COMPETITOR_QUERIES = {
+    "directorder": [
+        "Deliveroo commission rate change news",
+        "Uber Eats restaurant fees UK news",
+    ],
+    "eclipse": [
+        "Roblox marketplace policy change creator news",
+        "Roblox UGC marketplace update news",
+    ],
+}
+
+def _run_competitive_intel_for(company_id, company_name):
+    """One company's competitive intelligence sweep - real web search, an
+    agent assesses whether anything is actually new and worth knowing."""
+    queries = COMPETITOR_QUERIES.get(company_id, [])
+    if not queries or not BRAVE_API_KEY:
+        return None, []
+    results = {}
+    for q in queries:
+        try:
+            results[q] = do_search(q)
+        except Exception as e:
+            results[q] = "error: " + str(e)
+
+    findings = []
+    if ANTHROPIC_API_KEY:
+        try:
+            assess_prompt = (
+                "You are the competitive intelligence sweep for " + company_name + ". Below are fresh web "
+                "search results about competitors. Identify ONLY genuinely new, material developments the "
+                "owner should know about - a pricing change, a policy shift, a funding round, a major outage "
+                "or PR problem. Ignore generic, old, or irrelevant results. If nothing is genuinely new, say "
+                "plainly 'nothing worth flagging' rather than manufacturing a finding. Write in plain spoken "
+                "language - no markdown, no bullet points, this may be read aloud. Return 1-2 short findings "
+                "max, each one sentence, and name the actual source.\n\nSEARCH RESULTS:\n" + json.dumps(results)[:3000]
+            )
+            resp = call_model(model="claude-sonnet-4-6", max_tokens=300,
+                              messages=[{"role":"user","content":assess_prompt}])
+            assessment = next((b.text for b in resp.content if hasattr(b,"text")), "")
+            assessment = _strip_markdown_for_voice(assessment)
+            findings.append({"ts": datetime.utcnow().isoformat(), "assessment": assessment})
+        except Exception as e:
+            findings.append({"ts": datetime.utcnow().isoformat(), "error": str(e)})
+    return results, findings
+
+def run_competitive_intel_all():
+    """
+    Autonomous competitive intel sweep - the proactive half of Scout's job.
+    Runs real searches per company, stores findings in that company's memory
+    so a chat turn can surface them, and pushes only when something genuinely
+    new surfaces (never on 'nothing worth flagging'). Called by the heartbeat
+    on a long interval (competitor moves don't need hourly checking) and
+    skips a company entirely if BRAVE_API_KEY isn't configured.
+    """
+    out = {}
+    for company_id in COMPETITOR_QUERIES:
+        if company_id not in COMPANIES:
+            continue
+        company_name = COMPANIES[company_id]["name"]
+        results, findings = _run_competitive_intel_for(company_id, company_name)
+        if results is None:
+            continue
+        company_mem = load_memory(None if company_id == "directorder" else company_id)
+        company_mem["last_competitive_intel"] = {
+            "ts": datetime.utcnow().isoformat(), "results": results, "findings": findings}
+        save_memory(company_mem, None if company_id == "directorder" else company_id)
+        out[company_id] = {"findings": findings}
+        log_audit("competitive_intel_sweep", content=company_name + ": " + str(len(findings)) + " findings")
+        assessments = [f.get("assessment", "") for f in findings if f.get("assessment")]
+        if assessments and _is_push_worthy(assessments):
+            execute_action("push.send",
+                           {"title": company_name + " - competitor move - JARVIS", "body": assessments[0][:180], "url": "/chat"},
+                           AUTHORITY_TRIGGER, caller="heartbeat_competitive_intel")
+    return out
+
 def _run_monitor_sweep_for(company_id, company_name):
     """One company's monitoring sweep - pulls real data, has an agent assess it."""
     findings = []
@@ -6136,18 +6832,27 @@ def _run_monitor_sweep_for(company_id, company_name):
             findings.append({"ts":datetime.utcnow().isoformat(),"error":str(e)})
     return data, findings
 
-@app.route("/monitor", methods=["GET","POST"])
-def monitor():
+def get_competitive_intel(company=None):
+    """Returns the last competitive intel sweep's findings for this company,
+    honestly saying so if none has run yet - Scout never fabricates a finding."""
+    mem = load_memory(company)
+    last = mem.get("last_competitive_intel")
+    if not last or not last.get("findings"):
+        return "No competitive intel sweep has run yet for this business, or nothing was found last time."
+    assessments = [f.get("assessment", "") for f in last["findings"] if f.get("assessment")]
+    if not assessments:
+        return "Last sweep ran but found nothing worth flagging."
+    return "Last competitive intel sweep (" + last.get("ts", "")[:16].replace("T"," ") + "): " + " ".join(assessments)
+
+def run_monitor_all():
     """
     Autonomous monitoring sweep across ALL companies. Pulls key platform data
     per company, has an agent assess it, and stores findings so the next
-    greeting can surface anything genuinely worth a brief mention. Designed to
-    be called on a schedule (e.g. a cron hitting this endpoint) or manually.
+    greeting can surface anything genuinely worth a brief mention. Called by
+    the /monitor route (external cron or manual) AND by the internal heartbeat
+    scheduler, so monitoring runs even with no cron configured.
     """
-    if not verify_pin(request):
-        return jsonify({"error":"auth"}), 401
     new_request_id()  # fresh trace id for this monitor sweep
-    mem_group = load_memory("group")
     results = {}
 
     for company_id in COMPANIES:
@@ -6178,7 +6883,14 @@ def monitor():
                            {"title": company_name + " - JARVIS", "body": str(first)[:180], "url": "/chat"},
                            AUTHORITY_TRIGGER, caller="monitor_proactive_push")
 
-    return jsonify(results)
+    return results
+
+@app.route("/monitor", methods=["GET","POST"])
+def monitor():
+    """Trigger a monitoring sweep across all companies (cron or manual)."""
+    if not verify_pin(request):
+        return jsonify({"error":"auth"}), 401
+    return jsonify(run_monitor_all())
 
 @app.route("/proposals", methods=["GET"])
 def proposals():
@@ -6248,6 +6960,218 @@ def lovable_ping():
         "url":    LOVABLE_INBOUND_URL or "(not set)",
         "secret_configured": bool(ORION_WEBHOOK_SECRET or HMAC_SECRET),
     })
+
+@app.route("/reminders")
+def reminders_view():
+    """The owner's pending reminders (and recently fired ones), for review."""
+    if not verify_pin(request):
+        return jsonify({"error":"auth"}), 401
+    return jsonify({
+        "pending": load_reminders("pending"),
+        "fired":   load_reminders("fired")[-10:],
+    })
+
+# ── HEARTBEAT - the internal pulse that makes JARVIS proactive ────────────────
+# A single background thread that wakes every minute and does three things:
+#   1. Fires due reminders as push notifications (through the gated dispatcher).
+#   2. Sends a short daily morning briefing push at the configured hour.
+#   3. Runs the monitoring sweep on an interval, respecting quiet hours - so
+#      monitoring works out of the box even if no external cron hits /monitor.
+# This is what turns Orion from "a chatbot you open" into an assistant that
+# reaches out on its own. Runs in-process (Procfile uses a single gunicorn
+# worker, so exactly one heartbeat exists); disable with ORION_HEARTBEAT=off.
+import threading
+
+def _env_int(name, default):
+    try:
+        return int(os.environ.get(name, str(default)))
+    except Exception:
+        return default
+
+ORION_HEARTBEAT            = os.environ.get("ORION_HEARTBEAT", "on").strip().lower()
+ORION_BRIEFING_HOUR        = _env_int("ORION_BRIEFING_HOUR", 8)      # local hour; -1 disables
+ORION_MONITOR_INTERVAL_MIN = _env_int("ORION_MONITOR_INTERVAL_MIN", 360)  # minutes; 0 disables
+ORION_CI_CHECK_INTERVAL_MIN = _env_int("ORION_CI_CHECK_INTERVAL_MIN", 15)  # minutes; 0 disables
+ORION_INTEL_INTERVAL_MIN = _env_int("ORION_INTEL_INTERVAL_MIN", 1440)  # minutes; 0 disables (default: once/day)
+QUIET_HOURS_START, QUIET_HOURS_END = 23, 8  # local; monitor sweeps stay silent overnight
+
+def _in_quiet_hours(now_local):
+    h = now_local.hour
+    if QUIET_HOURS_START > QUIET_HOURS_END:  # window crosses midnight
+        return h >= QUIET_HOURS_START or h < QUIET_HOURS_END
+    return QUIET_HOURS_START <= h < QUIET_HOURS_END
+
+def _fire_due_reminders():
+    for r in due_reminders():
+        # Mark fired BEFORE pushing: a failed push loses one notification, but
+        # the reverse order would re-buzz the owner every minute forever.
+        if not set_reminder_status(r.get("id",""), "fired"):
+            continue
+        execute_action("push.send",
+                       {"title": "Reminder - JARVIS", "body": r.get("text","")[:200], "url": "/chat"},
+                       AUTHORITY_TRIGGER, caller="heartbeat_reminder")
+
+def _build_daily_briefing():
+    """A short, deterministic morning summary - no model call, so it is free,
+    fast, and never hallucinates. Details live in the app; this is the nudge."""
+    parts = []
+    try:
+        cal = get_calendar_events(1)
+        if cal and "not connected" not in cal.lower():
+            first_line = cal.strip().split("\n")[0]
+            parts.append(first_line[:100])
+    except Exception:
+        pass
+    try:
+        today_local = datetime.now(_reminders_tz()).date()
+        todays = []
+        for r in load_reminders("pending"):
+            try:
+                due = datetime.fromisoformat(r.get("due_at","").replace("Z","+00:00"))
+                if due.tzinfo is None:
+                    due = due.replace(tzinfo=ZoneInfo("UTC"))
+                if due.astimezone(_reminders_tz()).date() == today_local:
+                    todays.append(r)
+            except Exception:
+                continue
+        if todays:
+            parts.append(str(len(todays)) + " reminder" + ("s" if len(todays) != 1 else "") + " today")
+    except Exception:
+        pass
+    try:
+        pending = list_pending_actions()
+        if pending:
+            parts.append(str(len(pending)) + " action" + ("s" if len(pending) != 1 else "") + " awaiting your approval")
+    except Exception:
+        pass
+    try:
+        ctx = load_owner_context(include_done=False)
+        waiting = [c for c in ctx if c.get("status") == "pending"]
+        if waiting:
+            parts.append(str(len(waiting)) + " thread" + ("s" if len(waiting) != 1 else "") + " waiting on you")
+    except Exception:
+        pass
+    if not parts:
+        return "Good morning. Nothing urgent on the board - open me for the full picture."
+    return "Good morning. " + ". ".join(parts) + "."
+
+_last_briefing_date = None  # in-process guard; memory row guards across restarts
+
+def _maybe_send_daily_briefing(now_local):
+    global _last_briefing_date
+    if ORION_BRIEFING_HOUR < 0 or now_local.hour != ORION_BRIEFING_HOUR:
+        return
+    today = now_local.strftime("%Y-%m-%d")
+    if _last_briefing_date == today:
+        return
+    mem = load_memory()
+    if mem.get("last_daily_briefing") == today:
+        _last_briefing_date = today
+        return
+    _last_briefing_date = today
+    mem["last_daily_briefing"] = today
+    save_memory(mem)
+    execute_action("push.send",
+                   {"title": "Morning briefing - JARVIS", "body": _build_daily_briefing()[:230], "url": "/chat"},
+                   AUTHORITY_TRIGGER, caller="heartbeat_briefing")
+
+_last_monitor_ts = 0.0
+
+def _maybe_run_monitor(now_local):
+    global _last_monitor_ts
+    if ORION_MONITOR_INTERVAL_MIN <= 0 or _in_quiet_hours(now_local):
+        return
+    if (time.time() - _last_monitor_ts) < ORION_MONITOR_INTERVAL_MIN * 60:
+        return
+    _last_monitor_ts = time.time()
+    try:
+        run_monitor_all()
+    except Exception as e:
+        logger.warning("Heartbeat monitor sweep failed: %s", e)
+
+_last_intel_ts = 0.0
+
+def _maybe_run_competitive_intel(now_local):
+    global _last_intel_ts
+    if ORION_INTEL_INTERVAL_MIN <= 0 or _in_quiet_hours(now_local):
+        return
+    if (time.time() - _last_intel_ts) < ORION_INTEL_INTERVAL_MIN * 60:
+        return
+    _last_intel_ts = time.time()
+    try:
+        run_competitive_intel_all()
+    except Exception as e:
+        logger.warning("Heartbeat competitive intel sweep failed: %s", e)
+
+_last_ci_check_ts = 0.0
+_last_ci_state = {}  # company_id -> last known state, so we push on CHANGE only
+
+def _maybe_check_ci_health():
+    """
+    The proactive half of engineering oversight: a broken build is exactly the
+    kind of thing that shouldn't wait for the owner to ask, so - unlike the
+    business monitor sweep - this deliberately does NOT respect quiet hours.
+    Pushes only on a genuine state TRANSITION (was fine, now broken; or was
+    broken, now fixed) - never on every tick, so it can never become noise.
+    """
+    global _last_ci_check_ts, _last_ci_state
+    if ORION_CI_CHECK_INTERVAL_MIN <= 0:
+        return
+    if (time.time() - _last_ci_check_ts) < ORION_CI_CHECK_INTERVAL_MIN * 60:
+        return
+    _last_ci_check_ts = time.time()
+    for company_id, comp in COMPANIES.items():
+        if not comp.get("github_repo") or not GITHUB_TOKEN:
+            continue
+        try:
+            result = get_ci_status(company_id)
+        except Exception as e:
+            logger.warning("CI check failed for %s: %s", company_id, e)
+            continue
+        state = result["state"]
+        if state in ("error", "none"):
+            continue  # not configured / can't tell - nothing to alert on
+        prev = _last_ci_state.get(company_id)
+        _last_ci_state[company_id] = state
+        if prev is None:
+            continue  # first observation this run - establish baseline, don't alert
+        if state == "failure" and prev != "failure":
+            execute_action("push.send",
+                           {"title": comp["name"] + " build broken - JARVIS", "body": result["text"][:200], "url": "/chat"},
+                           AUTHORITY_TRIGGER, caller="heartbeat_ci_alert")
+        elif state == "success" and prev == "failure":
+            execute_action("push.send",
+                           {"title": comp["name"] + " build fixed - JARVIS", "body": result["text"][:200], "url": "/chat"},
+                           AUTHORITY_TRIGGER, caller="heartbeat_ci_recovery")
+
+def _heartbeat_loop():
+    logger.info("Heartbeat started (briefing hour: %s, monitor interval: %s min, ci check: %s min, intel interval: %s min)",
+                ORION_BRIEFING_HOUR, ORION_MONITOR_INTERVAL_MIN, ORION_CI_CHECK_INTERVAL_MIN, ORION_INTEL_INTERVAL_MIN)
+    while True:
+        try:
+            now_local = datetime.now(_reminders_tz())
+            _fire_due_reminders()
+            _maybe_send_daily_briefing(now_local)
+            _maybe_run_monitor(now_local)
+            _maybe_check_ci_health()
+            _maybe_run_competitive_intel(now_local)
+        except Exception as e:
+            logger.warning("Heartbeat tick error: %s", e)
+        time.sleep(60)
+
+_heartbeat_thread = None
+
+def start_heartbeat():
+    global _heartbeat_thread
+    if ORION_HEARTBEAT in ("off", "0", "false", "no"):
+        logger.info("Heartbeat disabled via ORION_HEARTBEAT.")
+        return
+    if _heartbeat_thread is not None:
+        return
+    _heartbeat_thread = threading.Thread(target=_heartbeat_loop, name="orion-heartbeat", daemon=True)
+    _heartbeat_thread.start()
+
+start_heartbeat()
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT",8080))
