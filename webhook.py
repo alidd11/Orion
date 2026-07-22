@@ -158,6 +158,16 @@ ECLIPSE_WEBHOOK_SECRET = os.environ.get("ECLIPSE_WEBHOOK_SECRET", "")
 # at all - without it there is nothing to query.
 DISCORD_WEBHOOK_SECRET = os.environ.get("DISCORD_WEBHOOK_SECRET", "")
 
+# ── GitHub - direct, read-only engineering oversight ─────────────────────────
+# Calls the real GitHub REST API directly (not through Lovable) so JARVIS has
+# genuine live visibility into whether the build is actually green - the
+# "engineering oversight" pillar: is CI passing, did the last commit break
+# anything, is there a check still running. One token, one repo per company.
+# Read-only: a Personal Access Token with repo:status / actions:read scope is
+# enough - nothing here needs write access.
+GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "")
+GITHUB_API_BASE = "https://api.github.com"
+
 # ─────────────────────────────────────────────────────────────────────────────
 # HOLDING COMPANY STRUCTURE
 # Orion is the group chairman. Each business below is its own board with its own
@@ -171,6 +181,7 @@ COMPANIES = {
         "inbound_url": LOVABLE_INBOUND_URL,
         "webhook_secret": ORION_WEBHOOK_SECRET,
         "memory_row": "main",   # existing DirectOrder memory row - unchanged
+        "github_repo": os.environ.get("GITHUB_REPO_DIRECTORDER", ""),  # "owner/repo"
     },
     "eclipse": {
         "id": "eclipse",
@@ -179,6 +190,7 @@ COMPANIES = {
         "inbound_url": ECLIPSE_INBOUND_URL,
         "webhook_secret": ECLIPSE_WEBHOOK_SECRET,
         "memory_row": "eclipse",
+        "github_repo": os.environ.get("GITHUB_REPO_ECLIPSE", ""),  # "owner/repo"
     },
 }
 DEFAULT_COMPANY = "directorder"
@@ -315,6 +327,106 @@ def _moderation_call(path, payload=None):
 
 def _ticket_call(path, payload=None):
     return _desklabs_call(DESKLABS_TICKET_URL, DESKLABS_TICKET_SECRET, "ticketdesk_not_configured", path, payload)
+
+def _github_api(path):
+    """GET against the real GitHub REST API. Returns (ok, data_or_error_str)."""
+    if not GITHUB_TOKEN:
+        return False, "github_token_not_configured"
+    try:
+        r = requests.get(
+            GITHUB_API_BASE + path,
+            headers={"Authorization": "Bearer " + GITHUB_TOKEN,
+                     "Accept": "application/vnd.github+json",
+                     "X-GitHub-Api-Version": "2022-11-28"},
+            timeout=10)
+        if r.status_code == 404:
+            return False, "not_found"
+        if r.status_code in (401, 403):
+            return False, "auth_error"
+        if not r.ok:
+            return False, "http_" + str(r.status_code)
+        return True, r.json()
+    except Exception:
+        return False, "request_failed"
+
+def _relative_age(iso_ts):
+    try:
+        then = datetime.fromisoformat(iso_ts.replace("Z", "+00:00"))
+        delta = datetime.now(ZoneInfo("UTC")) - then
+        mins = int(delta.total_seconds() // 60)
+        if mins < 1:   return "just now"
+        if mins < 60:  return str(mins) + "m ago"
+        hrs = mins // 60
+        if hrs < 24:   return str(hrs) + "h ago"
+        return str(hrs // 24) + "d ago"
+    except Exception:
+        return iso_ts
+
+def get_ci_status(company=None):
+    """
+    Real, live engineering oversight: is the build actually green right now.
+    Reads the latest commit on the repo's default branch and its combined
+    status (covers classic CI contexts AND modern GitHub Actions / third-party
+    checks like a Vercel or Lovable deploy check) directly from GitHub - no
+    Lovable proxy, no guessing. Returns a plain-language summary, or an honest
+    "not configured" / "no CI on this repo" rather than fabricating a status.
+    Also returns a machine-readable state ("success"|"failure"|"pending"|
+    "none"|"error") so the heartbeat can act on state CHANGES, not just text.
+    """
+    comp = get_company(company) if company else get_company(DEFAULT_COMPANY)
+    repo = comp.get("github_repo", "")
+    if not repo:
+        return {"state": "error", "sha": None,
+                "text": "No GitHub repo configured for " + comp["name"] + " - set GITHUB_REPO_" + comp["id"].upper() + "."}
+    if not GITHUB_TOKEN:
+        return {"state": "error", "sha": None,
+                "text": "GitHub is not connected (GITHUB_TOKEN not set) - can't check build status."}
+
+    ok, repo_data = _github_api("/repos/" + repo)
+    if not ok:
+        return {"state": "error", "sha": None, "text": "Could not reach GitHub for " + repo + " (" + str(repo_data) + ")."}
+    branch = repo_data.get("default_branch", "main")
+
+    ok, commit = _github_api("/repos/" + repo + "/commits/" + branch)
+    if not ok or not commit:
+        return {"state": "error", "sha": None, "text": "Could not read the latest commit on " + repo + "@" + branch + "."}
+    sha = commit.get("sha", "")
+    short_sha = sha[:7]
+    msg = (commit.get("commit", {}).get("message", "") or "").split("\n")[0][:80]
+    author = commit.get("commit", {}).get("author", {}).get("name", "unknown")
+    when = _relative_age(commit.get("commit", {}).get("author", {}).get("date", ""))
+
+    ok, status = _github_api("/repos/" + repo + "/commits/" + sha + "/status")
+    combined_state = status.get("state") if ok else "error"
+    contexts = status.get("statuses", []) if ok else []
+
+    ok2, checks = _github_api("/repos/" + repo + "/commits/" + sha + "/check-runs")
+    check_runs = checks.get("check_runs", []) if ok2 else []
+
+    if not contexts and not check_runs:
+        return {"state": "none", "sha": sha,
+                "text": ("No CI or checks configured on " + repo + " yet. Latest commit on " + branch +
+                          ": " + short_sha + " \"" + msg + "\" by " + author + ", " + when + ".")}
+
+    # Reconcile combined state - prefer an explicit failure/pending signal from
+    # check-runs (modern Actions/Vercel-style checks) over the classic statuses
+    # API, since most real CI today reports through check-runs.
+    run_states = [c.get("conclusion") or c.get("status") for c in check_runs]
+    if any(s in ("failure", "timed_out", "cancelled", "action_required") for s in run_states):
+        state = "failure"
+    elif any(s in ("in_progress", "queued", "pending") for s in run_states):
+        state = "pending"
+    elif run_states and all(s == "success" for s in run_states):
+        state = "success"
+    else:
+        state = combined_state or "none"
+
+    label = {"success": "GREEN", "failure": "RED - failing", "pending": "still running", "error": "unknown"}.get(state, state)
+    names = ", ".join((c.get("context") or c.get("name","?")) for c in (contexts or check_runs)[:6])
+    text = ("Build on " + repo + "@" + branch + " is " + label + ". Latest commit " + short_sha +
+            " \"" + msg + "\" by " + author + ", " + when +
+            (". Checks: " + names if names else "") + ".")
+    return {"state": state, "sha": sha, "text": text}
 
 # Startup validation: warn loudly if a genuinely required key is missing, so a
 # misconfiguration surfaces immediately in the logs rather than as a confusing
@@ -2266,6 +2378,10 @@ You ARE connected to the DirectOrder platform through Lovable. You can receive e
 - Call get_recent_payments to see recent transaction activity
 - Call get_failed_payments when discussing payment issues
 - Call get_platform_events to check live platform activity
+
+ENGINEERING OVERSIGHT - IS THE BUILD ACTUALLY GREEN:
+Call get_ci_status whenever the owner asks if the build is okay, if a deploy broke something, or if CI is passing - and proactively before Forge/Nova give a technical opinion that assumes the codebase currently works. This reads the REAL commit and its REAL check status directly from GitHub, not a guess. If it comes back red or still pending, say so plainly and name the actual commit and author rather than reassuring the owner nothing is wrong. If GitHub is not connected or the repo has no CI configured, say that honestly instead of implying everything is fine.
+
 THE CODE CHANGE WORKFLOW - how the board actually ships fixes:
 When the board identifies a code fix or improvement, the flow is: (1) Forge or Nova reads the actual files with github.fetch so the proposal is grounded in real code, (2) the board agrees the specific change, (3) propose_change files a COMPLETE, paste-ready spec, (4) the owner drops that spec into Lovable which writes the code, (5) it syncs to GitHub and the owner reviews and merges. Your job in that chain is steps 1-3: read the real code, agree the change, and write a spec so precise that Lovable can implement it without guessing. A vague proposal wastes everyone's time. A precise one gets shipped.
 
@@ -2668,6 +2784,9 @@ TOOLS = [
      "input_schema": {"type": "object", "properties": {
          "ticket_id": {"type": "string", "description": "The ticket id"}
      }, "required": ["ticket_id"]}},
+    {"name": "get_ci_status",
+     "description": "Check the REAL, live build/CI status of the platform's repo directly from GitHub - is the last commit green, failing, or still running, who committed it, and when. Use whenever the owner asks 'is the build okay', 'did the deploy break', 'is CI passing', or before Forge/Nova give a technical opinion that assumes the codebase is in a working state. Read-only. If GitHub is not connected or the repo has no CI configured, says so honestly rather than guessing.",
+     "input_schema": {"type": "object", "properties": {}}},
     {"name": "track_context",
      "description": "Record or update something the owner is working on or waiting on, so you keep an accurate picture of their world as their assistant. Use when the owner mentions starting something, a task being pending, or asks you to keep an eye on something (e.g. 'I'm working on X', 'remind me I'm waiting on Y', 'keep track of Z'). status is 'active' (in progress), 'pending' (waiting on the owner), 'watching' (keeping an eye on), or 'done' (completed - closes it out).",
      "input_schema": {"type": "object", "properties": {
@@ -4763,6 +4882,8 @@ def handle_tool(tu, mem, company=None):
         t = r.get("ticket", {})
         return ("Ticket " + str(t.get("id","")) + " (" + str(t.get("status","")) + "): "
                 + str(t.get("subject","")) + ", opened by " + str(t.get("opener","")) + "."), None
+    elif n=="get_ci_status":
+        return get_ci_status(company)["text"], None
     elif n=="track_context":
         ok = upsert_owner_context(tu.input.get("thread",""), tu.input.get("status","active"), tu.input.get("detail",""))
         _st = tu.input.get("status","active")
@@ -6531,6 +6652,7 @@ def _env_int(name, default):
 ORION_HEARTBEAT            = os.environ.get("ORION_HEARTBEAT", "on").strip().lower()
 ORION_BRIEFING_HOUR        = _env_int("ORION_BRIEFING_HOUR", 8)      # local hour; -1 disables
 ORION_MONITOR_INTERVAL_MIN = _env_int("ORION_MONITOR_INTERVAL_MIN", 360)  # minutes; 0 disables
+ORION_CI_CHECK_INTERVAL_MIN = _env_int("ORION_CI_CHECK_INTERVAL_MIN", 15)  # minutes; 0 disables
 QUIET_HOURS_START, QUIET_HOURS_END = 23, 8  # local; monitor sweeps stay silent overnight
 
 def _in_quiet_hours(now_local):
@@ -6627,15 +6749,57 @@ def _maybe_run_monitor(now_local):
     except Exception as e:
         logger.warning("Heartbeat monitor sweep failed: %s", e)
 
+_last_ci_check_ts = 0.0
+_last_ci_state = {}  # company_id -> last known state, so we push on CHANGE only
+
+def _maybe_check_ci_health():
+    """
+    The proactive half of engineering oversight: a broken build is exactly the
+    kind of thing that shouldn't wait for the owner to ask, so - unlike the
+    business monitor sweep - this deliberately does NOT respect quiet hours.
+    Pushes only on a genuine state TRANSITION (was fine, now broken; or was
+    broken, now fixed) - never on every tick, so it can never become noise.
+    """
+    global _last_ci_check_ts, _last_ci_state
+    if ORION_CI_CHECK_INTERVAL_MIN <= 0:
+        return
+    if (time.time() - _last_ci_check_ts) < ORION_CI_CHECK_INTERVAL_MIN * 60:
+        return
+    _last_ci_check_ts = time.time()
+    for company_id, comp in COMPANIES.items():
+        if not comp.get("github_repo") or not GITHUB_TOKEN:
+            continue
+        try:
+            result = get_ci_status(company_id)
+        except Exception as e:
+            logger.warning("CI check failed for %s: %s", company_id, e)
+            continue
+        state = result["state"]
+        if state in ("error", "none"):
+            continue  # not configured / can't tell - nothing to alert on
+        prev = _last_ci_state.get(company_id)
+        _last_ci_state[company_id] = state
+        if prev is None:
+            continue  # first observation this run - establish baseline, don't alert
+        if state == "failure" and prev != "failure":
+            execute_action("push.send",
+                           {"title": comp["name"] + " build broken - JARVIS", "body": result["text"][:200], "url": "/chat"},
+                           AUTHORITY_TRIGGER, caller="heartbeat_ci_alert")
+        elif state == "success" and prev == "failure":
+            execute_action("push.send",
+                           {"title": comp["name"] + " build fixed - JARVIS", "body": result["text"][:200], "url": "/chat"},
+                           AUTHORITY_TRIGGER, caller="heartbeat_ci_recovery")
+
 def _heartbeat_loop():
-    logger.info("Heartbeat started (briefing hour: %s, monitor interval: %s min)",
-                ORION_BRIEFING_HOUR, ORION_MONITOR_INTERVAL_MIN)
+    logger.info("Heartbeat started (briefing hour: %s, monitor interval: %s min, ci check: %s min)",
+                ORION_BRIEFING_HOUR, ORION_MONITOR_INTERVAL_MIN, ORION_CI_CHECK_INTERVAL_MIN)
     while True:
         try:
             now_local = datetime.now(_reminders_tz())
             _fire_due_reminders()
             _maybe_send_daily_briefing(now_local)
             _maybe_run_monitor(now_local)
+            _maybe_check_ci_health()
         except Exception as e:
             logger.warning("Heartbeat tick error: %s", e)
         time.sleep(60)

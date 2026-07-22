@@ -25,6 +25,12 @@ Lovable/Supabase platforms).
     pending approvals, threads waiting on you)
   - runs the monitoring sweep (`/monitor` logic) on an interval, respecting
     quiet hours (23:00–08:00 local)
+  - checks real GitHub build/CI status on an interval and pushes on a genuine
+    state CHANGE only (build breaks, or build recovers) - this one deliberately
+    ignores quiet hours, since a broken production build doesn't wait for 8am
+- **Engineering oversight** — `get_ci_status` reads the real latest commit and
+  its real check status directly from the GitHub API (not proxied through
+  Lovable) so the board can answer "is the build actually green" honestly
 
 ## Heartbeat configuration (env vars)
 | Variable | Default | Meaning |
@@ -32,9 +38,20 @@ Lovable/Supabase platforms).
 | `ORION_HEARTBEAT` | `on` | Set `off` to disable the background scheduler |
 | `ORION_BRIEFING_HOUR` | `8` | Local hour for the morning briefing push; `-1` disables |
 | `ORION_MONITOR_INTERVAL_MIN` | `360` | Minutes between autonomous monitor sweeps; `0` disables |
+| `ORION_CI_CHECK_INTERVAL_MIN` | `15` | Minutes between GitHub build-status checks; `0` disables |
 
 The Procfile runs a single gunicorn worker, so exactly one heartbeat thread
 exists per deployment.
+
+## GitHub / CI status (env vars)
+| Variable | Meaning |
+|---|---|
+| `GITHUB_TOKEN` | A PAT with `repo:status` / `actions:read` scope (read-only is enough) |
+| `GITHUB_REPO_DIRECTORDER` | `owner/repo` for the DirectOrder app repo |
+| `GITHUB_REPO_ECLIPSE` | `owner/repo` for the EclipseRBLX app repo |
+
+Without `GITHUB_TOKEN` or a repo set for a company, `get_ci_status` says so
+honestly rather than guessing, and the heartbeat simply skips that company.
 
 ## Reminders storage
 Reminders persist in Supabase when configured (falling back to a local file
