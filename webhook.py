@@ -2920,24 +2920,37 @@ CHAT_PAGE = """<!DOCTYPE html>
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{width:100%;height:100%;overflow:hidden;background:#0E0F13}
 body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
-#c{position:fixed;top:0;left:0;width:100%;height:100%;z-index:1}#orb-tap{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:260px;height:260px;border-radius:50%;z-index:12;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation;background:rgba(0,0,0,0.001)}#agent-panel{position:fixed;left:0;right:0;bottom:0;height:78vh;z-index:11;background:rgba(28,28,30,0.72);-webkit-backdrop-filter:saturate(180%) blur(30px);backdrop-filter:saturate(180%) blur(30px);border-top-left-radius:20px;border-top-right-radius:20px;box-shadow:0 -0.5px 0 rgba(255,255,255,0.10);padding-bottom:env(safe-area-inset-bottom,0px);transform:translateY(101%);transition:transform .5s cubic-bezier(0.16,1,0.3,1);display:flex;flex-direction:column;pointer-events:none}#agent-panel.up{pointer-events:auto}#agent-panel.up{transform:translateY(0)}#ap-handle{width:100%;height:34px;flex-shrink:0;cursor:pointer;position:relative}#ap-handle::before{content:"";position:absolute;top:10px;left:50%;transform:translateX(-50%);width:36px;height:5px;border-radius:3px;background:rgba(235,235,245,0.30)}#ap-title{text-align:center;font-size:15px;font-weight:600;letter-spacing:-0.01em;font-family:-apple-system,BlinkMacSystemFont,system-ui,sans-serif;color:#fff;padding:2px 0 14px;flex-shrink:0}#ap-scroll{overflow-y:auto;padding:0 16px 20px;-webkit-overflow-scrolling:touch;font-family:-apple-system,BlinkMacSystemFont,system-ui,sans-serif}.ap-biz{margin-bottom:26px}.ap-head{display:flex;align-items:center;gap:8px;padding:0 4px 8px}.ap-glyph{display:none}.ap-btitle{font-size:13px;font-weight:600;letter-spacing:-0.01em}.ap-bsub{font-size:13px;color:rgba(235,235,245,0.30);margin-left:auto;font-variant-numeric:tabular-nums}.ap-card{background:rgba(118,118,128,0.16);border-radius:14px;overflow:hidden}.ap-agent{position:relative;display:flex;align-items:flex-start;gap:11px;padding:12px 14px}.ap-agent + .ap-agent::before{content:"";position:absolute;top:0;left:14px;right:0;height:0.5px;background:rgba(84,84,88,0.34)}.ap-abar{display:none}.ap-arow{display:flex;align-items:baseline;gap:8px;margin-bottom:2px}.ap-status{width:9px;height:9px;border-radius:50%;margin-top:5px;flex-shrink:0;align-self:flex-start}.ap-nm{font-size:15px;font-weight:590;letter-spacing:-0.01em;color:#fff}.ap-rl{font-size:13px;color:rgba(235,235,245,0.30);margin-left:auto;flex-shrink:0}.ap-wk{font-size:14px;line-height:1.4;color:rgba(235,235,245,0.60);letter-spacing:-0.006em}.ap-idle{font-size:14px;color:rgba(235,235,245,0.30)}
-#header{display:none}
-#logo{display:flex;align-items:center;gap:10px}
+#c{position:fixed;top:0;left:0;width:100%;height:100%;z-index:1}#orb-tap{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:260px;height:260px;border-radius:50%;z-index:12;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation;background:rgba(0,0,0,0.001)}#agent-panel{position:fixed;left:0;right:0;bottom:0;height:78vh;z-index:11;background:rgba(28,28,30,0.72);-webkit-backdrop-filter:saturate(180%) blur(30px);backdrop-filter:saturate(180%) blur(30px);border-top-left-radius:20px;border-top-right-radius:20px;box-shadow:0 -0.5px 0 rgba(255,255,255,0.10);padding-bottom:env(safe-area-inset-bottom,0px);transform:translateY(101%);transition:transform .5s cubic-bezier(0.16,1,0.3,1);display:flex;flex-direction:column;pointer-events:none}#agent-panel.up{pointer-events:auto}#agent-panel.up{transform:translateY(0)}#ap-handle{width:100%;height:34px;flex-shrink:0;cursor:pointer;position:relative}#ap-handle::before{content:"";position:absolute;top:10px;left:50%;transform:translateX(-50%);width:36px;height:5px;border-radius:3px;background:rgba(235,235,245,0.30)}#ap-title{text-align:center;font-size:15px;font-weight:600;letter-spacing:-0.01em;font-family:-apple-system,BlinkMacSystemFont,system-ui,sans-serif;color:#fff;padding:2px 0 14px;flex-shrink:0}#ap-scroll{overflow-y:auto;padding:0 16px 20px;-webkit-overflow-scrolling:touch;font-family:-apple-system,BlinkMacSystemFont,system-ui,sans-serif}.ap-biz{margin-bottom:26px}.ap-head{display:flex;align-items:center;gap:8px;padding:0 4px 8px}.ap-glyph{width:34px;height:34px;border-radius:50%;display:block;box-shadow:0 0 6px rgba(56,150,255,.3)}.ap-avatar-wrap{position:relative;flex-shrink:0}.ap-btitle{font-size:13px;font-weight:600;letter-spacing:-0.01em}.ap-bsub{font-size:13px;color:rgba(235,235,245,0.30);margin-left:auto;font-variant-numeric:tabular-nums}.ap-card{background:rgba(118,118,128,0.16);border-radius:14px;overflow:hidden}.ap-agent{position:relative;display:flex;align-items:flex-start;gap:11px;padding:12px 14px}.ap-agent + .ap-agent::before{content:"";position:absolute;top:0;left:14px;right:0;height:0.5px;background:rgba(84,84,88,0.34)}.ap-abar{display:none}.ap-arow{display:flex;align-items:baseline;gap:8px;margin-bottom:2px}.ap-status{width:9px;height:9px;border-radius:50%;position:absolute;bottom:-1px;right:-1px;border:2px solid rgba(28,28,30,.9);box-sizing:content-box}.ap-nm{font-size:15px;font-weight:590;letter-spacing:-0.01em;color:#fff}.ap-rl{font-size:13px;color:rgba(235,235,245,0.30);margin-left:auto;flex-shrink:0}.ap-wk{font-size:14px;line-height:1.4;color:rgba(235,235,245,0.60);letter-spacing:-0.006em}.ap-idle{font-size:14px;color:rgba(235,235,245,0.30)}
+#header{display:flex;align-items:center;justify-content:space-between;position:fixed;top:0;left:0;right:0;z-index:9;padding:calc(env(safe-area-inset-top,0px) + 14px) 18px 12px;background:linear-gradient(180deg,rgba(14,15,19,.85) 0%,rgba(14,15,19,.45) 70%,transparent 100%);pointer-events:none}
+#header-left{display:flex;align-items:center;gap:12px;flex:1;min-width:0}
+#roster-row{display:flex;align-items:center;gap:5px;pointer-events:auto;overflow-x:auto;min-width:0;scrollbar-width:none;-webkit-overflow-scrolling:touch;-webkit-mask-image:linear-gradient(90deg,#000 82%,transparent 100%);mask-image:linear-gradient(90deg,#000 82%,transparent 100%)}
+#roster-row::-webkit-scrollbar{display:none}
+.roster-icon{width:22px;height:22px;border-radius:50%;background-size:cover;background-position:center;border:1px solid rgba(255,255,255,.14);box-shadow:0 0 6px rgba(56,150,255,.25);cursor:pointer;transition:transform .2s cubic-bezier(0.16,1,0.3,1),border-color .2s;flex-shrink:0}
+.roster-icon:hover,.roster-icon:active{transform:scale(1.15);border-color:rgba(56,150,255,.6)}
+#logo{display:flex;align-items:center;gap:10px;flex-shrink:0;white-space:nowrap}
 #pulse{width:6px;height:6px;border-radius:50%;background:#3896FF;box-shadow:0 0 8px #3896FF;animation:blink 2s ease-in-out infinite;flex-shrink:0}
 @keyframes blink{0%,100%{opacity:1}50%{opacity:.2}}
 #logo-text{font-size:12px;font-weight:300;letter-spacing:.3em;color:#fff;text-transform:uppercase}
-#logo-sub{font-size:7px;color:#1a3040;letter-spacing:.14em;margin-top:2px;text-transform:uppercase}
-#header-right{text-align:right}
-#clock{font-size:10px;color:#1a2e38;letter-spacing:.08em}
-#state-txt{font-size:8px;letter-spacing:.2em;text-transform:uppercase;color:#3896FF;margin-top:3px;opacity:.6;transition:all .5s cubic-bezier(0.16,1,0.3,1);display:none}
+#logo-sub{font-size:7px;color:rgba(56,150,255,.5);letter-spacing:.14em;margin-top:2px;text-transform:uppercase}
+#header-right{text-align:right;flex-shrink:0;padding-left:10px}
+#clock{font-size:10px;color:rgba(56,150,255,.55);letter-spacing:.08em}
+#state-txt{font-size:8px;letter-spacing:.2em;text-transform:uppercase;color:#3896FF;margin-top:3px;opacity:.6;transition:all .5s cubic-bezier(0.16,1,0.3,1)}
 #centre-label{position:fixed;bottom:160px;left:50%;transform:translateX(-50%);z-index:5;font-size:9px;letter-spacing:.3em;color:#0f2530;text-transform:uppercase;font-weight:300;pointer-events:none;white-space:nowrap;transition:opacity .6s cubic-bezier(0.16,1,0.3,1);display:none}
 #agent-speaking{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:6;pointer-events:none;text-align:center;transition:opacity .4s cubic-bezier(0.16,1,0.3,1)}
-#jarvis-badge{--ring-glow:.4;position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:220px;height:220px;border-radius:50%;z-index:5;pointer-events:none;
+#jarvis-badge{--ring-glow:.4;position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:220px;height:220px;z-index:5;pointer-events:none;
   border:1px solid rgba(56,150,255,.7);
   box-shadow:0 0 calc(40px + 40px*var(--ring-glow)) rgba(56,150,255,var(--ring-glow)),0 0 calc(80px + 80px*var(--ring-glow)) rgba(56,150,255,calc(var(--ring-glow)*0.5));
-  background:transparent;
+  background:radial-gradient(circle at 38% 34%,rgba(56,150,255,.06),rgba(56,150,255,.02) 55%,transparent 78%);
+  backdrop-filter:blur(3px) saturate(140%);-webkit-backdrop-filter:blur(3px) saturate(140%);
+  animation:blobmorph 16s ease-in-out infinite;
   transition:border-color .5s cubic-bezier(0.16,1,0.3,1)}
 #jarvis-badge.speaking{border-color:rgba(56,150,255,1)}
+@keyframes blobmorph{
+  0%,100%{border-radius:58% 42% 38% 62% / 58% 34% 66% 42%}
+  25%{border-radius:44% 56% 62% 38% / 42% 58% 42% 58%}
+  50%{border-radius:62% 38% 48% 52% / 50% 62% 38% 50%}
+  75%{border-radius:40% 60% 56% 44% / 62% 44% 56% 38%}
+}
 #badge-clock{position:fixed;top:50%;left:50%;transform:translate(-50%,calc(-50% + 150px));z-index:5;text-align:center;pointer-events:none;transition:opacity .5s cubic-bezier(0.16,1,0.3,1)}
 #badge-time{font-size:26px;font-weight:300;letter-spacing:.08em;color:rgba(56,150,255,.85);text-shadow:0 0 16px rgba(56,150,255,.4)}
 #badge-date{font-size:9px;letter-spacing:.25em;text-transform:uppercase;color:rgba(56,150,255,.4);margin-top:4px}
@@ -3000,12 +3013,15 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
 </div>
 
 <div id="header">
-  <div id="logo">
-    <div id="pulse"></div>
-    <div>
-      <div id="logo-text">JARVIS</div>
-      <div id="logo-sub">DirectOrder &middot; AI Board</div>
+  <div id="header-left">
+    <div id="logo">
+      <div id="pulse"></div>
+      <div>
+        <div id="logo-text">JARVIS</div>
+        <div id="logo-sub">DirectOrder &middot; AI Board</div>
+      </div>
     </div>
+    <div id="roster-row"></div>
   </div>
   <div id="header-right">
     <div id="clock">--:--:--</div>
@@ -3175,6 +3191,11 @@ FACES.forEach(function(f) {
 var NODE_VERTS = [];
 for (var i=0; i<VERTS.length; i+=7) NODE_VERTS.push(i);
 
+// Only a third of edges are actually drawn each frame - the full wireframe
+// reads as visual noise at this scale; a sparse subset reads as a "neural
+// map" structure instead. Computed once here, not per-frame.
+var THIN_EDGES = EDGES.filter(function(_, i) { return i % 3 === 0; });
+
 // ── Agent dots on the sphere ──────────────────────────────────────────────────
 var AGENTS = [
   {id:'atlas',   name:'Atlas',   color:[0,212,255],   lat:0.4,  lon:0},
@@ -3188,6 +3209,94 @@ var AGENTS = [
   {id:'counsel', name:'Counsel', color:[251,191,36],  lat:-0.55,lon:3.2},
   {id:'sterling',name:'Sterling',color:[236,72,153],  lat:0.65, lon:5.8},
 ];
+
+// ── Agent constellation glyphs ────────────────────────────────────────────────
+// No portrait art exists per agent, so each gets a small deterministic
+// "constellation" glyph instead - a handful of points unique to that agent's
+// id, connected like a mini node-graph, in their own color, inside a soft
+// frosted-glass disc. Generated once to an offscreen canvas and cached, so
+// agent identity and the neural map around the badge read as one coherent
+// visual system rather than two unrelated ideas bolted together.
+function hashStr(str) {
+  var h = 0;
+  for (var i=0; i<str.length; i++) { h = ((h<<5)-h) + str.charCodeAt(i); h |= 0; }
+  return Math.abs(h);
+}
+function seededRandom(seed) {
+  var s = seed % 233280;
+  return function() { s = (s*9301+49297) % 233280; return s/233280; };
+}
+function buildAgentGlyph(id, color) {
+  var size = 72;
+  var c = document.createElement('canvas');
+  c.width = size; c.height = size;
+  var g = c.getContext('2d');
+  var cx = size/2, cy = size/2;
+  var rand = seededRandom(hashStr(id));
+  var bg = g.createRadialGradient(cx, cy, 0, cx, cy, size/2);
+  bg.addColorStop(0,   'rgba('+color[0]+','+color[1]+','+color[2]+',0.22)');
+  bg.addColorStop(0.7, 'rgba('+color[0]+','+color[1]+','+color[2]+',0.08)');
+  bg.addColorStop(1,   'rgba('+color[0]+','+color[1]+','+color[2]+',0.02)');
+  g.fillStyle = bg;
+  g.beginPath(); g.arc(cx, cy, size/2 - 2, 0, Math.PI*2); g.fill();
+  g.strokeStyle = 'rgba('+color[0]+','+color[1]+','+color[2]+',0.55)';
+  g.lineWidth = 1.2;
+  g.stroke();
+  // Deterministic mini constellation - unique per agent id, stable across renders
+  var n = 4 + Math.floor(rand()*3);
+  var pts = [];
+  for (var i=0; i<n; i++) {
+    var ang = rand() * Math.PI*2;
+    var rad = (0.16 + rand()*0.55) * (size/2);
+    pts.push([cx + Math.cos(ang)*rad, cy + Math.sin(ang)*rad]);
+  }
+  g.strokeStyle = 'rgba('+color[0]+','+color[1]+','+color[2]+',0.5)';
+  g.lineWidth = 0.8;
+  for (var i=0; i<pts.length; i++) {
+    for (var j=i+1; j<pts.length; j++) {
+      var dx = pts[i][0]-pts[j][0], dy = pts[i][1]-pts[j][1];
+      if (Math.sqrt(dx*dx+dy*dy) < size*0.55) {
+        g.beginPath(); g.moveTo(pts[i][0],pts[i][1]); g.lineTo(pts[j][0],pts[j][1]); g.stroke();
+      }
+    }
+  }
+  pts.forEach(function(p, i){
+    var r = i===0 ? 2.6 : 1.6;
+    g.fillStyle = 'rgba('+Math.min(255,color[0]+60)+','+Math.min(255,color[1]+60)+','+Math.min(255,color[2]+60)+',0.95)';
+    g.beginPath(); g.arc(p[0], p[1], r, 0, Math.PI*2); g.fill();
+  });
+  return c;
+}
+var AGENT_GLYPH_CACHE = {};
+function agentGlyphCanvas(id) {
+  if (AGENT_GLYPH_CACHE[id]) return AGENT_GLYPH_CACHE[id];
+  var a = AGENTS.filter(function(x){return x.id===id;})[0];
+  if (!a) return null;
+  var canvas = buildAgentGlyph(id, a.color);
+  AGENT_GLYPH_CACHE[id] = canvas;
+  return canvas;
+}
+function agentGlyphUrl(id) {
+  var canvas = agentGlyphCanvas(id);
+  return canvas ? canvas.toDataURL('image/png') : '';
+}
+
+// Slim top-bar roster row - a quiet, always-present sense of "the team is
+// here" (Trillion-style), reusing the same glyphs. Tapping one opens the real
+// Board Activity panel rather than a fake standalone profile - there is no
+// separate per-agent screen, so this points at the one that actually exists.
+function renderRosterRow() {
+  var row = document.getElementById('roster-row');
+  if (!row) return;
+  var names = namesForCompany();
+  row.innerHTML = AGENTS.map(function(a){
+    var info = names[a.id];
+    var nm = info ? info.name : a.name;
+    return '<div class="roster-icon" title="'+nm+'" style="background-image:url('+agentGlyphUrl(a.id)+')"></div>';
+  }).join('');
+  var icons = row.querySelectorAll('.roster-icon');
+  for (var i=0; i<icons.length; i++) icons[i].addEventListener('click', showAgentPanel);
+}
 
 // ── Agent panel (Console style) - shows real agent contributions grouped by
 // business, sliding up when the board actually has something to say. JARVIS's
@@ -3256,8 +3365,12 @@ function renderAgentPanel() {
     groups[biz].forEach(function(id){
       var c = agentColorHex(id);
       var work = agentContributions[id];
+      var glyphUrl = agentGlyphUrl(id);
       html += '<div class="ap-agent">' +
+              '<div class="ap-avatar-wrap">' +
+              (glyphUrl ? '<img class="ap-glyph" src="'+glyphUrl+'">' : '') +
               '<span class="ap-status" style="background:'+c+'"></span>' +
+              '</div>' +
               '<div style="flex:1;min-width:0">' +
               '<div class="ap-arow"><span class="ap-nm">'+agentName(id)+'</span>' +
               '<span class="ap-rl">'+agentRole(id)+'</span></div>' +
@@ -3563,11 +3676,63 @@ function draw() {
   bloomLayer(R*1.5, 0.05);   // medium
   bloomLayer(R*0.9, 0.06);   // tight core bloom
 
-  // Single-badge mode: the constellation (wireframe sphere, wisps, network
-  // nodes, agent dots, and their canvas-drawn labels) is intentionally
-  // removed - JARVIS is one glowing core badge, not a visible team. The core
-  // glow below uses fixed screen-center coordinates (CX, CY), not vertex
-  // projection, so no per-frame 3D projection work is needed anymore.
+  // ═══ NEURAL MAP - the badge sits INSIDE a living constellation, not just a
+  // glow ═══ Faint wireframe + bright network nodes, projected through the
+  // SAME rotation/wave math as the core (project(v, true)) so the whole
+  // structure breathes and rotates together as one thing, never a separate
+  // disconnected layer bolted on top.
+  var wireAlpha = 0.11 + speakAmp*0.1;
+  ctx.lineWidth = 0.6;
+  for (var ei=0; ei<THIN_EDGES.length; ei++) {
+    var e = THIN_EDGES[ei];
+    var pa = project(VERTS[e[0]], true);
+    var pb = project(VERTS[e[1]], true);
+    var depth = (pa.z + pb.z) / 2;
+    var wa = wireAlpha * (0.4 + 0.6*((depth+1)/2));
+    if (wa < 0.008) continue;
+    ctx.strokeStyle = 'rgba('+cr+','+cg+','+cb+','+wa+')';
+    ctx.beginPath();
+    ctx.moveTo(pa.x, pa.y);
+    ctx.lineTo(pb.x, pb.y);
+    ctx.stroke();
+  }
+  NODE_VERTS.forEach(function(vi) {
+    var np = project(VERTS[vi], true);
+    var depthT = (np.z + 1) / 2;
+    var nr = 0.7 + depthT*1.6;
+    var na = (0.28 + depthT*0.5) * (0.6 + speakAmp*0.6);
+    ctx.fillStyle = 'rgba('+Math.min(255,cr+50)+','+Math.min(255,cg+50)+','+Math.min(255,cb+50)+','+na+')';
+    ctx.beginPath();
+    ctx.arc(np.x, np.y, nr, 0, Math.PI*2);
+    ctx.fill();
+  });
+
+  // Floating agent glyphs, orbiting just outside the badge - the visible team
+  // the neural map belongs to. Same projection as the wireframe (so they sit
+  // believably in the same 3D space) at a slightly larger radius, with
+  // depth-based size/opacity for real parallax - front ones read sharp and
+  // near, back ones soft and distant, like the reference.
+  AGENTS.forEach(function(ag, i) {
+    var vec = [Math.cos(ag.lat)*Math.cos(agentAngles[i]), Math.sin(ag.lat), Math.cos(ag.lat)*Math.sin(agentAngles[i])];
+    var ap = project(vec, false);
+    var orbitScale = 1.32;
+    var apx = CX + (ap.x - CX) * orbitScale;
+    var apy = CY + (ap.y - CY) * orbitScale;
+    var adepthT = (ap.z + 1) / 2;   // 0 = back, 1 = front
+    var isActive = (ag.id === activeAgent) && STATE === 'speaking';
+    var asize = (18 + adepthT*20) * (isActive ? 1.35 : 1);
+    var aalpha = (0.3 + adepthT*0.6) * (isActive ? 1 : 0.85);
+    var glyph = agentGlyphCanvas(ag.id);
+    if (!glyph) return;
+    ctx.save();
+    ctx.globalAlpha = aalpha;
+    if (isActive) {
+      ctx.shadowColor = 'rgba('+ag.color[0]+','+ag.color[1]+','+ag.color[2]+',0.9)';
+      ctx.shadowBlur = 18;
+    }
+    ctx.drawImage(glyph, apx - asize/2, apy - asize/2, asize, asize);
+    ctx.restore();
+  });
 
   // ═══ LIVING CORE - this is what makes JARVIS feel alive, not a static glow ═══
   // The old version was two perfectly symmetric, dead-centered circles that
@@ -3689,10 +3854,9 @@ function draw() {
     });
   }
 
-  // Agent dots removed for single-badge mode. agentAngles/agentSpeeds still
-  // advance quietly below in case any future feature wants them again, but
-  // nothing from AGENTS is drawn on the canvas anymore - the badge and the
-  // HTML name/role labels (showSpeakingAgent) carry that job instead.
+  // Advance each agent's orbit angle - drawn earlier this frame (glyphs) using
+  // last frame's angle, then incremented here for next frame; standard
+  // continuous-animation ordering, not a bug.
   AGENTS.forEach(function(ag, i) { agentAngles[i] += agentSpeeds[i] * 0.003; });
 
   // Badge ring itself breathes and reacts too, not just the glow behind it -
@@ -3715,6 +3879,7 @@ function draw() {
   requestAnimationFrame(draw);
 }
 draw();
+renderRosterRow();
 
 // ── Audio ────────────────────────────────────────────────────────────────────
 var silEl = document.getElementById('sil');
@@ -4236,6 +4401,7 @@ function sendMsg(text){
       if(data.company_switched){
         var st = document.getElementById('status-text');
         if(st) st.textContent = (data.company==='group' ? 'GROUP VIEW' : companyName.toUpperCase());
+        renderRosterRow();  // Eclipse and DirectOrder have different people under the same ids
       }
     }
     // Tier 5: graceful sign-off - the board lets the conversation end
