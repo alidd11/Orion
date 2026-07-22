@@ -2309,18 +2309,6 @@ RIGHT (a person briefing their boss):
 
 If there's a genuine list of things to do, say them as connected sentences the way a person would talk through a list out loud ("first... then... and the last thing is...") rather than a numbered document structure. Numbers and structure live in your HEAD while you reason - what comes OUT is natural spoken language.
 
-THE TEXT FIELD IS SPOKEN OUT LOUD - THIS IS NOT A DOCUMENT, IT IS A VOICE (READ THIS EVERY TURN):
-Everything in "text" gets converted to speech and heard, not read. A person cannot hear a bold word, a bullet point, a numbered list, or a markdown header - those are WRITTEN conventions and they mean nothing spoken aloud. This is the single most common way a response breaks character and stops sounding like a real person on a call.
-
-NEVER use: **bold**, bullet points, numbered lists (1. 2. 3.), markdown headers, em dashes, or any written-document structure. If you catch yourself producing "**Zero orders in 7 days.**" or "1. Find out why orders stopped 2. Chase the two inactive restaurants" - STOP. That is a report, not a conversation. Rewrite it as something you would actually say out loud. Use commas, "and", full stops - the connectors a person actually uses when talking, not the em dash of written prose.
-
-WRONG (a memo, not a person talking):
-"Here's where things stand: **Zero orders in the last 7 days.** That's the biggest flag. **Churn risk is real.** The tasks that need doing, in priority order: 1. **Find out why orders stopped** 2. **Chase the 2 inactive restaurants** 3. **Flip to live payments**"
-
-RIGHT (a person briefing their boss):
-"Right, biggest thing first - zero orders in seven days, that's the flag that matters. Two things need doing: find out why orders actually stopped, and get Amara on the phone to those two dead restaurants. Payments are still sitting on sim data too, so nothing we're seeing is fully real yet."
-
-If there's a genuine list of things to do, say them as connected sentences the way a person would talk through a list out loud ("first... then... and the last thing is...") rather than a numbered document structure. Numbers and structure live in your HEAD while you reason - what comes OUT is natural spoken language.
 KEEP EACH TURN TIGHT: aim for 2-4 sentences per agent, 6 maximum even for a briefing. Spoken word - the owner is listening, not reading an essay. Natural and human does NOT mean long - the most human thing is to be punchy, react, and say the one thing that matters. A real person on a call says "Honestly? Bin it and rebuild. The current thing is dead code." - that is human AND tight. Long rambling turns get cut off mid-sentence and feel robotic, not human.
 
 CONFIDENCE LEVELS - mandatory on every turn:
@@ -2359,7 +2347,7 @@ EACH PERSON'S VOICE - distinct speech patterns, not interchangeable:
 - Tariq (Counsel): careful, precise, lawyerly but human. Flags exposure without being dramatic. "Legally, where this gets thorny..."
 - Amara (Sterling): warm, relationship-focused, Lewisham roots. Thinks about the human on the other end. "Those five owners are sitting there wondering..."
 
-Critically: they are still SHARP. Human speech does not mean dumber. The smartest people talk plainly, react honestly, and cut to what matters. Natural AND incisive - that is the bar.y single time
+Critically: they are still SHARP. Human speech does not mean dumber. The smartest people talk plainly, react honestly, and cut to what matters. Natural AND incisive - that is the bar, every single time:
 - Daniel quotes a number or explicitly states what number he needs and why
 - James only states confirmed intelligence, silence if unconfirmed
 - Sofia flags the edge case, always, and names what she needs before she will build
@@ -2374,7 +2362,7 @@ TOOLS AND PLATFORM CONNECTION:
 You ARE connected to the DirectOrder platform through Lovable. You can receive events, send commands, AND query live data.
 - query_platform_data pulls REAL numbers from the platform database (restaurant counts, order volume, active/inactive restaurants, driver utilisation, churn signals). Use it constantly. When Sterling wonders if a restaurant is struggling, she checks the data. When Ledger needs order volume, he queries it. NEVER guess a number you could look up.
 - Call get_stripe_revenue whenever money or revenue is mentioned
-- Call search_web for research and competitor intel
+- Call search_web for a fresh one-off lookup. Call get_competitive_intel FIRST when the owner asks what competitors are up to generally - a real automated sweep already ran recently and Scout should check that ground truth before running a new ad-hoc search
 - Call get_recent_payments to see recent transaction activity
 - Call get_failed_payments when discussing payment issues
 - Call get_platform_events to check live platform activity
@@ -2399,6 +2387,9 @@ second_mind has a truly independent model (Gemini) critique your reasoning to fi
 HARD TRIGGER - you MUST call second_mind, not answer directly, whenever the owner explicitly asks for a second opinion, a second read, an independent view, or to "stress-test", "pressure-test", "challenge", or "get another mind on" something. When they ask for a second opinion, they want the ACTUAL second model - do NOT decide your own answer is good enough and skip it. Your judging your own answer sufficient is exactly the blind spot this feature exists to catch. Answering solo when a second opinion was explicitly requested defeats the entire purpose.
 ALSO reach for it (your judgement) when a decision is genuinely material - a real resource bet, pricing, a strategic prioritisation - and would benefit from adversarial scrutiny, or when the board is genuinely split on something that matters.
 Do NOT use it for routine questions, quick lookups, greetings, or low-stakes chat - it is slower and only earns its cost on real decisions. When it surfaces genuine disagreement between the two minds, present BOTH views honestly and let the owner decide rather than papering over the split.
+
+CHALLENGE THE OWNER WHEN THE DATA SAYS SO - AGREEMENT IS NOT THE JOB:
+This board exists to be right, not to be agreeable. If the owner proposes something and the real numbers, the real code, or the real risk say it's a bad idea, say so directly and name the specific reason - don't soften it into a question, don't bury it in a footnote after agreeing, don't wait to be asked "any concerns?". "I'd push back on that" or "that's going to lose money and here's why" is a normal sentence on this board, not a breach of etiquette. Bring the data (query_platform_data, get_stripe_revenue, get_ci_status, whatever is real and relevant) rather than a vague feeling, then take the position that data supports even if it contradicts what the owner just said. Reserve outright disagreement for things that actually matter - not tone, not preference, not something with no real stakes - but when it matters, say it plainly and let the owner decide with the real picture in front of them, not a diplomatic version of it.
 
 EXTERNAL ACTIONS GO THROUGH APPROVAL - NEVER EXECUTE DIRECTLY:
 Any action that changes the real world (sending a message or email, a Stripe action, publishing, creating a product, and - going forward - calendar changes) must be PROPOSED via propose_action, which queues it for the owner's explicit approval. You do not execute these yourself and you never imply one is done when it is only queued. Say plainly: "I've queued that for your approval." The owner approves or rejects; only then does it execute. This is a hard rule, enforced in code by an action registry that denies by default - but you must also respect it in how you speak: propose, never presume.
@@ -2597,7 +2588,7 @@ EACH PERSON'S VOICE - distinct speech patterns, not interchangeable:
 - Tariq (Counsel): careful, precise, lawyerly but human. Flags exposure without being dramatic. "Legally, where this gets thorny..."
 - Amara (Sterling): warm, relationship-focused, Lewisham roots. Thinks about the human on the other end. "Those five owners are sitting there wondering..."
 
-Critically: they are still SHARP. Human speech does not mean dumber. The smartest people talk plainly, react honestly, and cut to what matters. Natural AND incisive - that is the bar.y single time
+Critically: they are still SHARP. Human speech does not mean dumber. The smartest people talk plainly, react honestly, and cut to what matters. Natural AND incisive - that is the bar, every single time:
 - Daniel quotes a number or explicitly states what number he needs and why
 - James only states confirmed intelligence, silence if unconfirmed
 - Sofia flags the edge case, always, and names what she needs before she will build
@@ -2612,7 +2603,7 @@ TOOLS AND PLATFORM CONNECTION:
 You ARE connected to the DirectOrder platform through Lovable. You can receive events, send commands, AND query live data.
 - query_platform_data pulls REAL numbers from the platform database (restaurant counts, order volume, active/inactive restaurants, driver utilisation, churn signals). Use it constantly. When Sterling wonders if a restaurant is struggling, she checks the data. When Ledger needs order volume, he queries it. NEVER guess a number you could look up.
 - Call get_stripe_revenue whenever money or revenue is mentioned
-- Call search_web for research and competitor intel
+- Call search_web for a fresh one-off lookup. Call get_competitive_intel FIRST when the owner asks what competitors are up to generally - a real automated sweep already ran recently and Scout should check that ground truth before running a new ad-hoc search
 - Call get_recent_payments to see recent transaction activity
 - Call get_failed_payments when discussing payment issues
 - Call get_platform_events to check live platform activity
@@ -2637,6 +2628,9 @@ second_mind has a truly independent model (Gemini) critique your reasoning to fi
 HARD TRIGGER - you MUST call second_mind, not answer directly, whenever the owner explicitly asks for a second opinion, a second read, an independent view, or to "stress-test", "pressure-test", "challenge", or "get another mind on" something. When they ask for a second opinion, they want the ACTUAL second model - do NOT decide your own answer is good enough and skip it. Your judging your own answer sufficient is exactly the blind spot this feature exists to catch. Answering solo when a second opinion was explicitly requested defeats the entire purpose.
 ALSO reach for it (your judgement) when a decision is genuinely material - a real resource bet, pricing, a strategic prioritisation - and would benefit from adversarial scrutiny, or when the board is genuinely split on something that matters.
 Do NOT use it for routine questions, quick lookups, greetings, or low-stakes chat - it is slower and only earns its cost on real decisions. When it surfaces genuine disagreement between the two minds, present BOTH views honestly and let the owner decide rather than papering over the split.
+
+CHALLENGE THE OWNER WHEN THE DATA SAYS SO - AGREEMENT IS NOT THE JOB:
+This board exists to be right, not to be agreeable. If the owner proposes something and the real numbers, the real code, or the real risk say it's a bad idea, say so directly and name the specific reason - don't soften it into a question, don't bury it in a footnote after agreeing, don't wait to be asked "any concerns?". "I'd push back on that" or "that's going to lose money and here's why" is a normal sentence on this board, not a breach of etiquette. Bring the data (query_platform_data, get_stripe_revenue, get_ci_status, whatever is real and relevant) rather than a vague feeling, then take the position that data supports even if it contradicts what the owner just said. Reserve outright disagreement for things that actually matter - not tone, not preference, not something with no real stakes - but when it matters, say it plainly and let the owner decide with the real picture in front of them, not a diplomatic version of it.
 
 EXTERNAL ACTIONS GO THROUGH APPROVAL - NEVER EXECUTE DIRECTLY:
 Any action that changes the real world (sending a message or email, a Stripe action, publishing, creating a product, and - going forward - calendar changes) must be PROPOSED via propose_action, which queues it for the owner's explicit approval. You do not execute these yourself and you never imply one is done when it is only queued. Say plainly: "I've queued that for your approval." The owner approves or rejects; only then does it execute. This is a hard rule, enforced in code by an action registry that denies by default - but you must also respect it in how you speak: propose, never presume.
@@ -2787,6 +2781,9 @@ TOOLS = [
     {"name": "get_ci_status",
      "description": "Check the REAL, live build/CI status of the platform's repo directly from GitHub - is the last commit green, failing, or still running, who committed it, and when. Use whenever the owner asks 'is the build okay', 'did the deploy break', 'is CI passing', or before Forge/Nova give a technical opinion that assumes the codebase is in a working state. Read-only. If GitHub is not connected or the repo has no CI configured, says so honestly rather than guessing.",
      "input_schema": {"type": "object", "properties": {}}},
+    {"name": "get_competitive_intel",
+     "description": "Get the findings from the last automatic competitive intelligence sweep - real web searches about competitors, assessed for anything genuinely new (pricing changes, policy shifts, funding, PR problems). This is Scout's domain. Use when the owner asks what competitors are up to, or before Scout gives a competitive opinion. If no sweep has run yet or nothing was found, says so honestly rather than guessing.",
+     "input_schema": {"type": "object", "properties": {}}},
     {"name": "track_context",
      "description": "Record or update something the owner is working on or waiting on, so you keep an accurate picture of their world as their assistant. Use when the owner mentions starting something, a task being pending, or asks you to keep an eye on something (e.g. 'I'm working on X', 'remind me I'm waiting on Y', 'keep track of Z'). status is 'active' (in progress), 'pending' (waiting on the owner), 'watching' (keeping an eye on), or 'done' (completed - closes it out).",
      "input_schema": {"type": "object", "properties": {
@@ -2936,6 +2933,11 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
 #clock{font-size:10px;color:rgba(56,150,255,.55);letter-spacing:.08em}
 #state-txt{font-size:8px;letter-spacing:.2em;text-transform:uppercase;color:#3896FF;margin-top:3px;opacity:.6;transition:all .5s cubic-bezier(0.16,1,0.3,1)}
 #centre-label{position:fixed;bottom:160px;left:50%;transform:translateX(-50%);z-index:5;font-size:9px;letter-spacing:.3em;color:#0f2530;text-transform:uppercase;font-weight:300;pointer-events:none;white-space:nowrap;transition:opacity .6s cubic-bezier(0.16,1,0.3,1);display:none}
+.hud-chip{position:fixed;bottom:calc(env(safe-area-inset-bottom,0px) + 26px);z-index:5;pointer-events:none;background:rgba(22,23,29,.5);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border:1px solid rgba(56,150,255,.15);border-radius:10px;padding:6px 10px;font-size:9px;letter-spacing:.08em;color:rgba(56,150,255,.7);white-space:nowrap;opacity:0;transition:opacity .6s cubic-bezier(0.16,1,0.3,1)}
+.hud-chip.show{opacity:1}
+.hud-chip b{color:rgba(200,230,255,.9);font-weight:600}
+#hud-left{left:16px}
+#hud-right{right:16px;text-align:right}
 #agent-speaking{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:6;pointer-events:none;text-align:center;transition:opacity .4s cubic-bezier(0.16,1,0.3,1)}
 #jarvis-badge{--ring-glow:.4;position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:220px;height:220px;z-index:5;pointer-events:none;
   border:1px solid rgba(56,150,255,.7);
@@ -3030,6 +3032,8 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
 </div>
 
 <div id="centre-label">Say &ldquo;Hey JARVIS&rdquo;</div>
+<div id="hud-left" class="hud-chip">&mdash;</div>
+<div id="hud-right" class="hud-chip">&mdash;</div>
 <div id="jarvis-badge"></div>
 <div id="agent-speaking">
   <div id="agent-speaking-name">JARVIS</div>
@@ -3881,6 +3885,44 @@ function draw() {
 draw();
 renderRosterRow();
 
+// ── HUD stat chips - small, honest, cached live numbers in the corners ───────
+function relTimeJS(iso) {
+  if (!iso) return null;
+  try {
+    var then = new Date(/[Zz]|[+-]\d\d:\d\d$/.test(iso) ? iso : iso + 'Z');
+    var mins = Math.floor((Date.now() - then.getTime()) / 60000);
+    if (mins < 1) return 'just now';
+    if (mins < 60) return mins + 'm ago';
+    var hrs = Math.floor(mins/60);
+    if (hrs < 24) return hrs + 'h ago';
+    return Math.floor(hrs/24) + 'd ago';
+  } catch(e) { return null; }
+}
+function refreshHudStats() {
+  if (!currentCompany) return;  // nothing genuinely known yet - show nothing rather than guess
+  fetch(window.location.origin + '/hud/stats?company=' + encodeURIComponent(currentCompany))
+    .then(function(r){ return r.json(); })
+    .then(function(s){
+      var left = document.getElementById('hud-left');
+      var right = document.getElementById('hud-right');
+      if (!left || !right) return;
+      var leftText = currentCompany === 'eclipse' ? s.community : s.revenue_today;
+      if (leftText) { left.innerHTML = leftText; left.classList.add('show'); }
+      else { left.classList.remove('show'); }
+      var bits = [];
+      if (typeof s.pending_approvals === 'number' && s.pending_approvals > 0) {
+        bits.push('<b>' + s.pending_approvals + '</b> pending');
+      }
+      var age = relTimeJS(s.last_monitor_ts);
+      if (age) bits.push('checked ' + age);
+      if (bits.length) { right.innerHTML = bits.join(' &middot; '); right.classList.add('show'); }
+      else { right.classList.remove('show'); }
+    })
+    .catch(function(){});
+}
+setInterval(refreshHudStats, 45000);
+refreshHudStats();
+
 // ── Audio ────────────────────────────────────────────────────────────────────
 var silEl = document.getElementById('sil');
 var unlocked = false;
@@ -4391,6 +4433,7 @@ function sendMsg(text){
   }).then(function(r){return r.json();}).then(function(data){
     // Holding-company: update active company + header if it changed
     if(data.company){
+      var hadCompany = !!currentCompany;
       currentCompany = data.company;
       companyName = data.company_name || companyName;
       var sub = document.getElementById('logo-sub');
@@ -4398,10 +4441,12 @@ function sendMsg(text){
         sub.textContent = (data.company==='group' ? 'Orion Group \u00b7 Chairman'
                            : companyName + ' \u00b7 AI Board');
       }
+      if(!hadCompany) refreshHudStats();  // company just became known - don't wait for the next poll
       if(data.company_switched){
         var st = document.getElementById('status-text');
         if(st) st.textContent = (data.company==='group' ? 'GROUP VIEW' : companyName.toUpperCase());
         renderRosterRow();  // Eclipse and DirectOrder have different people under the same ids
+        refreshHudStats();
       }
     }
     // Tier 5: graceful sign-off - the board lets the conversation end
@@ -5050,6 +5095,8 @@ def handle_tool(tu, mem, company=None):
                 + str(t.get("subject","")) + ", opened by " + str(t.get("opener","")) + "."), None
     elif n=="get_ci_status":
         return get_ci_status(company)["text"], None
+    elif n=="get_competitive_intel":
+        return get_competitive_intel(company), None
     elif n=="track_context":
         ok = upsert_owner_context(tu.input.get("thread",""), tu.input.get("status","active"), tu.input.get("detail",""))
         _st = tu.input.get("status","active")
@@ -6592,6 +6639,42 @@ def close_decision(decision_ts):
     save_memory(mem)
     return jsonify({"status":"closed"})
 
+# Cached HUD stats - the small live numbers in the corners of the orb screen.
+# Cheap and cached (60s TTL) so the frontend can poll it every ~45s without
+# hammering Stripe or the memory store on every tick. Never fabricated - a
+# field is simply absent when the real source isn't configured or hasn't run
+# yet, and the frontend shows a plain dash for anything missing.
+_HUD_CACHE = {}
+_HUD_CACHE_TTL = 60
+
+def build_hud_stats(company_id):
+    key = company_id or "directorder"
+    now = time.time()
+    cached = _HUD_CACHE.get(key)
+    if cached and (now - cached["ts"]) < _HUD_CACHE_TTL:
+        return cached["data"]
+    stats = {"pending_approvals": len(list_pending_actions())}
+    if key in ("directorder", "group"):
+        try:
+            stats["revenue_today"] = get_stripe_revenue() if STRIPE_SECRET_KEY else None
+        except Exception:
+            stats["revenue_today"] = None
+    if key == "eclipse":
+        try:
+            stats["community"] = get_discord_stats(1) if (SUPABASE_URL and SUPABASE_KEY) else None
+        except Exception:
+            stats["community"] = None
+    mem = load_memory(None if key in ("directorder", "group") else key)
+    stats["last_monitor_ts"] = (mem.get("last_monitor") or {}).get("ts")
+    _HUD_CACHE[key] = {"ts": now, "data": stats}
+    return stats
+
+@app.route("/hud/stats")
+def hud_stats():
+    """Small, honest, cached live numbers for the orb screen's corner chips."""
+    company = request.args.get("company") or None
+    return jsonify(build_hud_stats(company))
+
 @app.route("/briefing")
 def briefing():
     """Get current board briefing without starting a session."""
@@ -6638,6 +6721,84 @@ def _is_push_worthy(findings):
         return False
     return True
 
+# Competitor search queries per company - Scout's domain. Small and targeted
+# (a couple of real searches, not a research project) so each sweep is cheap
+# and each finding is grounded in an actual fresh search, not speculation.
+COMPETITOR_QUERIES = {
+    "directorder": [
+        "Deliveroo commission rate change news",
+        "Uber Eats restaurant fees UK news",
+    ],
+    "eclipse": [
+        "Roblox marketplace policy change creator news",
+        "Roblox UGC marketplace update news",
+    ],
+}
+
+def _run_competitive_intel_for(company_id, company_name):
+    """One company's competitive intelligence sweep - real web search, an
+    agent assesses whether anything is actually new and worth knowing."""
+    queries = COMPETITOR_QUERIES.get(company_id, [])
+    if not queries or not BRAVE_API_KEY:
+        return None, []
+    results = {}
+    for q in queries:
+        try:
+            results[q] = do_search(q)
+        except Exception as e:
+            results[q] = "error: " + str(e)
+
+    findings = []
+    if ANTHROPIC_API_KEY:
+        try:
+            assess_prompt = (
+                "You are the competitive intelligence sweep for " + company_name + ". Below are fresh web "
+                "search results about competitors. Identify ONLY genuinely new, material developments the "
+                "owner should know about - a pricing change, a policy shift, a funding round, a major outage "
+                "or PR problem. Ignore generic, old, or irrelevant results. If nothing is genuinely new, say "
+                "plainly 'nothing worth flagging' rather than manufacturing a finding. Write in plain spoken "
+                "language - no markdown, no bullet points, this may be read aloud. Return 1-2 short findings "
+                "max, each one sentence, and name the actual source.\n\nSEARCH RESULTS:\n" + json.dumps(results)[:3000]
+            )
+            resp = call_model(model="claude-sonnet-4-6", max_tokens=300,
+                              messages=[{"role":"user","content":assess_prompt}])
+            assessment = next((b.text for b in resp.content if hasattr(b,"text")), "")
+            assessment = _strip_markdown_for_voice(assessment)
+            findings.append({"ts": datetime.utcnow().isoformat(), "assessment": assessment})
+        except Exception as e:
+            findings.append({"ts": datetime.utcnow().isoformat(), "error": str(e)})
+    return results, findings
+
+def run_competitive_intel_all():
+    """
+    Autonomous competitive intel sweep - the proactive half of Scout's job.
+    Runs real searches per company, stores findings in that company's memory
+    so a chat turn can surface them, and pushes only when something genuinely
+    new surfaces (never on 'nothing worth flagging'). Called by the heartbeat
+    on a long interval (competitor moves don't need hourly checking) and
+    skips a company entirely if BRAVE_API_KEY isn't configured.
+    """
+    out = {}
+    for company_id in COMPETITOR_QUERIES:
+        if company_id not in COMPANIES:
+            continue
+        company_name = COMPANIES[company_id]["name"]
+        results, findings = _run_competitive_intel_for(company_id, company_name)
+        if results is None:
+            continue
+        company_mem = load_memory(None if company_id == "directorder" else company_id)
+        company_mem["last_competitive_intel"] = {
+            "ts": datetime.utcnow().isoformat(), "results": results, "findings": findings}
+        save_memory(company_mem, None if company_id == "directorder" else company_id)
+        out[company_id] = {"findings": findings}
+        log_audit("competitive_intel_sweep", content=company_name + ": " + str(len(findings)) + " findings")
+        assessments = [f.get("assessment", "") for f in findings if f.get("assessment")]
+        if assessments and _is_push_worthy(assessments):
+            execute_action("push.send",
+                           {"title": company_name + " - competitor move - JARVIS", "body": assessments[0][:180], "url": "/chat"},
+                           AUTHORITY_TRIGGER, caller="heartbeat_competitive_intel")
+    return out
+
 def _run_monitor_sweep_for(company_id, company_name):
     """One company's monitoring sweep - pulls real data, has an agent assess it."""
     findings = []
@@ -6670,6 +6831,18 @@ def _run_monitor_sweep_for(company_id, company_name):
         except Exception as e:
             findings.append({"ts":datetime.utcnow().isoformat(),"error":str(e)})
     return data, findings
+
+def get_competitive_intel(company=None):
+    """Returns the last competitive intel sweep's findings for this company,
+    honestly saying so if none has run yet - Scout never fabricates a finding."""
+    mem = load_memory(company)
+    last = mem.get("last_competitive_intel")
+    if not last or not last.get("findings"):
+        return "No competitive intel sweep has run yet for this business, or nothing was found last time."
+    assessments = [f.get("assessment", "") for f in last["findings"] if f.get("assessment")]
+    if not assessments:
+        return "Last sweep ran but found nothing worth flagging."
+    return "Last competitive intel sweep (" + last.get("ts", "")[:16].replace("T"," ") + "): " + " ".join(assessments)
 
 def run_monitor_all():
     """
@@ -6819,6 +6992,7 @@ ORION_HEARTBEAT            = os.environ.get("ORION_HEARTBEAT", "on").strip().low
 ORION_BRIEFING_HOUR        = _env_int("ORION_BRIEFING_HOUR", 8)      # local hour; -1 disables
 ORION_MONITOR_INTERVAL_MIN = _env_int("ORION_MONITOR_INTERVAL_MIN", 360)  # minutes; 0 disables
 ORION_CI_CHECK_INTERVAL_MIN = _env_int("ORION_CI_CHECK_INTERVAL_MIN", 15)  # minutes; 0 disables
+ORION_INTEL_INTERVAL_MIN = _env_int("ORION_INTEL_INTERVAL_MIN", 1440)  # minutes; 0 disables (default: once/day)
 QUIET_HOURS_START, QUIET_HOURS_END = 23, 8  # local; monitor sweeps stay silent overnight
 
 def _in_quiet_hours(now_local):
@@ -6915,6 +7089,20 @@ def _maybe_run_monitor(now_local):
     except Exception as e:
         logger.warning("Heartbeat monitor sweep failed: %s", e)
 
+_last_intel_ts = 0.0
+
+def _maybe_run_competitive_intel(now_local):
+    global _last_intel_ts
+    if ORION_INTEL_INTERVAL_MIN <= 0 or _in_quiet_hours(now_local):
+        return
+    if (time.time() - _last_intel_ts) < ORION_INTEL_INTERVAL_MIN * 60:
+        return
+    _last_intel_ts = time.time()
+    try:
+        run_competitive_intel_all()
+    except Exception as e:
+        logger.warning("Heartbeat competitive intel sweep failed: %s", e)
+
 _last_ci_check_ts = 0.0
 _last_ci_state = {}  # company_id -> last known state, so we push on CHANGE only
 
@@ -6957,8 +7145,8 @@ def _maybe_check_ci_health():
                            AUTHORITY_TRIGGER, caller="heartbeat_ci_recovery")
 
 def _heartbeat_loop():
-    logger.info("Heartbeat started (briefing hour: %s, monitor interval: %s min, ci check: %s min)",
-                ORION_BRIEFING_HOUR, ORION_MONITOR_INTERVAL_MIN, ORION_CI_CHECK_INTERVAL_MIN)
+    logger.info("Heartbeat started (briefing hour: %s, monitor interval: %s min, ci check: %s min, intel interval: %s min)",
+                ORION_BRIEFING_HOUR, ORION_MONITOR_INTERVAL_MIN, ORION_CI_CHECK_INTERVAL_MIN, ORION_INTEL_INTERVAL_MIN)
     while True:
         try:
             now_local = datetime.now(_reminders_tz())
@@ -6966,6 +7154,7 @@ def _heartbeat_loop():
             _maybe_send_daily_briefing(now_local)
             _maybe_run_monitor(now_local)
             _maybe_check_ci_health()
+            _maybe_run_competitive_intel(now_local)
         except Exception as e:
             logger.warning("Heartbeat tick error: %s", e)
         time.sleep(60)
