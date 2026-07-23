@@ -1,20 +1,32 @@
-# Orion — EclipseRBLX & DirectOrder Automation Agent
+# Orion — Group Automation Agent (DirectOrder, EclipseRBLX, DeskLabs)
 
 A personal J.A.R.V.I.S-style assistant and AI board of directors, deployed as a
 single Flask app (`webhook.py`) with a PWA chat frontend, voice, push
 notifications, and real integrations (Stripe, Google Calendar, Discord,
-Lovable/Supabase platforms).
+GitHub, Lovable/Supabase platforms).
 
 ## Businesses
-- EclipseRBLX.com — Roblox marketplace Discord server
-- DirectOrder.uk — London food & retail ordering platform
+- **DirectOrder.uk** — London food & retail ordering platform (zero-commission)
+- **EclipseRBLX.com** — Roblox asset marketplace with a Discord community
+- **DeskLabs** — Discord bot products (community, moderation, ticketing bots)
+  sold as a subscription to other Discord server owners. Its own board, its
+  own memory, its own P&L - a product company, not an operator, and the
+  newest of the three.
+
+Each business gets its own full ten-person board (same agent id slots -
+`atlas`/`relay`/`flux`/`prism`/`scout`/`nova`/`forge`/`ledger`/`counsel`/
+`sterling` - different real people per company), its own system prompt, and
+its own memory row. JARVIS sits above all three as group chairman.
 
 ## What Orion Does
 - Grows DirectOrder by onboarding restaurants and stores
 - Writes social media content for Facebook and Instagram
 - Manages EclipseRBLX Discord automation
-- Acts as a CEO board with specialist agents
-- Monitors both businesses and surfaces what needs attention
+- Researches what Discord bot products DeskLabs should build and sell next
+  (`get_competitive_intel`, reused across all three companies - competitor
+  moves for DirectOrder/Eclipse, product-opportunity scouting for DeskLabs)
+- Acts as a CEO board with specialist agents per business
+- Monitors all three businesses and surfaces what needs attention
 - **Timed reminders** — "remind me at 5pm to call X" arrives as a push
   notification at 5pm (`set_reminder` / `list_reminders` / `cancel_reminder`
   tools, `/reminders` endpoint)
@@ -86,11 +98,21 @@ create table if not exists orion_reminders (
 );
 ```
 
-## DeskLabs — the Eclipse Discord bot suite
-DeskLabs is the umbrella name for the standalone bots that run the Eclipse
-Discord server day to day. Orion does not duplicate their job — it reads
-their real state, read-only, through a shared HMAC-signed bridge
-(`_desklabs_call`), and reports it honestly rather than guessing:
+## DeskLabs — the bots, and the business
+"DeskLabs" means two related things in this codebase:
+
+1. **The bot suite itself** — the community bot, ModerationDesk, and
+   TicketDesk that run the Eclipse Discord server day to day (below).
+2. **DeskLabs the business** — the third company on the group board
+   (`COMPANIES["desklabs"]`, `DESKLABS_SYSTEM_PROMPT`), which productizes
+   that same bot suite and sells it as a subscription to other Discord
+   server owners. Its board (Yusuf/Chloe/Elliot/Nadia/Owen/Freya/Samuel/
+   Isla/Rohan/Grace) is who the owner talks to about pricing, growth,
+   competitors (MEE6/Dyno/Carl-bot/Ticket Tool), and what to build next.
+
+For (1), Orion does not duplicate the bots' job — it reads their real
+state, read-only, through a shared HMAC-signed bridge (`_desklabs_call`),
+and reports it honestly rather than guessing:
 
 | Bot | Env vars | Tools |
 |---|---|---|
