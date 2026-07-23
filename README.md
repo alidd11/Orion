@@ -36,7 +36,9 @@ its own memory row. JARVIS sits above all three as group chairman.
   - sends a short daily morning briefing push (calendar, reminders due today,
     pending approvals, threads waiting on you)
   - runs the monitoring sweep (`/monitor` logic) on an interval, respecting
-    quiet hours (23:00–08:00 local)
+    quiet hours (23:00–08:00 local) - each sweep compares against the last few
+    stored snapshots (`monitor_history`) so it can catch a real TREND building
+    over several checks, not just react to a single point-in-time reading
   - checks real GitHub build/CI status on an interval and pushes on a genuine
     state CHANGE only (build breaks, or build recovers) - this one deliberately
     ignores quiet hours, since a broken production build doesn't wait for 8am
