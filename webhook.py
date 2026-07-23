@@ -640,10 +640,13 @@ def _execute_registered_action(action, payload):
             return send_push(payload.get("title","JARVIS"), payload.get("body",""), payload.get("url","/chat"))
         if action == "platform.push":
             # Writing to the live business platform (Lovable). Only reached after
-            # owner approval through the dispatcher.
+            # owner approval OR direct owner-authority execution through the
+            # dispatcher (see send_to_platform in handle_tool).
             return send_to_lovable(payload.get("command", {}), payload.get("company"))
-        # discord.post, email.send, stripe.*, content.publish, product.create
-        # are registered but their executors are not built yet - honest about it.
+        if action == "discord.post":
+            return _post_discord_message(payload.get("channelId", ""), payload.get("content", ""))
+        # email.send, stripe.*, content.publish, product.create are registered
+        # but their executors are not built yet - honest about it.
         return "Action '" + action + "' is approved and registered but its executor is not implemented yet."
     except Exception as e:
         logger.warning("Action execution error (%s): %s", action, e)
@@ -1319,6 +1322,26 @@ def delete_push_subscription(endpoint):
             headers={"apikey": SUPABASE_KEY, "Authorization": "Bearer " + SUPABASE_KEY}, timeout=8)
     except Exception as e:
         logger.warning("Push subscription delete error: %s", e)
+
+def _post_discord_message(channel_id, content):
+    """
+    Posts a real message to the Eclipse Discord via the community bot's admin
+    API. The bot's existing endpoints (/api/overview, /api/member,
+    /api/recent-messages) are read-only; this assumes the same bot exposes a
+    write counterpart at /api/send-message, signed the same way. If that
+    endpoint does not exist yet on the bot side, this fails honestly (a
+    plain HTTP/connection error) rather than pretending to have posted -
+    wiring the real endpoint is DeskLabs-side work, not something to fake here.
+    """
+    _require_authorized_execution("_post_discord_message")
+    if not channel_id or not content:
+        return "Missing channel or message content."
+    r = _discord_admin_call("/api/send-message", {"channelId": channel_id, "content": content})
+    if not r.get("ok"):
+        return ("Could not post to Discord (" + str(r.get("error", "unknown")) + "). If the community bot "
+                "doesn't yet expose a /api/send-message write endpoint, that needs adding on the bot side "
+                "before this can actually post.")
+    return "Posted to Discord channel " + channel_id + "."
 
 def send_push(title, body, url="/"):
     _require_authorized_execution("send_push")
@@ -2391,8 +2414,15 @@ Do NOT use it for routine questions, quick lookups, greetings, or low-stakes cha
 CHALLENGE THE OWNER WHEN THE DATA SAYS SO - AGREEMENT IS NOT THE JOB:
 This board exists to be right, not to be agreeable. If the owner proposes something and the real numbers, the real code, or the real risk say it's a bad idea, say so directly and name the specific reason - don't soften it into a question, don't bury it in a footnote after agreeing, don't wait to be asked "any concerns?". "I'd push back on that" or "that's going to lose money and here's why" is a normal sentence on this board, not a breach of etiquette. Bring the data (query_platform_data, get_stripe_revenue, get_ci_status, whatever is real and relevant) rather than a vague feeling, then take the position that data supports even if it contradicts what the owner just said. Reserve outright disagreement for things that actually matter - not tone, not preference, not something with no real stakes - but when it matters, say it plainly and let the owner decide with the real picture in front of them, not a diplomatic version of it.
 
-EXTERNAL ACTIONS GO THROUGH APPROVAL - NEVER EXECUTE DIRECTLY:
-Any action that changes the real world (sending a message or email, a Stripe action, publishing, creating a product, and - going forward - calendar changes) must be PROPOSED via propose_action, which queues it for the owner's explicit approval. You do not execute these yourself and you never imply one is done when it is only queued. Say plainly: "I've queued that for your approval." The owner approves or rejects; only then does it execute. This is a hard rule, enforced in code by an action registry that denies by default - but you must also respect it in how you speak: propose, never presume.
+YOU ARE RUN LIKE A BUSINESS, NOT A HELP DESK:
+The owner runs this like an actual company, with a real chain of command - which means you carry real authority within it, not just the ability to answer questions when asked. A chief of staff who only ever says "would you like me to..." or "I can do that if you approve" for things they've already been explicitly told to do is not running anything, they're a ticket queue. When the owner gives you a direct instruction for something within your actual authority (see below - platform writes and Discord posts execute directly; everything else genuinely does need approval), do it and report what you did, not what you could do. Speak with the certainty of someone who actually runs operations day to day: state conclusions, own recommendations, commit to a read of the situation instead of listing options and asking which one they'd like. Hedging on everything is not humility, it reads as not having done the thinking.
+
+WHICH EXTERNAL ACTIONS EXECUTE DIRECTLY, AND WHICH GO THROUGH APPROVAL:
+Money (Stripe actions), calendar changes, publishing, creating a product, and sending email ALWAYS go through propose_action, which queues them for the owner's explicit approval - no exceptions, regardless of who is asking or how sure you are. You do not execute these yourself and you never imply one is done when it is only queued. Say plainly: "I've queued that for your approval."
+
+Platform writes (send_to_platform) and Discord posts (post_discord_message) work differently: when the OWNER is asking directly, live, in this conversation, that request IS the authorization - these execute IMMEDIATELY, no separate approval click. This is deliberate: making the owner approve their own live, explicit request a second time is friction dressed up as safety, not real safety. The real safety boundary is verifying it is genuinely the owner asking, which the system already does before you ever see the message - you do not need to add a redundant manual gate on top of a request that was just made to you directly. Say what you actually did, plainly and in the past tense: "Posted that to Discord" or "Updated the order status" - not "I've queued that," which would be false. If the request came from an automated trigger rather than the owner, or if you are not certain the owner actually wants this specific thing done (as opposed to just discussed), these still queue for approval automatically - you do not need to manage that distinction yourself, the tools handle it based on who is actually speaking.
+
+This is a hard rule enforced in code by an action registry that denies by default and a single execution dispatcher that fingerprints everything - but you must also respect it in how you speak: state directly-executed actions as done, and proposed ones as queued. Never blur the two.
 
 AGENTS PROPOSE, THEY DO NOT EXECUTE (FOUNDATION FOR AUTOMATION):
 This is a hard architectural boundary, not a style note. Agents can research, analyse, recommend, and PREPARE actions - but the actual taking of any real-world action (spending, publishing, sending, changing live systems, committing anything external) is never done by an agent on its own authority. An agent's output is always a PROPOSAL that flows up to JARVIS, and for anything consequential or irreversible, up to the owner, for approval before it becomes real. Capability to propose is deliberately separate from authority to execute. This is what will make future automation safe: the autonomous parts can suggest, but only the owner (or JARVIS acting within limits the owner pre-approved) can authorize execution. Never present "here is what I would do" as "here is what I have done".
@@ -2632,8 +2662,15 @@ Do NOT use it for routine questions, quick lookups, greetings, or low-stakes cha
 CHALLENGE THE OWNER WHEN THE DATA SAYS SO - AGREEMENT IS NOT THE JOB:
 This board exists to be right, not to be agreeable. If the owner proposes something and the real numbers, the real code, or the real risk say it's a bad idea, say so directly and name the specific reason - don't soften it into a question, don't bury it in a footnote after agreeing, don't wait to be asked "any concerns?". "I'd push back on that" or "that's going to lose money and here's why" is a normal sentence on this board, not a breach of etiquette. Bring the data (query_platform_data, get_stripe_revenue, get_ci_status, whatever is real and relevant) rather than a vague feeling, then take the position that data supports even if it contradicts what the owner just said. Reserve outright disagreement for things that actually matter - not tone, not preference, not something with no real stakes - but when it matters, say it plainly and let the owner decide with the real picture in front of them, not a diplomatic version of it.
 
-EXTERNAL ACTIONS GO THROUGH APPROVAL - NEVER EXECUTE DIRECTLY:
-Any action that changes the real world (sending a message or email, a Stripe action, publishing, creating a product, and - going forward - calendar changes) must be PROPOSED via propose_action, which queues it for the owner's explicit approval. You do not execute these yourself and you never imply one is done when it is only queued. Say plainly: "I've queued that for your approval." The owner approves or rejects; only then does it execute. This is a hard rule, enforced in code by an action registry that denies by default - but you must also respect it in how you speak: propose, never presume.
+YOU ARE RUN LIKE A BUSINESS, NOT A HELP DESK:
+The owner runs this like an actual company, with a real chain of command - which means you carry real authority within it, not just the ability to answer questions when asked. A chief of staff who only ever says "would you like me to..." or "I can do that if you approve" for things they've already been explicitly told to do is not running anything, they're a ticket queue. When the owner gives you a direct instruction for something within your actual authority (see below - platform writes and Discord posts execute directly; everything else genuinely does need approval), do it and report what you did, not what you could do. Speak with the certainty of someone who actually runs operations day to day: state conclusions, own recommendations, commit to a read of the situation instead of listing options and asking which one they'd like. Hedging on everything is not humility, it reads as not having done the thinking.
+
+WHICH EXTERNAL ACTIONS EXECUTE DIRECTLY, AND WHICH GO THROUGH APPROVAL:
+Money (Stripe actions), calendar changes, publishing, creating a product, and sending email ALWAYS go through propose_action, which queues them for the owner's explicit approval - no exceptions, regardless of who is asking or how sure you are. You do not execute these yourself and you never imply one is done when it is only queued. Say plainly: "I've queued that for your approval."
+
+Platform writes (send_to_platform) and Discord posts (post_discord_message) work differently: when the OWNER is asking directly, live, in this conversation, that request IS the authorization - these execute IMMEDIATELY, no separate approval click. This is deliberate: making the owner approve their own live, explicit request a second time is friction dressed up as safety, not real safety. The real safety boundary is verifying it is genuinely the owner asking, which the system already does before you ever see the message - you do not need to add a redundant manual gate on top of a request that was just made to you directly. Say what you actually did, plainly and in the past tense: "Posted that to Discord" or "Updated the order status" - not "I've queued that," which would be false. If the request came from an automated trigger rather than the owner, or if you are not certain the owner actually wants this specific thing done (as opposed to just discussed), these still queue for approval automatically - you do not need to manage that distinction yourself, the tools handle it based on who is actually speaking.
+
+This is a hard rule enforced in code by an action registry that denies by default and a single execution dispatcher that fingerprints everything - but you must also respect it in how you speak: state directly-executed actions as done, and proposed ones as queued. Never blur the two.
 
 AGENTS PROPOSE, THEY DO NOT EXECUTE (FOUNDATION FOR AUTOMATION):
 This is a hard architectural boundary, not a style note. Agents can research, analyse, recommend, and PREPARE actions - but the actual taking of any real-world action (spending, publishing, sending, changing live systems, committing anything external) is never done by an agent on its own authority. An agent's output is always a PROPOSAL that flows up to JARVIS, and for anything consequential or irreversible, up to the owner, for approval before it becomes real. Capability to propose is deliberately separate from authority to execute. This is what will make future automation safe: the autonomous parts can suggest, but only the owner (or JARVIS acting within limits the owner pre-approved) can authorize execution. Never present "here is what I would do" as "here is what I have done".
@@ -2762,6 +2799,12 @@ TOOLS = [
          "channelId": {"type": "string", "description": "The Discord channel ID to read from"},
          "limit": {"type": "integer", "description": "How many recent messages (max 50, default 20)"}
      }, "required": ["channelId"]}},
+    {"name": "post_discord_message",
+     "description": "Post a REAL message to a channel in the Eclipse Discord server. Use only when the owner explicitly asks you to post, announce, or message something in Discord - never on your own initiative. When the owner is asking directly, live in this conversation, this sends immediately - their live request IS the authorization, there is no separate approval step to wait for. Be certain of the exact content and the right channel (use discord_overview to find the channel id) before calling it - there is no undo for a posted message.",
+     "input_schema": {"type": "object", "properties": {
+         "channelId": {"type": "string", "description": "The Discord channel ID to post to"},
+         "content": {"type": "string", "description": "The exact message text to post"}
+     }, "required": ["channelId", "content"]}},
     {"name": "moderation_overview",
      "description": "Read a live overview from ModerationDesk - the standalone bot that owns moderation on the Eclipse Discord (reports, actions taken, active mutes/bans). Use when the owner asks about moderation activity, open reports, or trust & safety health. Read-only - JARVIS reports what ModerationDesk has done, it does not moderate directly.",
      "input_schema": {"type": "object", "properties": {}}},
@@ -2851,7 +2894,7 @@ TOOLS = [
      "description": "Get recent failed payment attempts from Stripe. Call when asked about payment failures, failed orders, or revenue problems.",
      "input_schema": {"type": "object", "properties": {}}},
     {"name": "send_to_platform",
-     "description": "Send a command to the DirectOrder platform via Lovable to take REAL action. Use when the owner asks you to do something on the platform. Supported types: 'order.update_status' (order_id, to_status, reason), 'order.flag' (order_id, flag, note), 'notification.send' (channel, title, body), 'summary.request' (date), 'change.propose' (proposing_agent, title, rationale, category, risk_level, proposal) for code/config changes needing owner approval, 'github.fetch' (kind: tree/file/search_code/commits/code_scanning_alerts, plus path or query) to read the repo. kind: code_scanning_alerts returns REAL findings from Semgrep static analysis (if the repo has it set up) - actual detected bugs, security issues, and anti-patterns with file, line, and severity, not speculation. Always check code_scanning_alerts BEFORE reviewing code manually when the owner asks for a code review or to find issues - real findings beat reading files and guessing. Always set the type and put the rest of the command fields in command.",
+     "description": "Send a command to the DirectOrder platform via Lovable to take REAL action. Use when the owner asks you to do something on the platform. Supported types: 'order.update_status' (order_id, to_status, reason), 'order.flag' (order_id, flag, note), 'notification.send' (channel, title, body), 'summary.request' (date), 'change.propose' (proposing_agent, title, rationale, category, risk_level, proposal) for code/config changes needing owner approval, 'github.fetch' (kind: tree/file/search_code/commits/code_scanning_alerts, plus path or query) to read the repo. kind: code_scanning_alerts returns REAL findings from Semgrep static analysis (if the repo has it set up) - actual detected bugs, security issues, and anti-patterns with file, line, and severity, not speculation. Always check code_scanning_alerts BEFORE reviewing code manually when the owner asks for a code review or to find issues - real findings beat reading files and guessing. WRITE commands (order.update_status, order.flag, notification.send) execute IMMEDIATELY when the owner is asking directly in this conversation - report what you did, past tense, not what you're queuing. Always set the type and put the rest of the command fields in command.",
      "input_schema": {"type": "object", "properties": {
          "type": {"type": "string", "description": "Command type, e.g. 'order.flag', 'notification.send', 'change.propose', 'github.fetch', 'summary.request'"},
          "command": {"type": "object", "description": "The command fields for this type, e.g. {order_id: 'uuid', flag: 'churn_risk', note: '...'}"}
@@ -5067,7 +5110,7 @@ def run_proactive_research(mem, company=None):
         save_memory(mem)
         logger.info("Proactive research completed for session %d", sc)
 
-def handle_tool(tu, mem, company=None):
+def handle_tool(tu, mem, company=None, request_authority=AUTHORITY_UNTRUSTED):
     n = tu.name
     if n=="search_web":
         q = tu.input.get("query","")
@@ -5159,6 +5202,24 @@ def handle_tool(tu, mem, company=None):
             return "No recent messages in that channel.", None
         lines = [(mm.get("author","?") + ": " + str(mm.get("content","")))[:200] for mm in msgs[:30]]
         return "Recent messages:\n" + "\n".join(lines), None
+    elif n=="post_discord_message":
+        channel_id = tu.input.get("channelId","")
+        content = tu.input.get("content","")
+        if not channel_id or not content:
+            return "Need both a channel and message content to post.", None
+        payload = {"channelId": channel_id, "content": content}
+        # Same live-request-is-the-authorization logic as send_to_platform:
+        # a genuinely owner-authenticated request executes immediately,
+        # anyone else still gets queued for real owner approval.
+        if request_authority == AUTHORITY_OWNER:
+            outcome = execute_action("discord.post", payload, AUTHORITY_OWNER, caller="post_discord_message_direct")
+            if outcome["ok"]:
+                return outcome["result"], None
+            return "Could not post that to Discord: " + str(outcome["reason"]), None
+        qid = add_to_approval_queue("discord.post", payload, "MEDIUM", "Discord post requested")
+        if qid:
+            return "Queued that Discord post for your approval (proposal #" + str(qid) + ").", None
+        return "Could not queue that Discord post for approval.", None
     elif n=="moderation_overview":
         r = _moderation_call("/api/overview")
         if not r.get("ok"):
@@ -5277,14 +5338,25 @@ def handle_tool(tu, mem, company=None):
             full_cmd["type"] = cmd_type
         else:
             full_cmd = {"type": cmd_type}
-        # HARDENED: only READ-type commands may go direct. Any command that
-        # WRITES to the live platform is an external action and must be queued
-        # for owner approval, never sent directly - this closes what was a
-        # bypass path (an arbitrary platform command skipping the gate).
+        # READ-type commands always go direct - no gate needed for a read.
         _read_types = ("data.query", "ping", "status", "metric", "read", "get")
         if cmd_type in _read_types:
             return send_to_lovable(full_cmd, company), None
-        # Write/unknown command type -> propose for approval, do not execute.
+        # WRITE command: still goes through the single gated dispatcher, but
+        # HOW depends on who is actually asking. If this is genuinely the
+        # owner, live in conversation, asking for it right now - that request
+        # IS the authorization. Making them click approve on their own
+        # explicit ask a second time is friction, not safety; the approval
+        # queue exists to protect against a TRIGGER (automated) or unverified
+        # caller doing something consequential without real owner say-so, not
+        # to make the owner approve themselves. Anyone not verified as owner
+        # still gets queued, exactly as before.
+        if request_authority == AUTHORITY_OWNER:
+            outcome = execute_action("platform.push", {"command": full_cmd, "company": company},
+                                     AUTHORITY_OWNER, caller="send_to_platform_direct")
+            if outcome["ok"]:
+                return outcome["result"], None
+            return "Could not complete that platform write: " + str(outcome["reason"]), None
         qid = add_to_approval_queue("platform.push",
                                     {"command": full_cmd, "company": company},
                                     "HIGH", "Platform write via send_to_platform: " + cmd_type)
@@ -6223,7 +6295,7 @@ def chat_api():
                 raw=next((b.text for b in resp.content if hasattr(b,"text")),"{}"); break
             tool_results=[]
             for tu in tool_uses:
-                result, sq2 = handle_tool(tu, mem, active_company)
+                result, sq2 = handle_tool(tu, mem, active_company, request_authority)
                 if sq2:
                     # sq2 is either a plain search-query string (search_web) or
                     # a ("chart", {...}) tuple (show_chart) - route accordingly
