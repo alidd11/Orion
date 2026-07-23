@@ -2945,8 +2945,8 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
 #jarvis-badge{--ring-glow:.4;position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);width:220px;height:220px;z-index:5;pointer-events:none;
   border:1px solid rgba(56,150,255,.7);
   box-shadow:0 0 calc(40px + 40px*var(--ring-glow)) rgba(56,150,255,var(--ring-glow)),0 0 calc(80px + 80px*var(--ring-glow)) rgba(56,150,255,calc(var(--ring-glow)*0.5));
-  background:radial-gradient(circle at 38% 34%,rgba(56,150,255,.06),rgba(56,150,255,.02) 55%,transparent 78%);
-  backdrop-filter:blur(3px) saturate(140%);-webkit-backdrop-filter:blur(3px) saturate(140%);
+  background:radial-gradient(circle at 38% 34%,rgba(56,150,255,.10),rgba(20,40,60,.22) 55%,rgba(14,15,19,.35) 78%);
+  backdrop-filter:blur(1px) saturate(140%);-webkit-backdrop-filter:blur(1px) saturate(140%);
   animation:blobmorph 16s ease-in-out infinite;
   transition:border-color .5s cubic-bezier(0.16,1,0.3,1)}
 #jarvis-badge.speaking{border-color:rgba(56,150,255,1)}
@@ -3202,7 +3202,7 @@ for (var i=0; i<VERTS.length; i+=7) NODE_VERTS.push(i);
 // Only a third of edges are actually drawn each frame - the full wireframe
 // reads as visual noise at this scale; a sparse subset reads as a "neural
 // map" structure instead. Computed once here, not per-frame.
-var THIN_EDGES = EDGES.filter(function(_, i) { return i % 3 === 0; });
+var THIN_EDGES = EDGES.filter(function(_, i) { return i % 7 === 0; });
 
 // ── Agent dots on the sphere ──────────────────────────────────────────────────
 var AGENTS = [
@@ -3241,14 +3241,20 @@ function buildAgentGlyph(id, color) {
   var g = c.getContext('2d');
   var cx = size/2, cy = size/2;
   var rand = seededRandom(hashStr(id));
+  // Solid dark backing FIRST - this is what gives the badge a crisp, opaque
+  // edge instead of a soft colored haze that bleeds into whatever is behind
+  // it (the reported "smudgy" look). The color tint on top is deliberately
+  // subtle - it reads as a tinted badge, not a colored blur.
+  g.fillStyle = 'rgba(10,13,20,0.92)';
+  g.beginPath(); g.arc(cx, cy, size/2 - 1.5, 0, Math.PI*2); g.fill();
   var bg = g.createRadialGradient(cx, cy, 0, cx, cy, size/2);
-  bg.addColorStop(0,   'rgba('+color[0]+','+color[1]+','+color[2]+',0.22)');
-  bg.addColorStop(0.7, 'rgba('+color[0]+','+color[1]+','+color[2]+',0.08)');
-  bg.addColorStop(1,   'rgba('+color[0]+','+color[1]+','+color[2]+',0.02)');
+  bg.addColorStop(0,   'rgba('+color[0]+','+color[1]+','+color[2]+',0.30)');
+  bg.addColorStop(0.6, 'rgba('+color[0]+','+color[1]+','+color[2]+',0.10)');
+  bg.addColorStop(1,   'rgba('+color[0]+','+color[1]+','+color[2]+',0)');
   g.fillStyle = bg;
-  g.beginPath(); g.arc(cx, cy, size/2 - 2, 0, Math.PI*2); g.fill();
-  g.strokeStyle = 'rgba('+color[0]+','+color[1]+','+color[2]+',0.55)';
-  g.lineWidth = 1.2;
+  g.beginPath(); g.arc(cx, cy, size/2 - 1.5, 0, Math.PI*2); g.fill();
+  g.strokeStyle = 'rgba('+color[0]+','+color[1]+','+color[2]+',0.85)';
+  g.lineWidth = 1.6;
   g.stroke();
   // Deterministic mini constellation - unique per agent id, stable across renders
   var n = 4 + Math.floor(rand()*3);
@@ -3490,7 +3496,7 @@ function initNeuralMap() {
       var canvas = agentGlyphCanvas(ag.id);
       if (!canvas) return;
       var tex = new THREE.CanvasTexture(canvas);
-      var mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false });
+      var mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, alphaTest: 0.08 });
       var sprite = new THREE.Sprite(mat);
       sprite.scale.set(0.24, 0.24, 1);
       glGroup.add(sprite);
@@ -3555,10 +3561,10 @@ function renderNeuralMap() {
     glGroup.rotation.y = rotY;
     glGroup.rotation.x = rotX;
 
-    var wireAlpha = 0.14 + speakAmp*0.12;
+    var wireAlpha = 0.07 + speakAmp*0.08;
     glWireMat.opacity = wireAlpha;
     glWireMat.color.setRGB(Math.min(1,curR/255+0.15), Math.min(1,curG/255+0.15), Math.min(1,curB/255+0.15));
-    glNodeMat.opacity = 0.55 + speakAmp*0.4;
+    glNodeMat.opacity = 0.4 + speakAmp*0.35;
     glNodeMat.color.setRGB(Math.min(1,(curR+50)/255), Math.min(1,(curG+50)/255), Math.min(1,(curB+50)/255));
 
     var orbitR = 1.15;
@@ -3822,9 +3828,9 @@ function draw() {
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, W, H);
   }
-  bloomLayer(R*2.2, 0.04);   // wide soft halo
-  bloomLayer(R*1.5, 0.05);   // medium
-  bloomLayer(R*0.9, 0.06);   // tight core bloom
+  bloomLayer(R*2.2, 0.018);   // wide soft halo
+  bloomLayer(R*1.5, 0.022);   // medium
+  bloomLayer(R*0.9, 0.026);   // tight core bloom
 
   // NEURAL MAP + agent glyphs: now rendered by the real WebGL layer
   // (renderNeuralMap(), a separate Three.js scene layered behind the badge -
@@ -3853,8 +3859,8 @@ function draw() {
 
   // Layer 1: wide outer bloom, slowest drift, largest and dimmest
   var ig = ctx.createRadialGradient(coreCX, coreCY, 0, coreCX, coreCY, R*1.05);
-  ig.addColorStop(0,   'rgba('+cr+','+cg+','+cb+','+(0.055*glowPulse*idlePulse)+')');
-  ig.addColorStop(0.5, 'rgba('+cr+','+cg+','+cb+','+(0.026*glowPulse)+')');
+  ig.addColorStop(0,   'rgba('+cr+','+cg+','+cb+','+(0.028*glowPulse*idlePulse)+')');
+  ig.addColorStop(0.5, 'rgba('+cr+','+cg+','+cb+','+(0.013*glowPulse)+')');
   ig.addColorStop(1, 'transparent');
   ctx.fillStyle = ig;
   ctx.beginPath();
@@ -3866,7 +3872,7 @@ function draw() {
   var drift2X = Math.sin(t*0.19 + 2.1) * R*0.07;
   var drift2Y = Math.cos(t*0.27 + 1.4) * R*0.06;
   var g2 = ctx.createRadialGradient(CX+drift2X, CY+drift2Y, 0, CX+drift2X, CY+drift2Y, R*0.7);
-  g2.addColorStop(0, 'rgba('+cr+','+cg+','+cb+','+(0.04*glowPulse)+')');
+  g2.addColorStop(0, 'rgba('+cr+','+cg+','+cb+','+(0.02*glowPulse)+')');
   g2.addColorStop(1, 'transparent');
   ctx.fillStyle = g2;
   ctx.beginPath();
@@ -3879,7 +3885,7 @@ function draw() {
   var flicker = 1 + 0.08*Math.sin(t*23) + 0.05*Math.sin(t*41+1.7) + 0.04*Math.sin(t*13+0.6);
   var coreR = R * (0.045 + speakAmp*0.035) * flicker;
   var coreG = ctx.createRadialGradient(coreCX, coreCY, 0, coreCX, coreCY, coreR*6);
-  var coreA = (0.25 + speakAmp*0.45) * flicker;
+  var coreA = (0.15 + speakAmp*0.4) * flicker;
   coreG.addColorStop(0,   'rgba('+Math.min(255,cr+110)+','+Math.min(255,cg+110)+','+Math.min(255,cb+110)+','+coreA+')');
   coreG.addColorStop(0.4, 'rgba('+Math.min(255,cr+60)+','+Math.min(255,cg+60)+','+Math.min(255,cb+60)+','+(coreA*0.4)+')');
   coreG.addColorStop(1, 'transparent');
@@ -4768,7 +4774,7 @@ def get_stripe_revenue():
             else: break
         return total,count
     ta,tc=sum_charges(today)
-    return "Today: pound{:.2f} from {} payments.".format(ta/100,tc)
+    return u"Today: £{:.2f} from {} payments.".format(ta/100,tc)
 
 def get_discord_stats(days=7):
     """
