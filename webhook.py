@@ -2123,8 +2123,13 @@ def build_memory_block(mem):
     sc = mem.get("session_count",0)
     if sc>0: parts.append("Session #{} with the owner.".format(sc))
     if mem.get("facts"):
+        # Surface most of what is actually stored (up to the 40-fact storage
+        # cap), not just the last dozen - the previous 12-fact window meant
+        # facts that were still in storage silently stopped being visible to
+        # the model, which reads as "forgetting" even though nothing was
+        # deleted. Real deletion only ever happens via forget_fact.
         fact_lines = []
-        for f in mem["facts"][-12:]:
+        for f in mem["facts"][-30:]:
             line = "- " + f["fact"]
             if f.get("prev_fact"):
                 line += " (was: " + f["prev_fact"][:80] + ")"
@@ -2136,13 +2141,13 @@ def build_memory_block(mem):
         for aid, facts in agent_kb.items():
             if facts:
                 kb_lines.append("  {}:".format(aid.upper()))
-                for f in facts[-5:]:
+                for f in facts[-10:]:
                     kb_lines.append("    - "+f["fact"][:150])
         if len(kb_lines)>1: parts.append("\n".join(kb_lines))
     reflections = mem.get("reflections",[])
     if reflections:
         ref_lines = ["RECENT SESSION SUMMARIES:"]
-        for r in reflections[-3:]:
+        for r in reflections[-6:]:
             ref_lines.append("  Session {}: {} spoke. {}".format(
                 r.get("session","?"), ", ".join(r.get("agents",[])), r.get("summary","")[:200]))
         parts.append("\n".join(ref_lines))
@@ -2173,8 +2178,8 @@ def build_memory_block(mem):
     # Lessons learned - the board's accumulated successes and failures
     lessons = mem.get("lessons", [])
     if lessons:
-        bad = [l for l in lessons if l.get("rating")=="bad"][-6:]
-        good = [l for l in lessons if l.get("rating")=="good"][-4:]
+        bad = [l for l in lessons if l.get("rating")=="bad"][-12:]
+        good = [l for l in lessons if l.get("rating")=="good"][-8:]
         ls = []
         if bad:
             ls.append("LESSONS - things the board got WRONG before (do not repeat these mistakes):")
@@ -7413,8 +7418,15 @@ def run_competitive_intel_all():
                            AUTHORITY_TRIGGER, caller="heartbeat_competitive_intel")
     return out
 
-def _run_monitor_sweep_for(company_id, company_name):
-    """One company's monitoring sweep - pulls real data, has an agent assess it."""
+def _run_monitor_sweep_for(company_id, company_name, prior_snapshots=None):
+    """
+    One company's monitoring sweep - pulls real data, has an agent assess it.
+    prior_snapshots (a short list of {"ts", "data"} from earlier sweeps, oldest
+    first) lets the assessment compare across time and catch a genuine TREND -
+    a metric moving the same direction across multiple checks - rather than
+    only ever reacting to one point-in-time snapshot, which is what made the
+    old version blind to slow declines building up over several sweeps.
+    """
     findings = []
     checks = MONITOR_METRICS.get(company_id, ["anomalies", "orders_trend"])
     data = {}
@@ -7427,13 +7439,27 @@ def _run_monitor_sweep_for(company_id, company_name):
 
     if ANTHROPIC_API_KEY:
         try:
+            history_block = ""
+            if prior_snapshots:
+                history_lines = []
+                for snap in prior_snapshots:
+                    history_lines.append(snap.get("ts", "")[:16] + ": " + json.dumps(snap.get("data", {}))[:600])
+                history_block = (
+                    "\n\nPRIOR SWEEPS (oldest first - compare against current data to spot a genuine TREND, "
+                    "not just a single-point reading. A metric moving the same direction across multiple "
+                    "sweeps is a real trend worth flagging even if today's number alone looks unremarkable):\n"
+                    + "\n".join(history_lines)
+                )
             assess_prompt = (
                 "You are the monitoring system for " + company_name + ". Below is live platform data. "
                 "Identify ONLY genuinely important things the owner should know - declining accounts, "
-                "anomalies, churn risk. Be specific and cite the data. If nothing is worth flagging, "
+                "anomalies, churn risk, and especially a trend building across multiple sweeps (e.g. orders "
+                "dropping for the third check running) that would be easy to miss looking at only today's "
+                "snapshot. Be specific and cite the data. If nothing is worth flagging, "
                 "say plainly 'nothing worth flagging' rather than manufacturing a finding. Write in plain, "
                 "spoken language - no markdown, no bold, no bullet points, this may be read aloud. "
-                "Return 1-3 short findings max, each one sentence.\n\nDATA:\n" + json.dumps(data)[:3000]
+                "Return 1-3 short findings max, each one sentence.\n\nCURRENT DATA:\n" + json.dumps(data)[:3000]
+                + history_block
             )
             resp = call_model(
                 model="claude-sonnet-4-6", max_tokens=400,
@@ -7471,11 +7497,18 @@ def run_monitor_all():
 
     for company_id in COMPANIES:
         company_name = COMPANIES[company_id]["name"]
-        data, findings = _run_monitor_sweep_for(company_id, company_name)
         # Each company's findings live in ITS OWN memory row, so its own
         # greeting can surface them - not mixed into another company's context.
         company_mem = load_memory(None if company_id=="directorder" else company_id)
+        history = company_mem.get("monitor_history", [])
+        data, findings = _run_monitor_sweep_for(company_id, company_name, prior_snapshots=history[-3:])
         company_mem["last_monitor"] = {"ts":datetime.utcnow().isoformat(),"data":data,"findings":findings}
+        # Keep a short rolling history of RAW data snapshots (not just the
+        # latest) - this is what lets the NEXT sweep compare across time and
+        # catch a trend building over several checks, not just react to
+        # whatever today's snapshot happens to look like in isolation.
+        history.append({"ts": datetime.utcnow().isoformat(), "data": data})
+        company_mem["monitor_history"] = history[-8:]
         save_memory(company_mem, None if company_id=="directorder" else company_id)
         results[company_id] = {"checked": ["churn_risk","restaurant_declining","anomalies","orders_trend"],
                                 "findings": findings}
@@ -7488,13 +7521,20 @@ def run_monitor_all():
         # and we further guard against pushing on empty/"nothing worth
         # flagging" noise, so the owner's phone only buzzes when it matters.
         # A push that fires on nothing is how assistants get muted forever.
-        if findings and _is_push_worthy(findings):
-            first = findings[0] if isinstance(findings, list) else str(findings)
+        # findings is a list of {"ts","assessment"} dicts (or {"ts","error"} on
+        # failure) - _is_push_worthy needs the assessment TEXT, not the dicts
+        # themselves. Passing the raw dicts here previously threw a TypeError
+        # on every single sweep (str.join on non-strings), silently swallowed
+        # by the heartbeat's try/except - meaning this proactive push had
+        # never actually fired in production. Fixed to extract text first,
+        # matching the working pattern already used in run_competitive_intel_all.
+        assessments = [f.get("assessment", "") for f in findings if f.get("assessment")]
+        if assessments and _is_push_worthy(assessments):
             # Proactive push is a TRIGGER-authority action - route it through the
             # dispatcher (the registry allows push.send for triggers), so even
             # this goes through the one door and is fingerprinted.
             execute_action("push.send",
-                           {"title": company_name + " - JARVIS", "body": str(first)[:180], "url": "/chat"},
+                           {"title": company_name + " - JARVIS", "body": assessments[0][:180], "url": "/chat"},
                            AUTHORITY_TRIGGER, caller="monitor_proactive_push")
 
     return results
