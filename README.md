@@ -98,9 +98,34 @@ their real state, read-only, through a shared HMAC-signed bridge
 | ModerationDesk | `DESKLABS_MODERATION_URL`, `DESKLABS_MODERATION_SECRET` | `moderation_overview`, `moderation_case` |
 | TicketDesk | `DESKLABS_TICKET_URL`, `DESKLABS_TICKET_SECRET` | `ticket_overview`, `get_ticket` |
 
-Any real DeskLabs action (a ban, a mute, closing a ticket) happens in
-DeskLabs itself — JARVIS is explicitly instructed never to attempt one via
-`propose_action`, since none of these are registered actions.
+Any real ModerationDesk/TicketDesk action (a ban, a mute, closing a ticket)
+happens in those bots themselves — JARVIS never attempts one, since none of
+those are registered actions. The one exception is posting a message through
+the community bot (`post_discord_message`, see Authority & Autonomy below) —
+that assumes the community bot exposes a `/api/send-message` write endpoint
+alongside its existing read-only API; if it doesn't yet, the call fails
+honestly rather than pretending to have posted.
+
+## Authority & autonomy — what executes immediately vs what waits for you
+Everything that changes the real world goes through one gated dispatcher
+(`execute_action`) and a deny-by-default action registry. Within that, two
+different behaviors are deliberate:
+
+- **Always queued for your explicit approval, no exceptions**: Stripe
+  actions (refund/payout), calendar create/delete, email, publishing,
+  product creation. Money and anything hard to undo never becomes
+  autonomous regardless of who's asking.
+- **Executes immediately when it's genuinely YOU asking, live, in
+  conversation**: platform writes to DirectOrder/Eclipse (`send_to_platform`
+  - order status, flags, notifications) and Discord posts
+  (`post_discord_message`). Your live, explicit request in chat IS the
+  authorization - the system has already verified it's really you
+  (`authority_context`) before JARVIS ever sees the message, so a second
+  manual "approve" click on your own direct ask is friction, not safety.
+  Anyone who isn't verified as you (an automated trigger, an unverified
+  caller) still gets queued for real approval, exactly as before - this
+  distinction is handled in code (`request_authority` threaded through
+  every tool call), not left to the model's judgement.
 
 ## Board Agents
 - CEO — strategy and final decisions
