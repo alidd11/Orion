@@ -3791,7 +3791,12 @@ body::before{
 .lp-approval{background:rgba(242,200,121,.06);border-color:rgba(242,200,121,.2)}
 
 @media (max-width:900px){
-  #header{height:68px;padding:0 16px}
+  #header{
+    height:calc(58px + max(env(safe-area-inset-top,0px),44px));
+    padding:max(env(safe-area-inset-top,0px),44px) 16px 0;
+    align-items:center;
+    background:linear-gradient(180deg,rgba(6,10,16,.98) 0%,rgba(6,10,16,.9) 72%,rgba(6,10,16,.18) 100%);
+  }
   #logo-sub{display:none}
   #header-left{gap:12px}
   #roster-row{padding-left:12px;gap:5px}
@@ -3808,6 +3813,12 @@ body::before{
   #hud-right{right:12px}
 }
 @media (max-width:560px){
+  #header{
+    height:calc(54px + max(env(safe-area-inset-top,0px),44px));
+    padding-left:17px;padding-right:17px;
+  }
+  #header-left{flex:0 1 auto}
+  #header-right{margin-left:auto}
   #logo-text{font-size:11px}
   #roster-row{display:none}
   #live-btn{padding:6px 9px}
