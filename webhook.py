@@ -3530,14 +3530,30 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
 #live-panel.up{pointer-events:auto;transform:translateY(0)}
 #lp-handle{width:100%;height:34px;flex-shrink:0;cursor:pointer;position:relative}
 #lp-handle::before{content:"";position:absolute;top:10px;left:50%;transform:translateX(-50%);width:36px;height:5px;border-radius:3px;background:rgba(235,235,245,0.30)}
-#lp-scroll{overflow-y:auto;padding:0 16px 20px;-webkit-overflow-scrolling:touch;font-family:-apple-system,BlinkMacSystemFont,system-ui,sans-serif}
+#lp-scroll{min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:0 16px 24px;-webkit-overflow-scrolling:touch;font-family:-apple-system,BlinkMacSystemFont,system-ui,sans-serif;scrollbar-width:thin;scrollbar-color:rgba(117,229,213,.22) transparent}
+#lp-scroll::-webkit-scrollbar{width:5px}
+#lp-scroll::-webkit-scrollbar-thumb{background:rgba(117,229,213,.22);border-radius:999px}
 .lp-empty{text-align:center;font-size:13px;color:rgba(235,235,245,0.30);padding:30px 0}
+.lp-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:0 0 18px}
+.lp-summary-card{padding:12px 10px;border:1px solid rgba(160,193,222,.1);border-radius:12px;background:rgba(122,157,184,.045)}
+.lp-summary-card b{display:block;color:#eaf2f8;font:500 18px/1 'DM Mono',monospace}
+.lp-summary-card span{display:block;margin-top:7px;color:var(--faint);font:500 8px/1.2 'DM Mono',monospace;letter-spacing:.1em;text-transform:uppercase}
+.lp-summary-card.attention b{color:var(--amber)}
 .lp-dot{width:8px;height:8px;border-radius:50%;flex-shrink:0;display:inline-block;margin-right:7px}
-.lp-row{display:flex;align-items:center;gap:6px;font-size:13px;color:rgba(235,235,245,0.60);padding:9px 14px}
+.lp-row{display:grid;grid-template-columns:10px minmax(130px,1fr) auto;align-items:center;gap:8px;font-size:13px;color:rgba(235,235,245,0.60);padding:10px 14px}
 .lp-row+.lp-row{position:relative}
 .lp-row+.lp-row::before{content:"";position:absolute;top:0;left:14px;right:0;height:0.5px;background:rgba(84,84,88,0.34)}
-.lp-row .lp-label{color:rgba(235,235,245,0.30);min-width:64px;flex-shrink:0}
-.lp-row .lp-val{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lp-row .lp-label{min-width:0;color:#a8b5c1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lp-row .lp-val{min-width:0;color:#7f91a1;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lp-row.metric{grid-template-columns:minmax(80px,.48fr) minmax(0,1fr)}
+.lp-row.metric .lp-label{color:var(--faint)}
+.lp-row.metric .lp-val{text-align:left}
+.lp-setup{margin:-8px 0 20px;border:1px solid rgba(160,193,222,.08);border-radius:12px;background:rgba(122,157,184,.025)}
+.lp-setup summary{padding:11px 13px;color:var(--faint);font:500 9px/1.3 'DM Mono',monospace;letter-spacing:.08em;text-transform:uppercase;cursor:pointer;list-style:none}
+.lp-setup summary::-webkit-details-marker{display:none}
+.lp-setup summary::after{content:"＋";float:right;color:#7691a7}
+.lp-setup[open] summary::after{content:"−"}
+.lp-setup .lp-row{opacity:.72}
 .lp-approval{background:rgba(255,140,90,.08);border:1px solid rgba(255,140,90,.2);border-radius:12px;padding:12px 14px;margin-bottom:10px}
 .lp-approval-title{font-size:13px;font-weight:600;color:#fff;margin-bottom:3px}
 .lp-approval-sub{font-size:12px;color:rgba(235,235,245,0.45);margin-bottom:10px}
@@ -4242,6 +4258,11 @@ function renderLivePanel(data) {
   var scroll = document.getElementById('lp-scroll');
   if (!scroll || !data) return;
   var html = '';
+  function lpEsc(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, function(ch){
+      return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch];
+    });
+  }
 
   var connectionData = data.connection_status || {};
   var connections = connectionData.connections || [];
@@ -4251,16 +4272,32 @@ function renderLivePanel(data) {
       connected:'#43E0B0', configured:'#66B5FF', action_required:'#FFB454',
       unreachable:'#FF6B8A', error:'#FF6B8A', not_configured:'#7a8590'
     };
+    var attentionCount = (connectionCounts.action_required || 0) + (connectionCounts.error || 0) +
+      (connectionCounts.unreachable || 0);
+    var setupConnections = connections.filter(function(c){ return c.state === 'not_configured'; });
+    var activeConnections = connections.filter(function(c){ return c.state !== 'not_configured'; });
+    html += '<div class="lp-summary">' +
+      '<div class="lp-summary-card"><b>'+(connectionCounts.connected || 0)+'</b><span>Live</span></div>' +
+      '<div class="lp-summary-card attention"><b>'+attentionCount+'</b><span>Needs action</span></div>' +
+      '<div class="lp-summary-card"><b>'+setupConnections.length+'</b><span>Setup backlog</span></div></div>';
     html += '<div class="ap-biz"><div class="ap-head"><span class="ap-btitle">Connections</span>' +
-      '<span class="ap-bsub">'+(connectionCounts.connected || 0)+' live</span></div><div class="ap-card">';
-    connections.forEach(function(c){
+      '<span class="ap-bsub">checked now</span></div><div class="ap-card">';
+    activeConnections.forEach(function(c){
       var color = connectionColors[c.state] || '#7a8590';
       var state = String(c.state || 'unknown').replace(/_/g,' ');
       html += '<div class="lp-row"><span class="lp-dot" style="background:'+color+'"></span>' +
-        '<span class="lp-label">'+c.name+'</span>' +
-        '<span class="lp-val" title="'+c.detail+'">'+state+'</span></div>';
+        '<span class="lp-label">'+lpEsc(c.name)+'</span>' +
+        '<span class="lp-val" title="'+lpEsc(c.detail)+'">'+lpEsc(state)+'</span></div>';
     });
     html += '</div></div>';
+    if (setupConnections.length) {
+      html += '<details class="lp-setup"><summary>'+setupConnections.length+' optional connections not configured</summary>';
+      setupConnections.forEach(function(c){
+        html += '<div class="lp-row"><span class="lp-dot" style="background:#7a8590"></span>' +
+          '<span class="lp-label">'+lpEsc(c.name)+'</span><span class="lp-val">not configured</span></div>';
+      });
+      html += '</details>';
+    }
   }
 
   var pending = data.pending_approvals || [];
@@ -4289,13 +4326,13 @@ function renderLivePanel(data) {
         '<span class="lp-label">Build</span><span class="lp-val">'+(c.ci.text || c.ci.state)+'</span></div>';
     }
     if (typeof c.revenue !== 'undefined' && c.revenue) {
-      html += '<div class="lp-row"><span class="lp-label">Revenue</span><span class="lp-val">&pound;'+c.revenue.amount.toFixed(2)+' &middot; '+c.revenue.count+' payments today</span></div>';
+      html += '<div class="lp-row metric"><span class="lp-label">Revenue</span><span class="lp-val">&pound;'+c.revenue.amount.toFixed(2)+' &middot; '+c.revenue.count+' payments today</span></div>';
     }
     if (typeof c.discord !== 'undefined' && c.discord) {
-      html += '<div class="lp-row"><span class="lp-label">Discord</span><span class="lp-val">'+c.discord.joins_24h+' joined, '+c.discord.leaves_24h+' left (24h)</span></div>';
+      html += '<div class="lp-row metric"><span class="lp-label">Discord</span><span class="lp-val">'+c.discord.joins_24h+' joined, '+c.discord.leaves_24h+' left (24h)</span></div>';
     }
     if (c.last_monitor) {
-      html += '<div class="lp-row"><span class="lp-label">Checked</span><span class="lp-val">'+lpRelTime(c.last_monitor)+'</span></div>';
+      html += '<div class="lp-row metric"><span class="lp-label">Checked</span><span class="lp-val">'+lpRelTime(c.last_monitor)+'</span></div>';
     }
     if (c.last_intel && c.last_intel.headline) {
       html += '<div class="lp-row"><span class="lp-label">Intel</span><span class="lp-val">'+c.last_intel.headline+'</span></div>';
@@ -4337,6 +4374,19 @@ function refreshDashboard() {
       var actionNeeded = (connections && ((connections.counts.error || 0) +
         (connections.counts.unreachable || 0) + (connections.counts.action_required || 0))) || 0;
       if (btn) btn.classList.toggle('has-alert', (d.pending_count || 0) > 0 || actionNeeded > 0);
+      var leftHud = document.getElementById('hud-left');
+      var rightHud = document.getElementById('hud-right');
+      if (leftHud && connections) {
+        leftHud.innerHTML = '<b>'+(connections.counts.connected || 0)+'</b> integrations live';
+        leftHud.classList.add('show');
+      }
+      if (rightHud) {
+        var queueBits = [];
+        if ((d.pending_count || 0) > 0) queueBits.push('<b>'+d.pending_count+'</b> pending');
+        if (actionNeeded > 0) queueBits.push('<b>'+actionNeeded+'</b> connection alert');
+        rightHud.innerHTML = queueBits.length ? queueBits.join(' &middot; ') : 'No actions pending';
+        rightHud.classList.add('show');
+      }
       var panel = document.getElementById('live-panel');
       if (panel && panel.classList.contains('up')) renderLivePanel(d);
     })
