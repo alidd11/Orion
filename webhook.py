@@ -4055,6 +4055,7 @@ body::before{
 .workspace-kicker{font:500 10px/1.2 'DM Mono',monospace;letter-spacing:.16em;text-transform:uppercase;color:var(--cyan)}
 .workspace-title{font-size:clamp(25px,3vw,42px);line-height:1.08;letter-spacing:-.045em;color:#f4f8fb;max-width:640px}
 .workspace-title span{color:#7d8b98;font-weight:400}
+#day-greeting{color:#f4f8fb;font-weight:600}
 .workspace-sub{font-size:13px;color:var(--muted);margin-top:-8px}
 .overview-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;max-width:690px}
 .overview-card{min-height:84px;padding:14px 15px;border:1px solid var(--line);border-radius:14px;background:rgba(10,17,26,.78);box-shadow:inset 0 1px rgba(255,255,255,.025)}
@@ -4075,6 +4076,7 @@ body::before{
 .quick-action{pointer-events:auto;text-align:left;padding:12px;border:1px solid var(--line);border-radius:11px;background:rgba(120,156,184,.04);color:#b9c7d2;font:500 10px/1.35 'DM Mono',monospace;cursor:pointer}
 .quick-action:hover{border-color:rgba(117,229,213,.28);color:#e8f7f5;background:rgba(117,229,213,.05)}
 #mobile-tabs{display:none}
+#mobile-quick-actions{display:none}
 
 @media (min-width:901px){
   #header{right:auto;bottom:0;width:232px;height:auto;padding:28px 20px;flex-direction:column;align-items:stretch;justify-content:flex-start;border-right:1px solid var(--line);border-bottom:0}
@@ -4102,13 +4104,17 @@ body::before{
   .overview-card strong{font-size:18px;margin-top:8px}
   .overview-card small{font-size:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   #workspace-actions{display:none}
-  #transcript-wrap{top:calc(max(env(safe-area-inset-top,0px),44px) + 285px);bottom:118px;padding:0 12px}
+  #mobile-quick-actions{position:fixed;z-index:8;top:calc(max(env(safe-area-inset-top,0px),44px) + 278px);left:16px;right:0;display:flex;gap:8px;overflow-x:auto;padding:5px 16px 9px 0;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+  #mobile-quick-actions::-webkit-scrollbar{display:none}
+  .mobile-quick{flex:0 0 auto;min-height:38px;padding:0 13px;border:1px solid rgba(160,193,222,.12);border-radius:999px;background:rgba(10,18,27,.82);color:#9fb1bf;font:500 9px/1 'DM Mono',monospace;letter-spacing:.02em}
+  .mobile-quick:active{color:var(--cyan);border-color:rgba(117,229,213,.25);background:rgba(117,229,213,.07)}
+  #transcript-wrap{top:calc(max(env(safe-area-inset-top,0px),44px) + 334px);bottom:118px;padding:0 12px}
   #transcript{padding:14px 0 30px}
   #bottom{padding:0 16px calc(var(--mobile-safe-bottom) + 56px);background:linear-gradient(0deg,#060a10 72%,rgba(6,10,16,.94) 82%,transparent)}
   #controls{display:none}
   #text-row,#text-row.show{display:flex!important;width:auto;margin:0;padding:8px 0}
   #inp{min-width:0;height:48px;border-radius:14px;padding:12px 14px}
-  #snd{width:48px;padding:0;font-size:0;border-radius:14px}
+  #snd{width:48px;height:48px;min-width:48px;align-self:center;padding:0;font-size:0;border-radius:14px}
   #snd::after{content:"↑";font-size:20px;font-family:system-ui}
   #mobile-tabs{position:fixed;z-index:12;left:0;right:0;bottom:0;height:calc(52px + var(--mobile-safe-bottom));padding:7px 22px var(--mobile-safe-bottom);display:flex;align-items:flex-start;justify-content:space-around;border-top:1px solid rgba(160,193,222,.1);background:linear-gradient(180deg,rgba(9,15,23,.98),#060a10);box-shadow:0 -12px 38px rgba(0,0,0,.22);backdrop-filter:blur(20px)}
   .mobile-tab{position:relative;min-width:76px;height:40px;border:0;border-radius:11px;background:none;color:#596b7b;font:500 7px/1 'DM Mono',monospace;letter-spacing:.08em;text-transform:uppercase;display:grid;gap:4px;align-content:center;justify-items:center}
@@ -4116,11 +4122,13 @@ body::before{
   .mobile-tab.active{color:var(--cyan);background:rgba(117,229,213,.065);box-shadow:inset 0 0 0 1px rgba(117,229,213,.08)}
   .mobile-tab.home::before{content:"⌂"}.mobile-tab.live::before{content:"◫"}.mobile-tab.team::before{content:"◉"}
   #agent-panel,#live-panel{bottom:calc(58px + var(--mobile-safe-bottom));height:calc(78vh - var(--mobile-safe-bottom))}
+  #agent-panel.up,#live-panel.up{transform:translate3d(0,0,0)!important}
 }
 
 @media (max-width:380px){
   .workspace-title{font-size:24px}.workspace-sub{display:none}
-  #transcript-wrap{top:calc(max(env(safe-area-inset-top,0px),44px) + 250px)}
+  #mobile-quick-actions{top:calc(max(env(safe-area-inset-top,0px),44px) + 244px)}
+  #transcript-wrap{top:calc(max(env(safe-area-inset-top,0px),44px) + 296px)}
 }
 </style>
 </head>
@@ -4167,7 +4175,7 @@ body::before{
 
 <section id="workspace-overview" aria-label="Operations overview">
   <div class="workspace-kicker">Group command centre</div>
-  <h1 class="workspace-title">Good evening. <span>What needs moving?</span></h1>
+  <h1 class="workspace-title"><span id="day-greeting">Good evening.</span> <span>What needs moving?</span></h1>
   <p class="workspace-sub">One place to brief the group, review risk and direct the work.</p>
   <div class="overview-grid">
     <div class="overview-card"><span>Systems</span><strong id="overview-live">—</strong><small>connected now</small></div>
@@ -4175,6 +4183,12 @@ body::before{
     <div class="overview-card"><span>Queue</span><strong id="overview-queue">—</strong><small>awaiting approval</small></div>
   </div>
 </section>
+
+<div id="mobile-quick-actions" aria-label="Suggested commands">
+  <button class="mobile-quick" data-prompt="Give me the group brief">Group brief</button>
+  <button class="mobile-quick" data-prompt="What needs my attention?">Needs attention</button>
+  <button class="mobile-quick" data-prompt="How are all connections?">Connection health</button>
+</div>
 
 <aside id="workspace-actions" aria-label="Workspace shortcuts">
   <div class="workspace-panel">
@@ -4323,6 +4337,8 @@ function tickClock() {
   clockEl.textContent = timeStr;
   if (badgeTimeEl) badgeTimeEl.textContent = timeStr.slice(0,5); // HH:MM, cleaner in the badge
   if (badgeDateEl) badgeDateEl.textContent = now.toLocaleDateString('en-GB', {weekday:'long', day:'numeric', month:'short'});
+  var greeting = document.getElementById('day-greeting');
+  if (greeting) greeting.textContent = now.getHours() < 12 ? 'Good morning.' : (now.getHours() < 18 ? 'Good afternoon.' : 'Good evening.');
 }
 setInterval(tickClock, 1000);
 tickClock();
@@ -4591,7 +4607,10 @@ function renderAgentPanel() {
     (groups[biz] = groups[biz] || []).push(id);
   });
   var bizOrder = Object.keys(groups);
-  if(!bizOrder.length){ scroll.innerHTML=''; return; }
+  if(!bizOrder.length){
+    scroll.innerHTML='<div class="lp-empty">No specialists are active in this conversation yet.<br>Ask JARVIS to bring in the team when you need them.</div>';
+    return;
+  }
 
   var html = '';
   bizOrder.forEach(function(biz){
@@ -4621,11 +4640,13 @@ function renderAgentPanel() {
 
 function showAgentPanel() {
   renderAgentPanel();
-  if(Object.keys(agentContributions).length){
-    document.getElementById('agent-panel').classList.add('up');
-  }
+  document.getElementById('agent-panel').classList.add('up');
+  setMobileTab('team');
 }
-function hideAgentPanel(){ document.getElementById('agent-panel').classList.remove('up'); }
+function hideAgentPanel(){
+  document.getElementById('agent-panel').classList.remove('up');
+  setMobileTab('home');
+}
 
 // Handle + tap-to-dismiss wiring. Two ways to close: tap the handle, OR tap
 // anywhere outside the panel while it's open.
@@ -4828,10 +4849,14 @@ refreshDashboard();
 
 function showLivePanel(){
   document.getElementById('live-panel').classList.add('up');
+  setMobileTab('live');
   if (liveDashboardData) renderLivePanel(liveDashboardData);
   refreshDashboard();
 }
-function hideLivePanel(){ document.getElementById('live-panel').classList.remove('up'); }
+function hideLivePanel(){
+  document.getElementById('live-panel').classList.remove('up');
+  setMobileTab('home');
+}
 (function(){
   var b = document.getElementById('live-btn');
   if (b) b.addEventListener('click', function(e){ e.stopPropagation(); showLivePanel(); });
@@ -4846,13 +4871,18 @@ function hideLivePanel(){ document.getElementById('live-panel').classList.remove
   });
 })();
 
+function setMobileTab(name){
+  document.querySelectorAll('.mobile-tab').forEach(function(tab){
+    tab.classList.toggle('active', tab.classList.contains(name));
+  });
+}
 document.querySelectorAll('[data-open-live]').forEach(function(button){
   button.addEventListener('click', function(event){ event.stopPropagation(); showLivePanel(); });
 });
 document.querySelectorAll('[data-open-team]').forEach(function(button){
   button.addEventListener('click', function(event){ event.stopPropagation(); showAgentPanel(); });
 });
-document.querySelectorAll('.quick-action').forEach(function(button){
+document.querySelectorAll('.quick-action,.mobile-quick').forEach(function(button){
   button.addEventListener('click', function(){
     var prompt = button.getAttribute('data-prompt');
     if (prompt) sendMsg(prompt);
