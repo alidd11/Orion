@@ -180,6 +180,17 @@ class ConnectionRegistryTests(unittest.TestCase):
             webhook.CHAT_PAGE,
         )
 
+    def test_pwa_canvas_matches_mobile_navigation_surface(self):
+        self.assertIn(
+            '<meta name="theme-color" content="#070d14">',
+            webhook.CHAT_PAGE,
+        )
+        response = webhook.app.test_client().get("/manifest.json")
+        manifest = response.get_json()
+        self.assertEqual(manifest["background_color"], "#070d14")
+        self.assertEqual(manifest["theme_color"], "#070d14")
+        self.assertIn("no-store", response.headers["Cache-Control"])
+
     def test_operations_inbox_normalizes_connection_and_approval_work(self):
         snapshot = {
             "connections": [

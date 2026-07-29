@@ -3682,7 +3682,7 @@ CHAT_PAGE = """<!DOCTYPE html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#0E0F13">
+<meta name="theme-color" content="#070d14">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JARVIS">
@@ -8684,15 +8684,17 @@ def manifest():
     """PWA manifest - REQUIRED for iOS to allow Home Screen install + push.
     display:standalone is what Apple calls a 'Home Screen web app', the only
     context where iOS permits push notifications."""
-    return jsonify({
+    resp = jsonify({
         "name": "JARVIS", "short_name": "JARVIS",
         "start_url": "/chat", "display": "standalone",
-        "background_color": "#05070c", "theme_color": "#05070c",
+        "background_color": "#070d14", "theme_color": "#070d14",
         "icons": [
             {"src": "/icon-192.png", "sizes": "192x192", "type": "image/png"},
             {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png"},
         ],
     })
+    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    return resp
 
 @app.route("/sw.js")
 def service_worker():
