@@ -260,6 +260,8 @@ AGENT_VOICES = {
 _rate_store = {}
 RATE_LIMIT  = 30
 RATE_WINDOW = 60
+OWNER_SESSION_COOKIE = "orion_owner_session"
+OWNER_SESSION_MAX_AGE = 60 * 60 * 24 * 30
 
 def check_rate_limit(ip):
     now = time.time()
@@ -270,8 +272,38 @@ def check_rate_limit(ip):
     _rate_store[ip].append(now)
     return True
 
+def _owner_session_signing_key():
+    """Derive a purpose-specific key without ever storing the owner's PIN."""
+    material = (ORION_PIN + "|" + (HMAC_SECRET or ORION_WEBHOOK_SECRET)).encode()
+    return hashlib.sha256(b"orion-owner-session-v1|" + material).digest()
+
+def _make_owner_session():
+    issued = str(int(time.time()))
+    nonce = _uuid.uuid4().hex
+    payload = issued + "." + nonce
+    signature = hmac.new(_owner_session_signing_key(), payload.encode(), hashlib.sha256).hexdigest()
+    return payload + "." + signature
+
+def _valid_owner_session(token):
+    if not ORION_PIN or not token:
+        return False
+    try:
+        issued, nonce, signature = token.split(".", 2)
+        if not nonce or abs(time.time() - int(issued)) > OWNER_SESSION_MAX_AGE:
+            return False
+        expected = hmac.new(
+            _owner_session_signing_key(),
+            (issued + "." + nonce).encode(),
+            hashlib.sha256,
+        ).hexdigest()
+        return hmac.compare_digest(signature, expected)
+    except Exception:
+        return False
+
 def verify_pin(req):
     if not ORION_PIN:
+        return True
+    if _valid_owner_session(req.cookies.get(OWNER_SESSION_COOKIE, "")):
         return True
     pin = req.headers.get("X-Orion-Pin","") or (req.get_json(silent=True) or {}).get("pin","")
     return bool(pin) and hmac.compare_digest(pin, ORION_PIN)
@@ -738,6 +770,27 @@ def get_pending_action(queue_id):
         logger.warning("Get pending action error: %s", e)
     return None
 
+def _claim_pending_action(queue_id):
+    """Atomically move one pending action to executing.
+
+    The status predicate is part of the PATCH, so two taps, two browser tabs,
+    or a network retry cannot execute the same external action twice.
+    """
+    if not (SUPABASE_URL and SUPABASE_KEY):
+        return None
+    try:
+        r = requests.patch(
+            SUPABASE_URL.rstrip("/") + "/rest/v1/approval_queue?id=eq." +
+            str(int(queue_id)) + "&status=eq.pending",
+            headers={"apikey": SUPABASE_KEY, "Authorization": "Bearer " + SUPABASE_KEY,
+                     "Content-Type": "application/json", "Prefer": "return=representation"},
+            json={"status": "executing"}, timeout=8)
+        if r.ok and r.json():
+            return r.json()[0]
+    except Exception as e:
+        logger.warning("Approval claim error: %s", e)
+    return None
+
 def reject_action(queue_id):
     """Owner rejects a proposal - it is marked rejected and never executes."""
     ok = _set_approval_status(queue_id, "rejected")
@@ -752,22 +805,24 @@ def approve_and_execute_action(queue_id, authority_level):
     stale check), executes the specific action, marks it approved/executed, and
     writes a full audit record. Fails closed at every step.
     """
-    proposal = get_pending_action(queue_id)
+    proposal = _claim_pending_action(queue_id)
     if not proposal:
-        return {"ok": False, "reason": "No pending proposal with that id."}
-    if proposal.get("status") != "pending":
-        return {"ok": False, "reason": "Proposal is already " + str(proposal.get("status")) + "."}
+        return {"ok": False, "reason": "This action is no longer pending or is already being executed."}
     action = proposal.get("action", "")
     # Re-verify authority against the registry at execution time.
     gate = can_execute_action(action, authority_level)
     if not gate["allowed"]:
+        _set_approval_status(queue_id, "failed")
         return {"ok": False, "reason": gate["reason"]}
     payload = proposal.get("payload", {}) or {}
     # Execute through the SINGLE dispatcher - the only door to external systems.
     outcome = execute_action(action, payload, authority_level, caller="approve_and_execute_action")
     if not outcome["ok"]:
+        _set_approval_status(queue_id, "failed")
         return {"ok": False, "reason": outcome["reason"]}
-    _set_approval_status(queue_id, "approved")
+    if not _set_approval_status(queue_id, "approved"):
+        logger.error("Action %s executed but approval row %s could not be marked approved",
+                     action, queue_id)
     log_audit("action_approved", content=action,
               meta={"risk": proposal.get("risk_level"), "approved_by": authority_level, "queue_id": queue_id})
     return {"ok": True, "result": outcome["result"]}
@@ -3539,6 +3594,14 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
 .lp-summary-card b{display:block;color:#eaf2f8;font:500 18px/1 'DM Mono',monospace}
 .lp-summary-card span{display:block;margin-top:7px;color:var(--faint);font:500 8px/1.2 'DM Mono',monospace;letter-spacing:.1em;text-transform:uppercase}
 .lp-summary-card.attention b{color:var(--amber)}
+.lp-inbox{margin-bottom:18px}
+.lp-inbox-row{display:grid;grid-template-columns:8px minmax(0,1fr);gap:10px;padding:11px 13px}
+.lp-inbox-row+.lp-inbox-row{border-top:1px solid var(--line)}
+.lp-inbox-dot{width:7px;height:7px;border-radius:50%;margin-top:5px;background:var(--amber)}
+.lp-inbox-row.critical .lp-inbox-dot{background:#ff6b8a;box-shadow:0 0 10px rgba(255,107,138,.35)}
+.lp-inbox-row.approval .lp-inbox-dot{background:var(--amber)}
+.lp-inbox-title{font-size:12px;font-weight:600;color:#dce9f2}
+.lp-inbox-detail{margin-top:3px;font-size:11px;line-height:1.4;color:var(--muted)}
 .lp-dot{width:8px;height:8px;border-radius:50%;flex-shrink:0;display:inline-block;margin-right:7px}
 .lp-row{display:grid;grid-template-columns:10px minmax(130px,1fr) auto;align-items:center;gap:8px;font-size:13px;color:rgba(235,235,245,0.60);padding:10px 14px}
 .lp-row+.lp-row{position:relative}
@@ -3790,6 +3853,33 @@ body::before{
 .ap-agent + .ap-agent::before,.lp-row+.lp-row::before{background:var(--line)}
 .lp-approval{background:rgba(242,200,121,.06);border-color:rgba(242,200,121,.2)}
 
+#auth-gate{
+  position:fixed;inset:0;z-index:40;display:none;place-items:center;padding:24px;
+  background:rgba(3,7,12,.72);-webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px)
+}
+#auth-gate.show{display:grid}
+.auth-card{
+  width:min(390px,100%);padding:28px;border:1px solid rgba(166,198,224,.16);
+  border-radius:20px;background:rgba(8,14,22,.97);box-shadow:0 32px 110px rgba(0,0,0,.58)
+}
+.auth-mark{display:flex;align-items:center;gap:10px;margin-bottom:23px}
+.auth-mark i{width:8px;height:8px;border-radius:50%;background:var(--cyan);box-shadow:0 0 14px rgba(117,229,213,.75)}
+.auth-mark span{font:500 12px/1 'DM Mono',monospace;letter-spacing:.2em;color:#edf6fa}
+.auth-card h2{font-size:22px;letter-spacing:-.025em;margin-bottom:9px}
+.auth-card p{font-size:13px;line-height:1.55;color:var(--muted);margin-bottom:20px}
+#auth-pin{
+  width:100%;padding:13px 15px;border-radius:12px;border:1px solid rgba(166,198,224,.18);
+  outline:none;background:#09121c;color:var(--ink);font:500 17px/1 'DM Mono',monospace;
+  letter-spacing:.18em;text-align:center
+}
+#auth-pin:focus{border-color:rgba(117,229,213,.5);box-shadow:0 0 0 3px rgba(117,229,213,.07)}
+#auth-submit{
+  width:100%;margin-top:11px;padding:13px;border:0;border-radius:12px;cursor:pointer;
+  background:var(--cyan);color:#061016;font:600 10px/1 'DM Mono',monospace;letter-spacing:.12em;text-transform:uppercase
+}
+#auth-submit:disabled{opacity:.45;cursor:wait}
+#auth-error{min-height:18px;margin:10px 0 0;color:#ff9c8e;font:500 10px/1.5 'DM Mono',monospace}
+
 @media (max-width:900px){
   #header{
     height:calc(58px + max(env(safe-area-inset-top,0px),44px));
@@ -3838,6 +3928,17 @@ body::before{
 </style>
 </head>
 <body>
+<div id="auth-gate" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+  <form class="auth-card" id="auth-form">
+    <div class="auth-mark"><i></i><span>JARVIS</span></div>
+    <h2 id="auth-title">Owner access</h2>
+    <p>Unlock this device to issue commands, approve actions and access private business operations.</p>
+    <input id="auth-pin" type="password" inputmode="numeric" autocomplete="current-password"
+           aria-label="Owner PIN" placeholder="Enter owner PIN">
+    <button id="auth-submit" type="submit">Unlock JARVIS</button>
+    <div id="auth-error" role="alert"></div>
+  </form>
+</div>
 <audio id="sil" playsinline webkit-playsinline preload="auto" src="data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAAAA=="></audio>
 <canvas id="c"></canvas>
 <canvas id="gl"></canvas>
@@ -3908,6 +4009,59 @@ body::before{
   var continuousVoice = false;  // once true, JARVIS keeps listening after each reply - no re-tap needed
   var companyName = 'DirectOrder';
 'use strict';
+
+// ── Owner device session ────────────────────────────────────────────────────
+// The PIN is exchanged once for an HttpOnly cookie. It is never persisted in
+// localStorage or attached to every request as readable JavaScript state.
+var ownerAuthenticated = false;
+function showAuthGate(message){
+  var gate=document.getElementById('auth-gate');
+  var err=document.getElementById('auth-error');
+  if(err) err.textContent=message||'';
+  if(gate) gate.classList.add('show');
+  setTimeout(function(){var pin=document.getElementById('auth-pin');if(pin)pin.focus();},80);
+}
+function hideAuthGate(){
+  var gate=document.getElementById('auth-gate');
+  if(gate) gate.classList.remove('show');
+}
+function requireOwnerResponse(response){
+  return response.json().then(function(data){
+    if(response.status===401){
+      ownerAuthenticated=false;
+      showAuthGate('Your owner session has expired. Unlock JARVIS again.');
+      var authError=new Error('auth_required');
+      authError.authRequired=true;
+      throw authError;
+    }
+    return data;
+  });
+}
+document.getElementById('auth-form').addEventListener('submit',function(event){
+  event.preventDefault();
+  var pin=document.getElementById('auth-pin');
+  var submit=document.getElementById('auth-submit');
+  var err=document.getElementById('auth-error');
+  if(!pin.value){err.textContent='Enter the owner PIN.';return;}
+  submit.disabled=true;err.textContent='';
+  fetch('/auth/login',{
+    method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({pin:pin.value})
+  }).then(function(response){
+    return response.json().then(function(data){return {ok:response.ok,data:data};});
+  }).then(function(result){
+    if(!result.ok) throw new Error(result.data.error||'Authentication failed.');
+    ownerAuthenticated=true;pin.value='';hideAuthGate();
+    refreshDashboard();refreshHudStats();
+  }).catch(function(error){
+    err.textContent=error.message||'Authentication failed.';
+  }).then(function(){submit.disabled=false;});
+});
+fetch('/auth/status').then(function(response){return response.json();}).then(function(status){
+  ownerAuthenticated=!!status.authenticated;
+  if(!status.configured) showAuthGate('Owner access is not configured on the server.');
+  else if(!ownerAuthenticated) showAuthGate('');
+}).catch(function(){showAuthGate('Could not verify this device. Check your connection.');});
 
 // ── Canvas setup ─────────────────────────────────────────────────────────────
 var canvas = document.getElementById('c');
@@ -4278,6 +4432,19 @@ function renderLivePanel(data) {
   var connectionData = data.connection_status || {};
   var connections = connectionData.connections || [];
   var connectionCounts = connectionData.counts || {};
+  var inboxData = data.operations_inbox || {};
+  var inboxItems = inboxData.items || [];
+  if (inboxItems.length) {
+    html += '<div class="ap-biz lp-inbox"><div class="ap-head"><span class="ap-btitle">Operations inbox</span>' +
+      '<span class="ap-bsub">'+inboxItems.length+' open</span></div><div class="ap-card">';
+    inboxItems.slice(0,8).forEach(function(item){
+      var sev=lpEsc(item.severity||'attention');
+      html += '<div class="lp-inbox-row '+sev+'"><span class="lp-inbox-dot"></span><div>' +
+        '<div class="lp-inbox-title">'+lpEsc(item.title)+'</div>' +
+        '<div class="lp-inbox-detail">'+lpEsc(item.detail)+'</div></div></div>';
+    });
+    html += '</div></div>';
+  }
   if (connections.length) {
     var connectionColors = {
       connected:'#43E0B0', configured:'#66B5FF', action_required:'#FFB454',
@@ -4364,7 +4531,16 @@ function renderLivePanel(data) {
       fetch(window.location.origin + '/approvals/' + act, {
         method:'POST', headers:{'Content-Type':'application/json'},
         body: JSON.stringify({id:id})
-      }).then(function(){ refreshDashboard(); }).catch(function(){
+      }).then(requireOwnerResponse).then(function(result){
+        if(!result.ok && !result.rejected) throw new Error(result.reason || result.error || 'Action failed.');
+        var sub=card.querySelector('.lp-approval-sub');
+        if(sub) sub.textContent=(act==='approve' ? 'Completed successfully' : 'Rejected');
+        card.classList.add('resolved');
+        setTimeout(refreshDashboard,700);
+      }).catch(function(error){
+        if(error&&error.authRequired) return;
+        var sub=card.querySelector('.lp-approval-sub');
+        if(sub) sub.textContent=error.message||'Action failed. Please retry.';
         card.querySelectorAll('.lp-btn').forEach(function(b){ b.disabled = false; });
       });
     });
@@ -4375,11 +4551,13 @@ var liveDashboardData = null;
 function refreshDashboard() {
   Promise.all([
     fetch(window.location.origin + '/dashboard/live').then(function(r){ return r.ok ? r.json() : null; }),
-    fetch(window.location.origin + '/connections/status').then(function(r){ return r.ok ? r.json() : null; })
+    fetch(window.location.origin + '/connections/status').then(function(r){ return r.ok ? r.json() : null; }),
+    fetch(window.location.origin + '/operations/inbox').then(function(r){ return r.ok ? r.json() : null; })
   ]).then(function(results){
-      var d = results[0], connections = results[1];
+      var d = results[0], connections = results[1], operations = results[2];
       if (!d) return;
       d.connection_status = connections || {connections:[],counts:{}};
+      d.operations_inbox = operations || {items:[],counts:{}};
       liveDashboardData = d;
       var btn = document.getElementById('live-btn');
       var actionNeeded = (connections && ((connections.counts.error || 0) +
@@ -5555,7 +5733,7 @@ function sendMsg(text){
   fetch(window.location.origin+'/chat',{
     method:'POST', headers:{'Content-Type':'application/json'},
     body:JSON.stringify({company:currentCompany,history:history,voice:true})
-  }).then(function(r){return r.json();}).then(function(data){
+  }).then(requireOwnerResponse).then(function(data){
     // Holding-company: update active company + header if it changed
     if(data.company){
       var hadCompany = !!currentCompany;
@@ -5616,6 +5794,7 @@ function sendMsg(text){
       }
     }
   }).catch(function(e){
+    if(e&&e.authRequired){setState('idle');return;}
     setState('error'); addMsg('orion','Connection error. Please retry.','relay');
     setTimeout(function(){setState('idle');},2000);
   }).then(function(){document.getElementById('snd').disabled=false;});
@@ -6113,6 +6292,83 @@ def get_connections_status():
         for item in snapshot["connections"]
     ]
     return "\n".join(lines)
+
+def build_operations_inbox(connection_snapshot=None):
+    """One normalized queue for things across every business needing attention.
+
+    This is deliberately generated from authoritative systems already wired
+    into Orion rather than creating another disconnected task database.
+    Stable item ids let future clients acknowledge/assign items without tying
+    the UI to a provider-specific payload.
+    """
+    snapshot = connection_snapshot or get_connections_snapshot()
+    items = []
+
+    def add(source, severity, title, detail, kind, created_at=None, meta=None):
+        fingerprint = hashlib.sha256(
+            (source + "|" + kind + "|" + title + "|" + detail).encode()
+        ).hexdigest()[:16]
+        items.append({
+            "id": fingerprint,
+            "source": source,
+            "severity": severity,
+            "kind": kind,
+            "title": title,
+            "detail": detail,
+            "created_at": created_at or datetime.utcnow().isoformat() + "Z",
+            "meta": meta or {},
+        })
+
+    for connection in snapshot.get("connections", []):
+        state = connection.get("state")
+        if state in ("error", "unreachable", "action_required"):
+            add(
+                connection.get("name", "Integration"),
+                "critical" if state in ("error", "unreachable") else "attention",
+                connection.get("name", "Integration") + " needs attention",
+                connection.get("detail", ""),
+                "connection",
+                connection.get("checked_at"),
+                {"state": state},
+            )
+
+    for proposal in list_pending_actions():
+        add(
+            proposal.get("company") or "JARVIS",
+            "approval",
+            proposal.get("title") or proposal.get("action") or "Approval required",
+            proposal.get("context") or proposal.get("rationale") or "Waiting for owner approval.",
+            "approval",
+            proposal.get("created_at"),
+            {"approval_id": proposal.get("id"), "action": proposal.get("action")},
+        )
+
+    failure_types = {"execution_failed", "bypass_blocked", "action_error"}
+    for event in AUDIT_LOG[-80:]:
+        if event.get("type") in failure_types:
+            add(
+                "JARVIS",
+                "critical",
+                "Automation failure",
+                str(event.get("content") or event.get("meta") or "")[:300],
+                "automation",
+                event.get("ts"),
+                {"request_id": event.get("request_id")},
+            )
+
+    order = {"critical": 0, "approval": 1, "attention": 2, "info": 3}
+    items.sort(key=lambda item: (
+        order.get(item["severity"], 9),
+        item.get("created_at", ""),
+    ))
+    return {
+        "generated_at": datetime.utcnow().isoformat() + "Z",
+        "items": items[:50],
+        "counts": {
+            key: sum(1 for item in items if item["severity"] == key)
+            for key in ("critical", "approval", "attention", "info")
+        },
+    }
 
 def get_calendar_events(days_ahead=7):
     """Real upcoming events from the owner's Google Calendar. Never invents
@@ -6822,6 +7078,49 @@ if(window.speechSynthesis){
 }
 </script>
 </body></html>"""
+
+@app.route("/auth/status")
+def auth_status():
+    return jsonify({
+        "configured": bool(ORION_PIN),
+        "authenticated": bool(ORION_PIN and _valid_owner_session(
+            request.cookies.get(OWNER_SESSION_COOKIE, ""))),
+    })
+
+@app.route("/auth/login", methods=["POST"])
+def auth_login():
+    """Exchange the owner PIN for a scoped, HttpOnly device session.
+
+    The PIN is sent once over HTTPS and is never written to localStorage or
+    exposed to frontend JavaScript again. Subsequent same-origin requests use
+    the secure cookie, including chat commands and approval actions.
+    """
+    if not ORION_PIN:
+        return jsonify({"ok": False, "error": "Owner PIN is not configured."}), 503
+    supplied = str((request.get_json(silent=True) or {}).get("pin", ""))
+    if not supplied or not hmac.compare_digest(supplied, ORION_PIN):
+        log_audit("owner_login_failed", meta={
+            "ip": request.headers.get("X-Forwarded-For", request.remote_addr or "")[:80]
+        })
+        return jsonify({"ok": False, "error": "Incorrect owner PIN."}), 401
+    response = jsonify({"ok": True})
+    response.set_cookie(
+        OWNER_SESSION_COOKIE,
+        _make_owner_session(),
+        max_age=OWNER_SESSION_MAX_AGE,
+        secure=True,
+        httponly=True,
+        samesite="Strict",
+        path="/",
+    )
+    log_audit("owner_login")
+    return response
+
+@app.route("/auth/logout", methods=["POST"])
+def auth_logout():
+    response = jsonify({"ok": True})
+    response.delete_cookie(OWNER_SESSION_COOKIE, path="/", secure=True, samesite="Strict")
+    return response
 
 @app.route("/")
 def root():
@@ -7876,6 +8175,8 @@ def approvals_approve():
     if qid is None:
         return jsonify({"error": "no id"}), 400
     result = approve_and_execute_action(qid, AUTHORITY_OWNER)
+    if result.get("ok") and "_DASHBOARD_CACHE" in globals():
+        _DASHBOARD_CACHE["ts"] = 0
     return jsonify(result), (200 if result.get("ok") else 400)
 
 @app.route("/approvals/reject", methods=["POST"])
@@ -7888,6 +8189,8 @@ def approvals_reject():
     if qid is None:
         return jsonify({"error": "no id"}), 400
     ok = reject_action(qid)
+    if ok and "_DASHBOARD_CACHE" in globals():
+        _DASHBOARD_CACHE["ts"] = 0
     return jsonify({"rejected": ok}), (200 if ok else 400)
 
 @app.route("/manifest.json")
@@ -8249,6 +8552,13 @@ def connections_status():
     if not verify_pin(request):
         return jsonify({"error": "Unauthorized"}), 401
     return jsonify(get_connections_snapshot())
+
+@app.route("/operations/inbox")
+def operations_inbox():
+    """Normalized, live cross-business queue for the owner and future agents."""
+    if authority_context(request) != AUTHORITY_OWNER:
+        return jsonify({"error": "owner authority required"}), 401
+    return jsonify(build_operations_inbox())
 
 @app.route("/briefing")
 def briefing():

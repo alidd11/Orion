@@ -55,6 +55,48 @@ class ConnectionRegistryTests(unittest.TestCase):
         self.assertIn("Supabase: ACTION REQUIRED", text)
         self.assertIn("Reconnect the credential.", text)
 
+    def test_owner_login_creates_authenticated_device_session(self):
+        client = webhook.app.test_client()
+        with patch.object(webhook, "ORION_PIN", "2468"):
+            before = client.get("/auth/status").get_json()
+            self.assertFalse(before["authenticated"])
+            response = client.post("/auth/login", json={"pin": "2468"})
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("HttpOnly", response.headers.get("Set-Cookie", ""))
+            after = client.get("/auth/status").get_json()
+            self.assertTrue(after["authenticated"])
+
+    def test_owner_login_rejects_wrong_pin(self):
+        client = webhook.app.test_client()
+        with patch.object(webhook, "ORION_PIN", "2468"):
+            response = client.post("/auth/login", json={"pin": "0000"})
+            self.assertEqual(response.status_code, 401)
+            self.assertFalse(client.get("/auth/status").get_json()["authenticated"])
+
+    def test_operations_inbox_normalizes_connection_and_approval_work(self):
+        snapshot = {
+            "connections": [
+                webhook._connection(
+                    "Calendar", "productivity", "action_required",
+                    "Reconnect Calendar.", configured=True, live=False
+                )
+            ],
+            "counts": {"action_required": 1},
+        }
+        approval = {
+            "id": 7,
+            "action": "discord.post",
+            "context": "Approve an announcement.",
+            "status": "pending",
+            "created_at": "2026-07-29T12:00:00Z",
+        }
+        with patch.object(webhook, "list_pending_actions", return_value=[approval]):
+            inbox = webhook.build_operations_inbox(snapshot)
+        kinds = {item["kind"] for item in inbox["items"]}
+        self.assertEqual(kinds, {"connection", "approval"})
+        self.assertEqual(inbox["counts"]["approval"], 1)
+        self.assertEqual(inbox["counts"]["attention"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
