@@ -3,6 +3,7 @@ webhook.py - Orion - DirectOrder AI Board
 """
 
 import os, hmac, hashlib, json, logging, time, requests, uuid as _uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from pathlib import Path
@@ -24,18 +25,36 @@ except Exception:
     logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+def _env_first(*names, default=""):
+    """Return the first non-empty environment value from a list of aliases.
+
+    Railway, Supabase, and older Orion deployments have used slightly
+    different names for the same credential. Reading one canonical value here
+    prevents a correctly configured integration being reported as missing just
+    because its variable uses a supported legacy/provider name.
+    """
+    for name in names:
+        value = os.environ.get(name, "")
+        if value and value.strip():
+            return value.strip()
+    return default
+
 HMAC_SECRET           = os.environ.get("ORION_HMAC_SECRET", "")
 ANTHROPIC_API_KEY     = os.environ.get("ANTHROPIC_API_KEY", "")
 ELEVENLABS_API_KEY    = os.environ.get("ELEVENLABS_API_KEY", "")
 BRAVE_API_KEY         = os.environ.get("BRAVE_API_KEY", "")
 STRIPE_WEBHOOK_SECRET = os.environ.get("STRIPE_WEBHOOK_SECRET", "")
-STRIPE_SECRET_KEY     = os.environ.get("STRIPE_SECRET_KEY", "")
+STRIPE_SECRET_KEY     = _env_first("STRIPE_SECRET_KEY", "STRIPE_API_KEY")
 LOVABLE_INBOUND_URL   = os.environ.get("LOVABLE_INBOUND_URL", "")
 DEEPGRAM_API_KEY      = os.environ.get("DEEPGRAM_API_KEY", "")
 ORION_PIN             = os.environ.get("ORION_PIN", "")
 ORION_WEBHOOK_SECRET  = os.environ.get("ORION_WEBHOOK_SECRET", "")  # for outbound to Lovable
-SUPABASE_URL          = os.environ.get("SUPABASE_URL", "")
-SUPABASE_KEY          = os.environ.get("SUPABASE_SERVICE_KEY", "")
+SUPABASE_URL          = _env_first("SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_URL").rstrip("/")
+SUPABASE_KEY          = _env_first(
+    "SUPABASE_SERVICE_KEY",
+    "SUPABASE_SERVICE_ROLE_KEY",
+    "SUPABASE_KEY",
+)
 
 # Google Calendar - personal calendar access via OAuth. Unlike Discord/Stripe
 # (one shared secret), this requires the owner to personally log in once
@@ -165,7 +184,7 @@ DISCORD_WEBHOOK_SECRET = os.environ.get("DISCORD_WEBHOOK_SECRET", "")
 # anything, is there a check still running. One token, one repo per company.
 # Read-only: a Personal Access Token with repo:status / actions:read scope is
 # enough - nothing here needs write access.
-GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "")
+GITHUB_TOKEN = _env_first("GITHUB_TOKEN", "GH_TOKEN")
 GITHUB_API_BASE = "https://api.github.com"
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -548,9 +567,14 @@ _REQUIRED_ENV = ["ANTHROPIC_API_KEY"]
 _missing_env = [v for v in _REQUIRED_ENV if not os.environ.get(v)]
 if _missing_env:
     logger.warning("Missing required environment variables: %s", _missing_env)
-# Also note which optional-but-important integrations are unconfigured (info only).
-_OPTIONAL_IMPORTANT = ["SUPABASE_URL", "SUPABASE_SERVICE_KEY"]
-_missing_optional = [v for v in _OPTIONAL_IMPORTANT if not os.environ.get(v)]
+# Also note which optional-but-important integrations are unconfigured (info
+# only). Check the resolved canonical values so supported aliases do not
+# produce a false startup warning.
+_missing_optional = []
+if not SUPABASE_URL:
+    _missing_optional.append("SUPABASE_URL/NEXT_PUBLIC_SUPABASE_URL")
+if not SUPABASE_KEY:
+    _missing_optional.append("SUPABASE_SERVICE_KEY/SUPABASE_SERVICE_ROLE_KEY/SUPABASE_KEY")
 if _missing_optional:
     logger.info("Optional integrations not configured: %s", _missing_optional)
 # SECURITY: ORION_PIN is the owner gate for the entire app. If it is unset,
@@ -3471,7 +3495,7 @@ CHAT_PAGE = """<!DOCTYPE html>
 <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
 <title>JARVIS</title>
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@200;300;400&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700&display=swap');
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{width:100%;height:100%;overflow:hidden;background:#0E0F13}
 body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
@@ -3514,7 +3538,7 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
 .lp-btn:disabled{opacity:.4}
 #clock{font-size:10px;color:rgba(56,150,255,.55);letter-spacing:.08em}
 #state-txt{font-size:8px;letter-spacing:.2em;text-transform:uppercase;color:#3896FF;margin-top:3px;opacity:.6;transition:all .5s cubic-bezier(0.16,1,0.3,1)}
-#centre-label{position:fixed;bottom:160px;left:50%;transform:translateX(-50%);z-index:5;font-size:9px;letter-spacing:.3em;color:#0f2530;text-transform:uppercase;font-weight:300;pointer-events:none;white-space:nowrap;transition:opacity .6s cubic-bezier(0.16,1,0.3,1);display:none}
+#centre-label{position:fixed;bottom:106px;left:50%;transform:translateX(-50%);z-index:5;font-size:9px;letter-spacing:.3em;color:#0f2530;text-transform:uppercase;font-weight:300;pointer-events:none;white-space:nowrap;transition:opacity .6s cubic-bezier(0.16,1,0.3,1);display:none}
 .hud-chip{position:fixed;bottom:calc(env(safe-area-inset-bottom,0px) + 26px);z-index:5;pointer-events:none;background:rgba(22,23,29,.5);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border:1px solid rgba(56,150,255,.15);border-radius:10px;padding:6px 10px;font-size:9px;letter-spacing:.08em;color:rgba(56,150,255,.7);white-space:nowrap;opacity:0;transition:opacity .6s cubic-bezier(0.16,1,0.3,1)}
 .hud-chip.show{opacity:1}
 .hud-chip b{color:rgba(200,230,255,.9);font-weight:600}
@@ -3583,6 +3607,197 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
 #snd{padding:13px 22px;border-radius:24px;border:1px solid rgba(56,150,255,.45);background:rgba(56,150,255,.16);color:#5aa8ff;font-size:11px;letter-spacing:.16em;cursor:pointer;font-weight:500;text-transform:uppercase;transition:all .3s cubic-bezier(0.16,1,0.3,1);-webkit-tap-highlight-color:transparent}#snd:active{background:rgba(56,150,255,.28)}
 #snd:disabled{opacity:.2}
 #hint{text-align:center;font-size:10px;letter-spacing:.2em;color:rgba(56,150,255,.45);text-transform:uppercase;margin-top:14px;font-weight:300}
+
+/* ── Command centre visual system ───────────────────────────────────────────
+   The canvas and interaction model above are deliberately left intact. This
+   layer gives the product a restrained, operational UI instead of making the
+   orb carry the entire interface. */
+:root{
+  --ink:#f3f7fb;
+  --muted:#8a98a8;
+  --faint:#52606f;
+  --line:rgba(160,193,222,.12);
+  --panel:rgba(9,15,23,.78);
+  --panel-solid:#0b121b;
+  --blue:#66b5ff;
+  --cyan:#75e5d5;
+  --amber:#f2c879;
+  --ease:cubic-bezier(.16,1,.3,1);
+}
+html,body{background:#060a10}
+body{
+  font-family:'Manrope',system-ui,sans-serif;
+  color:var(--ink);
+  background:
+    radial-gradient(circle at 50% 42%,rgba(37,104,161,.12),transparent 33%),
+    linear-gradient(180deg,#09111b 0%,#05080d 74%);
+}
+body::before{
+  content:"";position:fixed;inset:0;z-index:0;pointer-events:none;opacity:.22;
+  background-image:linear-gradient(rgba(116,178,226,.055) 1px,transparent 1px),
+    linear-gradient(90deg,rgba(116,178,226,.055) 1px,transparent 1px);
+  background-size:56px 56px;
+  -webkit-mask-image:linear-gradient(to bottom,#000,transparent 82%);
+  mask-image:linear-gradient(to bottom,#000,transparent 82%);
+}
+#c{opacity:.54}
+#gl{opacity:.62}
+#header{
+  height:78px;padding:0 30px;
+  border-bottom:1px solid var(--line);
+  background:rgba(6,10,16,.76);
+  -webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px);
+}
+#header-left{gap:30px}
+#logo{gap:12px}
+#pulse{width:7px;height:7px;background:var(--cyan);box-shadow:0 0 14px rgba(117,229,213,.8)}
+#logo-text{font-family:'DM Mono',monospace;font-size:13px;font-weight:500;letter-spacing:.24em}
+#logo-sub{font-family:'DM Mono',monospace;font-size:8px;color:var(--faint);letter-spacing:.12em;margin-top:4px}
+#header-right{gap:16px}
+#clock{font-family:'DM Mono',monospace;font-size:11px;color:#b6c6d4;letter-spacing:.08em}
+#state-txt{font-family:'DM Mono',monospace;font-size:8px;color:var(--cyan);letter-spacing:.14em}
+#live-btn{
+  font-family:'DM Mono',monospace;font-size:9px;font-weight:500;color:var(--cyan);
+  background:rgba(117,229,213,.07);border-color:rgba(117,229,213,.22);
+  border-radius:999px;padding:7px 12px;letter-spacing:.12em;
+}
+#live-btn::before{content:"●";font-size:7px;margin-right:7px}
+#roster-row{gap:7px;padding-left:22px;border-left:1px solid var(--line);-webkit-mask-image:none;mask-image:none}
+.roster-icon{width:28px;height:28px;border-color:rgba(173,205,232,.18);box-shadow:none;opacity:.72}
+.roster-icon:hover,.roster-icon:active{opacity:1;transform:translateY(-2px);border-color:rgba(117,229,213,.65)}
+
+#jarvis-badge{
+  width:178px;height:178px;top:38%;
+  border-color:rgba(117,229,213,.55);
+  background:radial-gradient(circle at 38% 34%,rgba(102,181,255,.13),rgba(18,42,61,.23) 54%,rgba(6,10,16,.5) 78%);
+  box-shadow:0 0 calc(30px + 28px*var(--ring-glow)) rgba(71,161,226,calc(var(--ring-glow)*.48)),
+    0 0 calc(70px + 50px*var(--ring-glow)) rgba(39,121,179,calc(var(--ring-glow)*.2));
+}
+#orb-tap{width:220px;height:220px;top:38%}
+#agent-speaking{top:38%}
+#agent-speaking-name{font-family:'DM Mono',monospace;font-size:13px;color:#d9f7f3;letter-spacing:.18em;text-shadow:0 0 20px rgba(117,229,213,.38)}
+#agent-speaking-role{font-family:'DM Mono',monospace;color:rgba(117,229,213,.52);letter-spacing:.13em}
+#badge-clock{top:38%;transform:translate(-50%,calc(-50% + 124px))}
+#badge-time{font-family:'DM Mono',monospace;font-size:18px;color:#a9cfe9;text-shadow:none}
+#badge-date{font-family:'DM Mono',monospace;font-size:8px;color:var(--faint);letter-spacing:.16em}
+
+#transcript-wrap{
+  top:55%;bottom:116px;left:50%;right:auto;width:min(720px,calc(100vw - 420px));
+  transform:translateX(-50%);
+  -webkit-mask-image:linear-gradient(180deg,transparent,#000 42px,#000 100%);
+  mask-image:linear-gradient(180deg,transparent,#000 42px,#000 100%);
+}
+#transcript{padding:14px 10px 20px;gap:12px}
+.tmsg{font-size:14px;line-height:1.65;letter-spacing:0}
+.tmsg.orion{
+  color:#d9e6ef;background:rgba(12,21,31,.78);border:1px solid var(--line);
+  border-radius:14px;padding:14px 17px 14px 19px;box-shadow:0 12px 40px rgba(0,0,0,.16);
+}
+.tmsg.orion::before{width:2px;background:linear-gradient(180deg,var(--cyan),rgba(102,181,255,.15))}
+.tmsg.you,.tmsg.user{color:#e5d2a9;text-align:right;padding:7px 9px;border:0;background:transparent}
+.tmeta{font-family:'DM Mono',monospace;font-size:8px;color:var(--muted);opacity:.75;letter-spacing:.13em}
+.tmsg.chart-card{background:var(--panel);border-color:var(--line);border-radius:14px}
+
+#bottom{padding:0 0 24px}
+#controls{gap:18px}
+#mic{
+  width:58px;height:58px;font-size:22px;border-color:rgba(117,229,213,.42);
+  background:rgba(11,28,39,.76);color:var(--cyan);
+  box-shadow:0 0 24px rgba(72,170,206,.12),inset 0 0 20px rgba(102,181,255,.06);
+}
+#kb-btn{width:38px;height:38px;color:#8ca5b9;border-color:var(--line);background:rgba(12,21,31,.68)}
+#hint{font-family:'DM Mono',monospace;font-size:8px;color:var(--faint);letter-spacing:.14em;margin-top:10px}
+#centre-label{
+  display:block;bottom:88px;font-family:'DM Mono',monospace;font-size:8px;
+  color:#596b7b;letter-spacing:.16em;
+}
+#kb-btn{
+  width:auto;height:40px;border-radius:999px;padding:0 16px;
+  font-family:'DM Mono',monospace;font-size:13px;
+}
+#kb-btn::after{
+  content:"Open command bar";margin-left:9px;font-size:8px;letter-spacing:.12em;
+  text-transform:uppercase;color:#9fb1c0;
+}
+#text-row{width:min(720px,calc(100vw - 420px));margin:0 auto;padding:8px 0 0}
+#inp{
+  font-family:'Manrope',sans-serif;font-size:14px;color:var(--ink);
+  background:rgba(10,18,27,.92);border-color:rgba(151,192,224,.17);
+  border-radius:14px;padding:14px 17px;box-shadow:0 14px 50px rgba(0,0,0,.22);
+}
+#inp::placeholder{color:#596979}
+#snd{font-family:'DM Mono',monospace;border-radius:12px;padding:14px 19px;color:#071017;background:var(--cyan);border-color:var(--cyan)}
+
+.hud-chip{
+  top:106px;bottom:auto;width:174px;white-space:normal;
+  background:var(--panel);border:1px solid var(--line);border-radius:14px;
+  padding:14px 15px;font-family:'DM Mono',monospace;font-size:9px;line-height:1.6;
+  color:var(--muted);letter-spacing:.03em;box-shadow:0 18px 50px rgba(0,0,0,.16);opacity:1;
+}
+.hud-chip::before{
+  display:block;margin-bottom:9px;color:var(--faint);font-size:8px;letter-spacing:.14em;text-transform:uppercase
+}
+.hud-chip b{color:#dce9f2;font-weight:500}
+#hud-left{left:24px}
+#hud-left::before{content:"Business pulse"}
+#hud-right{right:24px;text-align:left}
+#hud-right::before{content:"System queue"}
+
+#agent-panel,#live-panel{
+  left:auto;right:20px;bottom:20px;width:min(430px,calc(100vw - 40px));height:min(720px,calc(100vh - 100px));
+  border:1px solid rgba(166,198,224,.14);border-radius:20px;
+  background:rgba(8,14,22,.94);box-shadow:0 30px 100px rgba(0,0,0,.52);
+  -webkit-backdrop-filter:blur(28px);backdrop-filter:blur(28px);
+  transform:translateX(calc(100% + 32px));padding-bottom:0;
+}
+#agent-panel.up,#live-panel.up{transform:translateX(0)}
+#ap-handle,#lp-handle{height:42px}
+#ap-handle::before,#lp-handle::before{top:18px;width:28px;height:3px;background:rgba(188,210,228,.26)}
+#ap-title{font-family:'DM Mono',monospace;font-size:11px;font-weight:500;letter-spacing:.12em;text-transform:uppercase;color:#dce9f2}
+#ap-scroll,#lp-scroll{padding:2px 14px 20px}
+.ap-head{padding:0 2px 9px}
+.ap-btitle{font-family:'DM Mono',monospace;font-size:10px;letter-spacing:.08em;text-transform:uppercase}
+.ap-bsub{font-family:'DM Mono',monospace;font-size:9px}
+.ap-card{background:rgba(122,157,184,.055);border:1px solid rgba(160,193,222,.08);border-radius:13px}
+.ap-nm{font-size:14px;font-weight:600;color:#eaf2f8}
+.ap-rl,.ap-wk,.lp-row{color:var(--muted)}
+.ap-agent + .ap-agent::before,.lp-row+.lp-row::before{background:var(--line)}
+.lp-approval{background:rgba(242,200,121,.06);border-color:rgba(242,200,121,.2)}
+
+@media (max-width:900px){
+  #header{height:68px;padding:0 16px}
+  #logo-sub{display:none}
+  #header-left{gap:12px}
+  #roster-row{padding-left:12px;gap:5px}
+  .roster-icon{width:23px;height:23px}
+  #clock{display:none}
+  #header-right{padding-left:4px}
+  #jarvis-badge,#orb-tap,#agent-speaking{top:36%}
+  #badge-clock{top:36%}
+  #transcript-wrap{top:52%;left:0;right:0;width:auto;transform:none;bottom:118px}
+  #text-row{width:auto;margin:0;padding:8px 14px 0}
+  .hud-chip{top:auto;bottom:22px;width:auto;padding:6px 9px;border-radius:9px;font-size:8px;background:rgba(8,14,22,.72)}
+  .hud-chip::before{display:none}
+  #hud-left{left:12px}
+  #hud-right{right:12px}
+}
+@media (max-width:560px){
+  #logo-text{font-size:11px}
+  #roster-row{display:none}
+  #live-btn{padding:6px 9px}
+  #state-txt{display:none}
+  #jarvis-badge{width:150px;height:150px}
+  #orb-tap{width:190px;height:190px}
+  #badge-clock{transform:translate(-50%,calc(-50% + 108px))}
+  #transcript{padding-left:14px;padding-right:14px}
+  .tmsg{font-size:13.5px}
+  #centre-label{bottom:82px}
+  #kb-btn::after{content:"Command"}
+  #agent-panel,#live-panel{left:8px;right:8px;bottom:8px;width:auto;height:82vh}
+}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
+}
 </style>
 </head>
 <body>
@@ -3603,7 +3818,7 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
       <div id="pulse"></div>
       <div>
         <div id="logo-text">JARVIS</div>
-        <div id="logo-sub">DirectOrder &middot; AI Board</div>
+        <div id="logo-sub">Group operating system</div>
       </div>
     </div>
     <div id="roster-row"></div>
@@ -3622,8 +3837,8 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
 </div>
 
 <div id="centre-label">Tap the mic to talk</div>
-<div id="hud-left" class="hud-chip">&mdash;</div>
-<div id="hud-right" class="hud-chip">&mdash;</div>
+<div id="hud-left" class="hud-chip">Awaiting live telemetry</div>
+<div id="hud-right" class="hud-chip">No actions pending</div>
 <div id="jarvis-badge"></div>
 <div id="agent-speaking">
   <div id="agent-speaking-name">JARVIS</div>
@@ -4018,6 +4233,26 @@ function renderLivePanel(data) {
   if (!scroll || !data) return;
   var html = '';
 
+  var connectionData = data.connection_status || {};
+  var connections = connectionData.connections || [];
+  var connectionCounts = connectionData.counts || {};
+  if (connections.length) {
+    var connectionColors = {
+      connected:'#43E0B0', configured:'#66B5FF', action_required:'#FFB454',
+      unreachable:'#FF6B8A', error:'#FF6B8A', not_configured:'#7a8590'
+    };
+    html += '<div class="ap-biz"><div class="ap-head"><span class="ap-btitle">Connections</span>' +
+      '<span class="ap-bsub">'+(connectionCounts.connected || 0)+' live</span></div><div class="ap-card">';
+    connections.forEach(function(c){
+      var color = connectionColors[c.state] || '#7a8590';
+      var state = String(c.state || 'unknown').replace(/_/g,' ');
+      html += '<div class="lp-row"><span class="lp-dot" style="background:'+color+'"></span>' +
+        '<span class="lp-label">'+c.name+'</span>' +
+        '<span class="lp-val" title="'+c.detail+'">'+state+'</span></div>';
+    });
+    html += '</div></div>';
+  }
+
   var pending = data.pending_approvals || [];
   if (pending.length) {
     pending.forEach(function(p){
@@ -4080,13 +4315,18 @@ function renderLivePanel(data) {
 
 var liveDashboardData = null;
 function refreshDashboard() {
-  fetch(window.location.origin + '/dashboard/live')
-    .then(function(r){ return r.ok ? r.json() : null; })
-    .then(function(d){
+  Promise.all([
+    fetch(window.location.origin + '/dashboard/live').then(function(r){ return r.ok ? r.json() : null; }),
+    fetch(window.location.origin + '/connections/status').then(function(r){ return r.ok ? r.json() : null; })
+  ]).then(function(results){
+      var d = results[0], connections = results[1];
       if (!d) return;
+      d.connection_status = connections || {connections:[],counts:{}};
       liveDashboardData = d;
       var btn = document.getElementById('live-btn');
-      if (btn) btn.classList.toggle('has-alert', (d.pending_count || 0) > 0);
+      var actionNeeded = (connections && ((connections.counts.error || 0) +
+        (connections.counts.unreachable || 0) + (connections.counts.action_required || 0))) || 0;
+      if (btn) btn.classList.toggle('has-alert', (d.pending_count || 0) > 0 || actionNeeded > 0);
       var panel = document.getElementById('live-panel');
       if (panel && panel.classList.contains('up')) renderLivePanel(d);
     })
@@ -5590,50 +5830,179 @@ def google_calendar_status():
                       "/auth/google again to reconnect (30 seconds), or publish the OAuth consent screen to "
                       "\"Production\" in Google Cloud Console so this stops happening every week.")}
 
-def get_connections_status():
-    """
-    One honest, specific status check across every real external integration -
-    the Discord bot bridge (all three DeskLabs bots), Google Calendar, Stripe,
-    and GitHub CI per company. Each check is genuinely live, never cached or
-    guessed. A failure names WHY (using the same diagnostics the individual
-    tools use - see _bot_health_probe, google_calendar_status), so "what's our
-    connections like" produces something actionable instead of a bare "still
-    404" / "not connected" with no next step.
-    """
-    lines = []
+def _connection(name, category, state, detail, configured=False, live=False):
+    """Stable connection-status shape shared by chat, API, and dashboard."""
+    return {
+        "name": name,
+        "category": category,
+        "state": state,
+        "detail": detail,
+        "configured": bool(configured),
+        "live": bool(live),
+        "checked_at": datetime.utcnow().isoformat() + "Z",
+    }
 
-    bots = [
-        ("Discord (community bot)", DISCORD_ADMIN_URL, DISCORD_ADMIN_SECRET, "discord_admin_not_configured"),
-        ("ModerationDesk", DESKLABS_MODERATION_URL, DESKLABS_MODERATION_SECRET, "moderationdesk_not_configured"),
-        ("TicketDesk", DESKLABS_TICKET_URL, DESKLABS_TICKET_SECRET, "ticketdesk_not_configured"),
-    ]
-    for label, url, secret, not_configured in bots:
-        if not url:
-            lines.append(label + ": not configured (no URL set).")
-            continue
-        r = _desklabs_call(url, secret, not_configured, "/api/overview")
-        if r.get("ok"):
-            lines.append(label + ": connected and responding.")
+def _probe_supabase():
+    if not (SUPABASE_URL and SUPABASE_KEY):
+        return _connection(
+            "Supabase", "data", "not_configured",
+            "Set SUPABASE_URL and SUPABASE_SERVICE_KEY (or SUPABASE_SERVICE_ROLE_KEY).")
+    try:
+        r = requests.get(
+            SUPABASE_URL + "/rest/v1/",
+            headers={"apikey": SUPABASE_KEY, "Authorization": "Bearer " + SUPABASE_KEY},
+            timeout=8,
+        )
+        if r.ok:
+            return _connection("Supabase", "data", "connected",
+                               "Database REST API authenticated and responding.", True, True)
+        if r.status_code in (401, 403):
+            detail = "Database URL responds, but the service key was rejected (HTTP {}).".format(r.status_code)
         else:
-            lines.append(label + ": " + str(r.get("error", "unknown error")) + ".")
+            detail = "Database REST API returned HTTP {}.".format(r.status_code)
+        return _connection("Supabase", "data", "error", detail, True, True)
+    except Exception as e:
+        return _connection("Supabase", "data", "unreachable",
+                           "Configured, but the database could not be reached: " + str(e)[:140], True, True)
 
-    cal = google_calendar_status()
-    lines.append("Google Calendar: " + cal["text"])
+def _probe_bot(name, url, secret, not_configured):
+    if not url or not secret:
+        missing = []
+        if not url:
+            missing.append("URL")
+        if not secret:
+            missing.append("secret")
+        return _connection(name, "operations", "not_configured",
+                           "Missing " + " and ".join(missing) + ".", bool(url or secret))
+    result = _desklabs_call(url, secret, not_configured, "/api/overview")
+    # Some deployed bot versions return the overview payload directly without
+    # an explicit {"ok": true}. A successful, non-error JSON response is still
+    # authoritative evidence that the signed bridge is working.
+    if result.get("ok") is True or ("error" not in result and bool(result)):
+        return _connection(name, "operations", "connected",
+                           "Signed admin API authenticated and responding.", True, True)
+    return _connection(name, "operations", "error",
+                       str(result.get("error", "Unknown bridge response.")), True, True)
 
-    if STRIPE_SECRET_KEY:
+def _probe_stripe():
+    if not STRIPE_SECRET_KEY:
+        return _connection("Stripe", "finance", "not_configured",
+                           "Set STRIPE_SECRET_KEY (or STRIPE_API_KEY).")
+    try:
+        r = requests.get(
+            "https://api.stripe.com/v1/balance",
+            auth=(STRIPE_SECRET_KEY, ""),
+            timeout=10,
+        )
+        if r.ok:
+            return _connection("Stripe", "finance", "connected",
+                               "Stripe API authenticated and responding.", True, True)
+        detail = "Stripe rejected the key." if r.status_code in (401, 403) else "Stripe returned HTTP {}.".format(r.status_code)
+        return _connection("Stripe", "finance", "error", detail, True, True)
+    except Exception as e:
+        return _connection("Stripe", "finance", "unreachable",
+                           "Configured, but Stripe could not be reached: " + str(e)[:140], True, True)
+
+def _probe_calendar():
+    status = google_calendar_status()
+    state_map = {
+        "connected": "connected",
+        "not_configured": "not_configured",
+        "never_connected": "action_required",
+        "refresh_failed": "action_required",
+    }
+    return _connection(
+        "Google Calendar", "productivity", state_map.get(status["state"], "error"),
+        status["text"], status["state"] != "not_configured", status["state"] == "connected")
+
+def _probe_github(company_id, comp):
+    repo = comp.get("github_repo", "")
+    name = comp["name"] + " GitHub"
+    if not repo or not GITHUB_TOKEN:
+        missing = []
+        if not repo:
+            missing.append("repository")
+        if not GITHUB_TOKEN:
+            missing.append("token")
+        return _connection(name, "engineering", "not_configured",
+                           "Missing " + " and ".join(missing) + ".", bool(repo or GITHUB_TOKEN))
+    ci = get_ci_status(company_id)
+    state = ci.get("state", "error")
+    mapped = "connected" if state in ("success", "pending", "failure", "none") else "error"
+    return _connection(name, "engineering", mapped, ci.get("text", "No status returned."),
+                       True, mapped == "connected")
+
+def get_connections_snapshot():
+    """Perform one uncached, structured health sweep across every integration."""
+    probes = [
+        _probe_supabase,
+        _probe_calendar,
+        _probe_stripe,
+        lambda: _probe_bot("Discord community bot", DISCORD_ADMIN_URL, DISCORD_ADMIN_SECRET,
+                           "discord_admin_not_configured"),
+        lambda: _probe_bot("ModerationDesk", DESKLABS_MODERATION_URL, DESKLABS_MODERATION_SECRET,
+                           "moderationdesk_not_configured"),
+        lambda: _probe_bot("TicketDesk", DESKLABS_TICKET_URL, DESKLABS_TICKET_SECRET,
+                           "ticketdesk_not_configured"),
+    ]
+    for cid, comp in COMPANIES.items():
+        probes.append(lambda cid=cid, comp=comp: _probe_github(cid, comp))
+
+    # Health checks are independent network calls. Running them concurrently
+    # keeps one dead service from making the entire dashboard wait through the
+    # sum of every timeout.
+    def run_probe(fn):
         try:
-            lines.append("Stripe: live - " + get_stripe_revenue())
+            return fn()
         except Exception as e:
-            lines.append("Stripe: configured but a live check just failed (" + str(e)[:100] + ").")
-    else:
-        lines.append("Stripe: not configured (STRIPE_SECRET_KEY not set).")
+            logger.warning("Connection health probe failed unexpectedly: %s", e)
+            return _connection("Unknown integration", "system", "error",
+                               "Health probe failed: " + str(e)[:140], True, False)
+
+    with ThreadPoolExecutor(max_workers=min(10, len(probes))) as pool:
+        connections = list(pool.map(run_probe, probes))
 
     for cid, comp in COMPANIES.items():
-        if not comp.get("github_repo"):
-            continue
-        ci = get_ci_status(cid)
-        lines.append(comp["name"] + " build: " + ci["text"])
+        configured = bool(comp.get("inbound_url") and comp.get("webhook_secret"))
+        missing = []
+        if not comp.get("inbound_url"):
+            missing.append("inbound URL")
+        if not comp.get("webhook_secret"):
+            missing.append("webhook secret")
+        connections.append(_connection(
+            comp["name"] + " platform", "platform",
+            "configured" if configured else "not_configured",
+            ("Outbound platform credentials are present; health is verified on the next signed request."
+             if configured else "Missing " + " and ".join(missing) + "."),
+            configured, False))
 
+    counts = {}
+    for item in connections:
+        counts[item["state"]] = counts.get(item["state"], 0) + 1
+    return {
+        "generated_at": datetime.utcnow().isoformat() + "Z",
+        "connections": connections,
+        "counts": counts,
+        "all_operational": all(
+            item["state"] in ("connected", "configured")
+            for item in connections if item["configured"]),
+    }
+
+def get_connections_status():
+    """Human-readable rendering of the same live registry used by the UI."""
+    snapshot = get_connections_snapshot()
+    labels = {
+        "connected": "CONNECTED",
+        "configured": "CONFIGURED",
+        "action_required": "ACTION REQUIRED",
+        "unreachable": "UNREACHABLE",
+        "error": "ERROR",
+        "not_configured": "NOT CONFIGURED",
+    }
+    lines = [
+        "{}: {} - {}".format(item["name"], labels.get(item["state"], item["state"].upper()), item["detail"])
+        for item in snapshot["connections"]
+    ]
     return "\n".join(lines)
 
 def get_calendar_events(days_ahead=7):
@@ -7759,6 +8128,18 @@ def dashboard_live():
     if not verify_pin(request):
         return jsonify({"error": "Unauthorized"}), 401
     return jsonify(build_dashboard_snapshot())
+
+@app.route("/connections/status")
+def connections_status():
+    """Uncached source of truth for every configured external connection.
+
+    This intentionally stays separate from the 45-second dashboard metric
+    cache. A repaired credential or freshly redeployed bot must show up on the
+    next explicit health check, not remain hidden behind stale dashboard data.
+    """
+    if not verify_pin(request):
+        return jsonify({"error": "Unauthorized"}), 401
+    return jsonify(get_connections_snapshot())
 
 @app.route("/briefing")
 def briefing():
