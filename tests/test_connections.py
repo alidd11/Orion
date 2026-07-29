@@ -156,6 +156,19 @@ class ConnectionRegistryTests(unittest.TestCase):
         self.assertEqual(response.content_type, "audio/mpeg")
         self.assertEqual(response.headers["X-Voice-Source"], "edge")
 
+    def test_chat_keeps_the_primary_command_composer_accessible(self):
+        self.assertIn('aria-label="Message JARVIS"', webhook.CHAT_PAGE)
+        self.assertIn('role="log" aria-live="polite"', webhook.CHAT_PAGE)
+        self.assertIn('aria-label="Primary navigation"', webhook.CHAT_PAGE)
+
+    def test_chat_does_not_disable_mobile_zoom(self):
+        self.assertNotIn("user-scalable=no", webhook.CHAT_PAGE)
+
+    def test_chat_motion_avoids_unbounded_transitions(self):
+        self.assertNotIn("transition:all", webhook.CHAT_PAGE)
+        self.assertIn("--ease-out:cubic-bezier(.23,1,.32,1)", webhook.CHAT_PAGE)
+        self.assertIn("--ease-drawer:cubic-bezier(.32,.72,0,1)", webhook.CHAT_PAGE)
+
     def test_operations_inbox_normalizes_connection_and_approval_work(self):
         snapshot = {
             "connections": [
