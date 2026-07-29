@@ -327,6 +327,88 @@ class ConnectionRegistryTests(unittest.TestCase):
         self.assertEqual(state["activity"], [{"id": "activity-1"}])
         save.assert_called_once_with(state)
 
+    def test_memory_only_learns_durable_owner_statements(self):
+        memory = {"facts": []}
+        added = webhook.record_owner_memory(
+            "We decided to launch on Friday. Can you check Stripe?", memory
+        )
+        self.assertEqual(added, 1)
+        self.assertEqual(memory["facts"][0]["source"], "owner_statement")
+        self.assertEqual(memory["facts"][0]["confidence"], "high")
+        self.assertNotIn("Stripe", memory["facts"][0]["fact"])
+
+    def test_memory_does_not_store_questions_or_short_commands(self):
+        memory = {"facts": []}
+        added = webhook.record_owner_memory(
+            "Do we have eleven integrations? Check it.", memory
+        )
+        self.assertEqual(added, 0)
+        self.assertEqual(memory["facts"], [])
+
+    def test_memory_retrieval_prefers_query_relevant_facts(self):
+        memory = {
+            "session_count": 4,
+            "facts": [
+                {
+                    "fact": "We decided the Eclipse launch is Friday.",
+                    "score": 3,
+                    "ts": "2026-07-29T12:00:00",
+                    "source": "owner_statement",
+                },
+                {
+                    "fact": "DirectOrder uses blue buttons.",
+                    "score": 1,
+                    "ts": "2026-07-29T13:00:00",
+                    "source": "legacy",
+                },
+            ],
+        }
+        block = webhook.build_memory_block(memory, "When is the Eclipse launch?")
+        self.assertIn("Eclipse launch is Friday", block)
+        self.assertNotIn("blue buttons", block)
+
+    def test_owner_corrections_are_durable_constraints(self):
+        memory = {}
+        recorded = webhook.record_memory_correction(
+            memory,
+            "That's wrong, Calendar is connected now.",
+            "Calendar is disconnected.",
+        )
+        self.assertTrue(recorded)
+        block = webhook.build_memory_block(memory, "Is Calendar connected?")
+        self.assertIn("Calendar is connected now", block)
+
+    def test_reflection_does_not_save_to_the_wrong_company_row(self):
+        memory = {}
+        with patch.object(webhook, "save_memory") as save:
+            webhook.extract_session_reflection(
+                [{"agent": "orion", "text": "It is connected."}],
+                memory,
+                "Check Eclipse Discord.",
+            )
+        save.assert_not_called()
+        self.assertEqual(
+            memory["reflections"][0]["request"],
+            "Check Eclipse Discord.",
+        )
+
+    def test_structured_response_fields_survive_parsing(self):
+        turns = webhook.parse_turns(
+            '{"turns":[{"agent":"orion","title":"Connections healthy",'
+            '"text":"All eleven are connected.","confidence":"high",'
+            '"status":"done","evidence":["Live connection registry"]}]}'
+        )
+        self.assertEqual(turns[0]["title"], "Connections healthy")
+        self.assertEqual(turns[0]["status"], "done")
+        self.assertEqual(turns[0]["evidence"], ["Live connection registry"])
+
+    def test_workspace_surfaces_memory_automation_and_safe_response_rendering(self):
+        self.assertIn('id="empty-memory-title"', webhook.CHAT_PAGE)
+        self.assertIn('id="empty-automation-title"', webhook.CHAT_PAGE)
+        self.assertIn("lp-memory-grid", webhook.CHAT_PAGE)
+        self.assertIn("body.textContent = text", webhook.CHAT_PAGE)
+        self.assertNotIn("d.innerHTML = '<span class=\"tmeta\">'+label", webhook.CHAT_PAGE)
+
     def test_eclipse_discord_tool_is_blocked_from_directorder_context(self):
         tool = SimpleNamespace(name="discord_overview", input={})
         result, _ = webhook.handle_tool(

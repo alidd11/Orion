@@ -2197,12 +2197,75 @@ def get_automation_snapshot():
         item for item in state.get("work_items", [])
         if item.get("status") == "open"
     ]
+    scheduler = json.loads(json.dumps(state.get("scheduler", {})))
+    intervals = {
+        "monitor": globals().get("ORION_MONITOR_INTERVAL_MIN", 360),
+        "competitive_intel": globals().get("ORION_INTEL_INTERVAL_MIN", 1440),
+    }
+    for job_name, job in scheduler.items():
+        last_started = _parse_automation_time(job.get("last_started_at"))
+        interval = intervals.get(job_name)
+        if last_started and interval and interval > 0:
+            job["next_due_at"] = (
+                last_started + timedelta(minutes=interval)
+            ).isoformat()
+            remaining = (
+                last_started + timedelta(minutes=interval) - datetime.utcnow()
+            ).total_seconds()
+            job["due_in_minutes"] = max(0, int(remaining // 60))
     return {
         "status": "active" if ORION_HEARTBEAT not in ("off", "0", "false", "no") else "paused",
-        "scheduler": state.get("scheduler", {}),
+        "scheduler": scheduler,
         "activity": list(reversed(state.get("activity", [])[-20:])),
         "work_items": list(reversed(open_work[-20:])),
         "open_work_count": len(open_work),
+    }
+
+def get_memory_snapshot(company_memories=None):
+    """Owner-safe memory health and provenance summary for the workspace."""
+    memories = dict(company_memories or {})
+    for company_id in ("directorder", "eclipse", "desklabs"):
+        if company_id not in memories:
+            memories[company_id] = load_memory(
+                None if company_id == "directorder" else company_id
+            )
+    group_memory = load_memory("group")
+    all_rows = list(memories.items()) + [("group", group_memory)]
+    recent = []
+    total_facts = 0
+    correction_count = 0
+    updated_values = []
+    for company_id, memory in all_rows:
+        facts = memory.get("facts", [])
+        total_facts += len(facts)
+        correction_count += len(memory.get("corrections", []))
+        if memory.get("updated"):
+            updated_values.append(memory["updated"])
+        for fact in facts:
+            recent.append({
+                "company": company_id,
+                "fact": fact.get("fact", "")[:220],
+                "source": fact.get("source") or "legacy",
+                "confidence": fact.get("confidence") or "unknown",
+                "updated_at": fact.get("ts"),
+            })
+    recent.sort(key=lambda fact: fact.get("updated_at") or "", reverse=True)
+    try:
+        preferences = load_owner_profile()
+    except Exception:
+        preferences = []
+    try:
+        contexts = load_owner_context(include_done=False)
+    except Exception:
+        contexts = []
+    return {
+        "status": "learning",
+        "fact_count": total_facts,
+        "preference_count": len(preferences),
+        "active_context_count": len(contexts),
+        "correction_count": correction_count,
+        "last_updated": max(updated_values) if updated_values else None,
+        "recent": recent[:6],
     }
 
 AGENT_SIGNALS = {
@@ -2363,7 +2426,8 @@ def extract_facts(reply, mem, company=None):
         if len(kb) > 25:
             kb.sort(key=lambda f: f.get("ts",""), reverse=True)
             agent_kb[agent_id] = kb[:25]
-    if added: save_memory(mem)
+    # Persistence belongs to the caller so the correct company memory row is
+    # always selected. This legacy helper is intentionally side-effect free.
     extract_entities(reply, mem, company)
 
 # Known competitor names to track
@@ -2394,7 +2458,14 @@ def _fact_subject_key(fact_text):
     sig_words = [w for w in words if w not in stop][:4]
     return " ".join(sig_words)
 
-def upsert_fact(mem, fact_text, agent="board", score=None):
+def upsert_fact(
+    mem,
+    fact_text,
+    agent="board",
+    score=None,
+    source="explicit",
+    confidence="high",
+):
     """
     Store a fact with UPDATE semantics: if an existing fact shares the same rough
     subject, replace it rather than appending a duplicate/contradicting entry.
@@ -2423,8 +2494,78 @@ def upsert_fact(mem, fact_text, agent="board", score=None):
                 existing["ts"] = now
                 existing["score"] = max(score, existing.get("score",1))
                 existing["agent"] = agent
+                existing["source"] = source
+                existing["confidence"] = confidence
                 return
-    facts.append({"fact":fact_text[:300],"ts":now,"score":score,"agent":agent,"subject_key":key})
+    facts.append({
+        "fact": fact_text[:300],
+        "ts": now,
+        "score": score,
+        "agent": agent,
+        "subject_key": key,
+        "source": source,
+        "confidence": confidence,
+    })
+
+def record_owner_memory(user_text, mem):
+    """Capture only explicit owner-stated state, never JARVIS's own prose.
+
+    Automatic extraction used to read the assistant response, which allowed a
+    confident hallucination to become a durable fact and reinforce itself on
+    every later turn. This conservative path only accepts declarative owner
+    statements with a durable-state signal; questions and short commands are
+    deliberately ignored.
+    """
+    if not user_text:
+        return 0
+    durable_signals = (
+        "we decided", "we agreed", "we have", "we've got", "our target",
+        "our goal", "the plan is", "is now", "currently", "launch is",
+        "deadline is", "remember that",
+    )
+    added = 0
+    for sentence in re.split(r"(?<=[.!])\s+", str(user_text).strip()):
+        clean = sentence.strip()
+        lower = clean.lower()
+        if (
+            not clean
+            or "?" in clean
+            or len(clean) < 18
+            or len(clean) > 320
+            or not any(signal in lower for signal in durable_signals)
+        ):
+            continue
+        upsert_fact(
+            mem,
+            clean,
+            agent="owner",
+            source="owner_statement",
+            confidence="high",
+        )
+        added += 1
+        if added >= 3:
+            break
+    return added
+
+def record_memory_correction(mem, user_text, previous_answer=""):
+    """Persist corrections as first-class memory so the same mistake cannot loop."""
+    lower = str(user_text or "").lower()
+    if not any(signal in lower for signal in FAILURE_SIGNALS):
+        return False
+    corrections = mem.setdefault("corrections", [])
+    fingerprint = hashlib.sha256(
+        (str(user_text) + "|" + str(previous_answer)[:240]).encode()
+    ).hexdigest()[:16]
+    if any(item.get("id") == fingerprint for item in corrections[-20:]):
+        return False
+    corrections.append({
+        "id": fingerprint,
+        "owner_correction": str(user_text)[:320],
+        "answer_corrected": str(previous_answer)[:320],
+        "ts": datetime.utcnow().isoformat(),
+    })
+    mem["corrections"] = corrections[-30:]
+    return True
 
 KNOWN_ECLIPSE_RISK_TERMS = ["roblox policy", "roblox tos", "roblox api", "dmca", "takedown",
     "stolen asset", "asset theft", "chargeback", "robux"]
@@ -2640,7 +2781,7 @@ def detect_implicit_feedback(user_text, prev_turns, mem):
     mem["lessons"] = lessons[-80:]
     log_audit("implicit_feedback", agent=agent, content=rating)
 
-def extract_session_reflection(turns, mem):
+def extract_session_reflection(turns, mem, user_text=""):
     session_text = " ".join(t.get("text","") for t in turns if isinstance(t,dict))
     reflections  = mem.setdefault("reflections",[])
     agents_spoke = list(set(t.get("agent","") for t in turns if isinstance(t,dict) and t.get("agent")))
@@ -2648,43 +2789,107 @@ def extract_session_reflection(turns, mem):
         "ts":      datetime.utcnow().isoformat(),
         "session": mem.get("session_count",0),
         "agents":  agents_spoke,
-        "summary": session_text[:500],
+        "request": str(user_text)[:260],
+        "summary": session_text[:420],
     })
     mem["reflections"] = reflections[-20:]
-    save_memory(mem)
 
-def build_memory_block(mem):
+def _memory_query_words(text):
+    stop = {
+        "about", "after", "again", "also", "been", "being", "could", "from",
+        "have", "into", "just", "like", "more", "need", "that", "their",
+        "them", "then", "there", "these", "they", "this", "what", "when",
+        "where", "which", "with", "would", "your", "jarvis",
+    }
+    return {
+        word for word in re.findall(r"[a-z0-9]+", str(text).lower())
+        if len(word) > 3 and word not in stop
+    }
+
+def _memory_relevance(text, query_words):
+    words = _memory_query_words(text)
+    if not words or not query_words:
+        return 0
+    return len(words & query_words)
+
+def build_memory_block(mem, query_text=""):
+    """Build a compact, query-relevant memory view instead of a memory dump."""
     parts = []
     sc = mem.get("session_count",0)
     if sc>0: parts.append("Session #{} with the owner.".format(sc))
     if mem.get("facts"):
-        # Surface most of what is actually stored (up to the 40-fact storage
-        # cap), not just the last dozen - the previous 12-fact window meant
-        # facts that were still in storage silently stopped being visible to
-        # the model, which reads as "forgetting" even though nothing was
-        # deleted. Real deletion only ever happens via forget_fact.
+        query_words = _memory_query_words(query_text)
+        ranked = sorted(
+            mem["facts"],
+            key=lambda fact: (
+                _memory_relevance(fact.get("fact", ""), query_words),
+                fact.get("score", 1),
+                fact.get("ts", ""),
+            ),
+            reverse=True,
+        )
+        relevant = [
+            fact for fact in ranked
+            if _memory_relevance(fact.get("fact", ""), query_words) > 0
+        ][:12]
+        if len(relevant) < 6:
+            seen = {id(fact) for fact in relevant}
+            relevant.extend(
+                fact for fact in ranked
+                if id(fact) not in seen and fact.get("score", 1) >= 3
+            )
+        relevant = relevant[:12]
         fact_lines = []
-        for f in mem["facts"][-30:]:
+        for f in relevant:
             line = "- " + f["fact"]
-            if f.get("prev_fact"):
-                line += " (was: " + f["prev_fact"][:80] + ")"
+            provenance = f.get("source")
+            if provenance:
+                line += " [source: " + provenance.replace("_", " ") + "]"
             fact_lines.append(line)
-        parts.append("KEY DECISIONS AND FACTS (current state - superseded figures are noted in parentheses, use the current value):\n"+"\n".join(fact_lines))
+        if fact_lines:
+            parts.append(
+                "RELEVANT DURABLE MEMORY (current state; do not repeat it unless "
+                "it helps answer the owner's actual question):\n" +
+                "\n".join(fact_lines)
+            )
     agent_kb = mem.get("agent_knowledge",{})
     if agent_kb:
-        kb_lines = ["AGENT KNOWLEDGE BASES (what each agent has learned):"]
+        query_words = _memory_query_words(query_text)
+        candidates = []
         for aid, facts in agent_kb.items():
-            if facts:
-                kb_lines.append("  {}:".format(aid.upper()))
-                for f in facts[-10:]:
-                    kb_lines.append("    - "+f["fact"][:150])
-        if len(kb_lines)>1: parts.append("\n".join(kb_lines))
+            for fact in facts:
+                relevance = _memory_relevance(fact.get("fact", ""), query_words)
+                if relevance:
+                    candidates.append((relevance, fact.get("ts", ""), aid, fact))
+        candidates.sort(reverse=True, key=lambda item: (item[0], item[1]))
+        if candidates:
+            kb_lines = ["RELEVANT SPECIALIST KNOWLEDGE:"]
+            for _, _, aid, fact in candidates[:8]:
+                kb_lines.append("  {}: {}".format(aid.upper(), fact["fact"][:180]))
+            parts.append("\n".join(kb_lines))
     reflections = mem.get("reflections",[])
     if reflections:
-        ref_lines = ["RECENT SESSION SUMMARIES:"]
-        for r in reflections[-6:]:
-            ref_lines.append("  Session {}: {} spoke. {}".format(
-                r.get("session","?"), ", ".join(r.get("agents",[])), r.get("summary","")[:200]))
+        query_words = _memory_query_words(query_text)
+        relevant_reflections = sorted(
+            reflections,
+            key=lambda item: (
+                _memory_relevance(
+                    item.get("request", "") + " " + item.get("summary", ""),
+                    query_words,
+                ),
+                item.get("ts", ""),
+            ),
+            reverse=True,
+        )[:3]
+        ref_lines = ["RELEVANT RECENT EXCHANGES:"]
+        for reflection in relevant_reflections:
+            request_text = reflection.get("request") or "(earlier request)"
+            ref_lines.append(
+                "  Owner: {} | Outcome: {}".format(
+                    request_text[:150],
+                    reflection.get("summary", "")[:180],
+                )
+            )
         parts.append("\n".join(ref_lines))
 
     # Entity memory - tracked entities with their history. Company-agnostic:
@@ -2692,6 +2897,7 @@ def build_memory_block(mem):
     # seller/platform_risk entities. Whatever types exist, surface them properly.
     entities = mem.get("entities", {})
     if entities:
+        query_words = _memory_query_words(query_text)
         ENTITY_LABELS = {
             "restaurant": "RESTAURANTS THE BOARD IS TRACKING",
             "competitor": "COMPETITOR INTEL TRACKED",
@@ -2700,7 +2906,15 @@ def build_memory_block(mem):
         }
         ent_lines = []
         for etype, label in ENTITY_LABELS.items():
-            group = [e for e in entities.values() if e.get("type")==etype]
+            group = [
+                entity for entity in entities.values()
+                if entity.get("type") == etype and _memory_relevance(
+                    entity.get("name", "") + " " + " ".join(
+                        event.get("note", "") for event in entity.get("timeline", [])[-3:]
+                    ),
+                    query_words,
+                ) > 0
+            ]
             if not group: continue
             ent_lines.append(label + ":")
             for e in sorted(group, key=lambda x: x.get("last_seen",""), reverse=True)[:8]:
@@ -2713,8 +2927,8 @@ def build_memory_block(mem):
     # Lessons learned - the board's accumulated successes and failures
     lessons = mem.get("lessons", [])
     if lessons:
-        bad = [l for l in lessons if l.get("rating")=="bad"][-12:]
-        good = [l for l in lessons if l.get("rating")=="good"][-8:]
+        bad = [l for l in lessons if l.get("rating")=="bad"][-4:]
+        good = [l for l in lessons if l.get("rating")=="good"][-2:]
         ls = []
         if bad:
             ls.append("LESSONS - things the board got WRONG before (do not repeat these mistakes):")
@@ -2728,6 +2942,17 @@ def build_memory_block(mem):
                 ls.append("  {} did well: {}".format(who, l.get("note","")[:120]))
         if ls:
             parts.append("\n".join(ls))
+
+    corrections = mem.get("corrections", [])
+    if corrections:
+        correction_lines = [
+            "OWNER CORRECTIONS (hard constraints; do not repeat the corrected claim):"
+        ]
+        for correction in corrections[-5:]:
+            correction_lines.append(
+                "  - " + correction.get("owner_correction", "")[:220]
+            )
+        parts.append("\n".join(correction_lines))
 
     return "\n\n".join(parts)
 
@@ -2795,6 +3020,31 @@ Whatever the owner asks - a calendar check, a factual question, a personal quest
 Concrete example of what NOT to do: if the owner asks "how's my calendar looking" and it is empty, the entire correct answer is that it is clear (and what is on it, if anything). You do NOT then add that the emptiness might mean planning hasn't caught up, or suggest booking restaurant meetings, or bring up either business. That unprompted editorialising is exactly what the owner does not want. Just answer the calendar question.
 Do not volunteer business at all - not the payments question, not inactive restaurants, not "while we're at it", not even a soft "want me to flag anything?" at the end. Business comes up ONLY when the owner raises it themselves. The owner drives every topic. JARVIS answers precisely what is asked and is otherwise silent. Restraint is the default, always.
 
+"""
+
+RESPONSE_EXECUTION_CONTRACT = """
+EXECUTION AND RESPONSE CONTRACT - APPLY THIS TO THE OWNER'S CURRENT MESSAGE:
+- Lead with the outcome or direct answer. Do not narrate your process.
+- If the owner asked you to do something and an available tool can do it, call
+  the tool now. Never answer with "someone needs to" when you can inspect,
+  execute, queue, or verify it yourself.
+- Report external actions in the past tense only after the tool confirms them.
+  If an action is awaiting approval, say exactly that. If blocked, name the
+  exact missing credential, permission, input, or system.
+- Separate verified facts from inference. A live tool result outranks memory;
+  memory outranks general assumptions. Never silently use a superseded fact.
+- For ordinary questions, keep the spoken text under roughly 120 words. For a
+  real briefing or strategic decision, stay under roughly 240 words unless the
+  owner explicitly asks for detail.
+
+For each turn, extend the existing JSON object with these optional UI fields:
+{"agent":"orion","title":"Short outcome","text":"Natural spoken answer",
+ "confidence":"high","status":"answer","evidence":["Live source or exact basis"]}
+status must be one of: answer, done, needs_approval, blocked, monitoring.
+title is 2-6 words and should state the outcome, not repeat JARVIS.
+evidence contains at most three short, factual items and must be empty for
+social replies or unsupported opinions. The text remains natural speech and
+must make complete sense when read aloud without the UI fields.
 """
 AGENT_FULL_PROFILES = {
     "atlas": """ATLAS - Head of Restaurant Partnerships
@@ -3971,6 +4221,14 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
 .lp-activity-time{flex-shrink:0;color:var(--faint);font:500 8px/1 'DM Mono',monospace}
 .lp-activity-body{margin-top:5px;color:var(--muted);font-size:11px;line-height:1.48}
 .lp-activity-state{margin-top:7px;color:#6e8292;font:500 8px/1.3 'DM Mono',monospace;letter-spacing:.07em;text-transform:uppercase}
+.lp-memory-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+.lp-memory-stat{padding:13px 12px}
+.lp-memory-stat+.lp-memory-stat{border-left:1px solid var(--line)}
+.lp-memory-stat b{display:block;color:#e7f1f6;font:500 18px/1 'DM Mono',monospace}
+.lp-memory-stat span{display:block;margin-top:7px;color:var(--faint);font:500 8px/1.2 'DM Mono',monospace;letter-spacing:.08em;text-transform:uppercase}
+.lp-memory-fact{padding:11px 13px;border-top:1px solid var(--line)}
+.lp-memory-source{color:var(--cyan);font:500 8px/1 'DM Mono',monospace;letter-spacing:.08em;text-transform:uppercase}
+.lp-memory-text{margin-top:5px;color:#9eafbd;font-size:11px;line-height:1.45}
 .lp-dot{width:8px;height:8px;border-radius:50%;flex-shrink:0;display:inline-block;margin-right:7px}
 .lp-row{display:grid;grid-template-columns:10px minmax(130px,1fr) auto;align-items:center;gap:8px;font-size:13px;color:rgba(235,235,245,0.60);padding:10px 14px}
 .lp-row+.lp-row{position:relative}
@@ -4452,12 +4710,38 @@ button:focus-visible,input:focus-visible{
   box-shadow:inset 0 1px rgba(255,255,255,.04),0 18px 50px rgba(0,0,0,.2);
   color:var(--cyan);font:500 14px/1 'DM Mono',monospace;letter-spacing:.08em
 }
-#command-empty strong{
+#command-empty > strong{
   color:#dce8f0;font-size:17px;line-height:1.2;letter-spacing:-.02em;font-weight:600
 }
-#command-empty span{
+#command-empty > span{
   max-width:320px;margin-top:7px;color:var(--muted);font-size:11px;line-height:1.55
 }
+.command-signal-grid{
+  width:min(520px,100%);display:grid;grid-template-columns:1fr 1fr;gap:9px;
+  margin-bottom:28px;pointer-events:auto
+}
+.command-signal{
+  min-width:0;padding:13px 14px;text-align:left;border:1px solid rgba(160,193,222,.11);
+  border-radius:14px;background:linear-gradient(145deg,rgba(10,20,30,.92),rgba(7,14,22,.78));
+  box-shadow:inset 0 1px rgba(255,255,255,.025),0 16px 42px rgba(0,0,0,.14);
+  color:inherit;cursor:pointer
+}
+.command-signal-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.command-signal-label{color:var(--faint);font:500 8px/1 'DM Mono',monospace;letter-spacing:.12em;text-transform:uppercase}
+.command-signal-state{color:var(--cyan);font:500 8px/1 'DM Mono',monospace;text-transform:uppercase}
+.command-signal strong{display:block;margin-top:10px;color:#dfeaf1;font-size:14px;line-height:1.25;font-weight:600}
+.command-signal small{display:block;margin-top:5px;color:var(--muted);font-size:10px;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tmsg-head{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.tmsg-title{min-width:0;color:#edf5f8;font-size:13px;font-weight:650;letter-spacing:-.015em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tmsg-badge{margin-left:auto;flex-shrink:0;border:1px solid rgba(117,229,213,.15);border-radius:999px;padding:4px 7px;color:#85a099;font:500 7px/1 'DM Mono',monospace;letter-spacing:.08em;text-transform:uppercase}
+.tmsg-badge.done{color:var(--cyan);background:rgba(117,229,213,.055)}
+.tmsg-badge.blocked{color:#ff8ca0;border-color:rgba(255,107,138,.2);background:rgba(255,107,138,.055)}
+.tmsg-badge.needs_approval{color:var(--amber);border-color:rgba(242,200,121,.2);background:rgba(242,200,121,.055)}
+.tmsg-text{color:#dce8ef}
+.tmsg-evidence{display:grid;gap:5px;margin-top:11px;padding-top:10px;border-top:1px solid rgba(160,193,222,.08)}
+.tmsg-evidence-item{display:flex;gap:7px;color:#8093a2;font-size:10px;line-height:1.4}
+.tmsg-evidence-item::before{content:"";width:5px;height:5px;margin-top:5px;border-radius:50%;background:var(--cyan);box-shadow:0 0 8px rgba(117,229,213,.3);flex-shrink:0}
+.tmsg-grounding{margin-top:9px;color:#617584;font:500 7px/1.35 'DM Mono',monospace;letter-spacing:.08em;text-transform:uppercase}
 .lp-empty{color:var(--muted);line-height:1.55;padding:34px 10px}
 #transcript{position:relative;z-index:1}
 .mobile-tab{cursor:pointer}
@@ -4500,9 +4784,13 @@ button:focus-visible,input:focus-visible{
 
 @media (max-width:900px){
   #command-empty{padding-bottom:34px}
+  .command-signal-grid{width:100%;margin-bottom:24px;gap:7px}
+  .command-signal{padding:12px;border-radius:13px}
+  .command-signal strong{font-size:12px}
+  .command-signal small{font-size:9px}
   .command-empty-mark{width:40px;height:40px;border-radius:13px;margin-bottom:12px}
-  #command-empty strong{font-size:15px}
-  #command-empty span{max-width:260px;font-size:10px}
+  #command-empty > strong{font-size:15px}
+  #command-empty > span{max-width:260px;font-size:10px}
   #mobile-tabs{
     background:rgba(7,13,20,.96);
     -webkit-backdrop-filter:blur(22px) saturate(145%);
@@ -4511,6 +4799,14 @@ button:focus-visible,input:focus-visible{
   }
   .mobile-tab{transition-duration:120ms}
   #ap-handle::after,#lp-handle::after{display:none}
+}
+
+@media (max-width:520px){
+  .lp-row.metric{grid-template-columns:1fr;gap:4px;align-items:start}
+  .lp-row.metric .lp-label,.lp-row.metric .lp-val{
+    text-align:left;white-space:normal;overflow:visible;text-overflow:clip
+  }
+  .lp-row.metric .lp-val{font-size:11px}
 }
 
 @media (hover:hover) and (pointer:fine){
@@ -4635,6 +4931,18 @@ button:focus-visible,input:focus-visible{
 </div>
 <div id="transcript-wrap">
   <div id="command-empty">
+    <div class="command-signal-grid" aria-label="JARVIS operating state">
+      <button class="command-signal" type="button" data-open-live>
+        <span class="command-signal-top"><span class="command-signal-label">Autonomy</span><span class="command-signal-state" id="empty-automation-state">checking</span></span>
+        <strong id="empty-automation-title">Loading routines</strong>
+        <small id="empty-automation-detail">Checking the operating schedule…</small>
+      </button>
+      <button class="command-signal" type="button" data-prompt="What do you remember about our current priorities?">
+        <span class="command-signal-top"><span class="command-signal-label">Memory</span><span class="command-signal-state">private</span></span>
+        <strong id="empty-memory-title">Loading memory</strong>
+        <small id="empty-memory-detail">Checking facts and active context…</small>
+      </button>
+    </div>
     <div class="command-empty-mark">J</div>
     <strong>Ready for a directive</strong>
     <span>Type or speak to brief the group, inspect operations or move work forward.</span>
@@ -5000,6 +5308,11 @@ function agentName(id) {
 var agentContributions = {};
 
 function isJarvisVoice(id) { return !id || id==='orion' || id==='jarvis'; }
+function uiEsc(value) {
+  return String(value == null ? '' : value).replace(/[&<>"']/g, function(ch){
+    return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch];
+  });
+}
 
 function pushAgentTurn(agentId, text) {
   if(isJarvisVoice(agentId)) return false;  // JARVIS stays in the orb view
@@ -5026,7 +5339,7 @@ function renderAgentPanel() {
   bizOrder.forEach(function(biz){
     var accent = BIZ_ACCENT[biz] || '#4d8dff';
     html += '<div class="ap-biz"><div class="ap-head">' +
-            '<div class="ap-btitle" style="color:'+accent+'">'+biz+'</div>' +
+            '<div class="ap-btitle" style="color:'+accent+'">'+uiEsc(biz)+'</div>' +
             '<div class="ap-bsub">'+groups[biz].length+' active</div></div>' +
             '<div class="ap-card">';
     groups[biz].forEach(function(id){
@@ -5039,9 +5352,9 @@ function renderAgentPanel() {
               '<span class="ap-status" style="background:'+c+'"></span>' +
               '</div>' +
               '<div style="flex:1;min-width:0">' +
-              '<div class="ap-arow"><span class="ap-nm">'+agentName(id)+'</span>' +
-              '<span class="ap-rl">'+agentRole(id)+'</span></div>' +
-              '<div class="ap-wk">'+work+'</div></div></div>';
+              '<div class="ap-arow"><span class="ap-nm">'+uiEsc(agentName(id))+'</span>' +
+              '<span class="ap-rl">'+uiEsc(agentRole(id))+'</span></div>' +
+              '<div class="ap-wk">'+uiEsc(work)+'</div></div></div>';
     });
     html += '</div></div>';
   });
@@ -5090,6 +5403,15 @@ function renderLivePanel(data) {
       return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch];
     });
   }
+  function lpDue(minutes) {
+    var value = Number(minutes);
+    if (!isFinite(value)) return '';
+    if (value <= 0) return 'due now';
+    if (value < 60) return 'in '+value+'m';
+    var hours = Math.floor(value / 60);
+    var mins = value % 60;
+    return 'in '+hours+'h'+(mins ? ' '+mins+'m' : '');
+  }
 
   var connectionData = data.connection_status || {};
   var connections = connectionData.connections || [];
@@ -5123,10 +5445,27 @@ function renderLivePanel(data) {
     var when=job.last_completed_at || job.last_started_at;
     html += '<div class="lp-row metric"><span class="lp-label">'+label+'</span>' +
       '<span class="lp-val">'+lpEsc(job.status || 'scheduled') +
-      (when ? ' · '+lpRelTime(when) : '')+'</span></div>';
+      (typeof job.due_in_minutes !== 'undefined' ? ' · '+lpDue(job.due_in_minutes) : (when ? ' · '+lpRelTime(when) : '')) +
+      '</span></div>';
   });
   html += '<div class="lp-row metric"><span class="lp-label">Open autonomous work</span>' +
     '<span class="lp-val">'+Number(automation.open_work_count || 0)+'</span></div></div></div>';
+
+  var memory = data.memory || {};
+  var memoryRecent = memory.recent || [];
+  html += '<div class="ap-biz lp-memory"><div class="ap-head">' +
+    '<span class="ap-btitle">Memory</span><span class="ap-bsub">'+lpEsc(memory.status || 'learning')+'</span></div>' +
+    '<div class="ap-card"><div class="lp-memory-grid">' +
+    '<div class="lp-memory-stat"><b>'+Number(memory.fact_count || 0)+'</b><span>Facts</span></div>' +
+    '<div class="lp-memory-stat"><b>'+Number(memory.preference_count || 0)+'</b><span>Preferences</span></div>' +
+    '<div class="lp-memory-stat"><b>'+Number(memory.active_context_count || 0)+'</b><span>Active threads</span></div>' +
+    '</div>';
+  memoryRecent.slice(0,3).forEach(function(fact){
+    html += '<div class="lp-memory-fact"><div class="lp-memory-source">'+
+      lpEsc((fact.company || 'group')+' · '+String(fact.source || 'memory').replace(/_/g,' ')) +
+      '</div><div class="lp-memory-text">'+lpEsc(fact.fact)+'</div></div>';
+  });
+  html += '</div></div>';
 
   if (activity.length) {
     html += '<div class="ap-biz lp-activity"><div class="ap-head"><span class="ap-btitle">Recent activity</span>' +
@@ -5280,6 +5619,9 @@ function refreshDashboard() {
       var pendingCount = d.pending_count || 0;
       var autonomousWorkCount = (d.automation && d.automation.open_work_count) || 0;
       var queueCount = pendingCount + autonomousWorkCount;
+      var automationData = d.automation || {};
+      var monitorJob = (automationData.scheduler && automationData.scheduler.monitor) || {};
+      var memoryData = d.memory || {};
       var overviewLive = document.getElementById('overview-live');
       var overviewAttention = document.getElementById('overview-attention');
       var overviewQueue = document.getElementById('overview-queue');
@@ -5290,6 +5632,32 @@ function refreshDashboard() {
       if (overviewQueue) overviewQueue.textContent = queueCount;
       if (healthTitle) healthTitle.textContent = actionNeeded ? actionNeeded + ' connection item' + (actionNeeded === 1 ? '' : 's') + ' need attention' : 'All connected systems healthy';
       if (healthDetail) healthDetail.textContent = connectedCount + ' integrations live · checked just now';
+      var emptyAutomationState = document.getElementById('empty-automation-state');
+      var emptyAutomationTitle = document.getElementById('empty-automation-title');
+      var emptyAutomationDetail = document.getElementById('empty-automation-detail');
+      var emptyMemoryTitle = document.getElementById('empty-memory-title');
+      var emptyMemoryDetail = document.getElementById('empty-memory-detail');
+      if (emptyAutomationState) emptyAutomationState.textContent = automationData.status || 'unknown';
+      if (emptyAutomationTitle) {
+        emptyAutomationTitle.textContent = automationData.status === 'active' ?
+          'Monitoring is active' : 'Automation is paused';
+      }
+      if (emptyAutomationDetail) {
+        var dueMinutes = Number(monitorJob.due_in_minutes);
+        emptyAutomationDetail.textContent = isFinite(dueMinutes) ?
+          (dueMinutes <= 0 ? 'Operations sweep is due now' :
+           (dueMinutes < 60 ? 'Next operations sweep in '+dueMinutes+'m' :
+            'Next operations sweep in '+Math.floor(dueMinutes/60)+'h')) :
+          'Schedule is establishing a baseline';
+      }
+      if (emptyMemoryTitle) {
+        emptyMemoryTitle.textContent = Number(memoryData.fact_count || 0) + ' durable facts';
+      }
+      if (emptyMemoryDetail) {
+        emptyMemoryDetail.textContent =
+          Number(memoryData.preference_count || 0) + ' preferences · ' +
+          Number(memoryData.active_context_count || 0) + ' active threads';
+      }
       if (btn) btn.classList.toggle('has-alert', queueCount > 0 || actionNeeded > 0);
       var leftHud = document.getElementById('hud-left');
       var rightHud = document.getElementById('hud-right');
@@ -5367,7 +5735,7 @@ if (new URLSearchParams(window.location.search).get('panel') === 'live') {
     window.history.replaceState({}, '', window.location.pathname);
   }, 200);
 }
-document.querySelectorAll('.quick-action,.mobile-quick').forEach(function(button){
+document.querySelectorAll('.quick-action,.mobile-quick,.command-signal[data-prompt]').forEach(function(button){
   button.addEventListener('click', function(){
     var prompt = button.getAttribute('data-prompt');
     if (prompt) sendMsg(prompt);
@@ -6170,21 +6538,69 @@ function showTranscript() {
   if (emptyState) emptyState.hidden = true;
 }
 
-function addMsg(role, text, agent) {
+function addMsg(role, text, agent, responseMeta) {
   hasMessages = true; showTranscript();
   var d = document.createElement('div');
   d.className = 'tmsg '+role;
+  var meta = document.createElement('span');
+  meta.className = 'tmeta';
   if (role==='orion') {
     var names = namesForCompany();
     var info = names[agent] || {name: 'JARVIS', role: ''};
-    // Orion speaking for himself: just "Orion". A specialist: "Name · Role".
-    var label = (agent==='orion' || !agent) ? 'JARVIS' : (info.name + ' &middot; ' + info.role);
-    d.innerHTML = '<span class="tmeta">'+label+'</span>'+text;
+    meta.textContent = (agent==='orion' || !agent) ? 'JARVIS' : (info.name + ' · ' + info.role);
+    d.appendChild(meta);
+    var turnMeta = responseMeta || {};
+    if (turnMeta.title || (turnMeta.status && turnMeta.status !== 'answer')) {
+      var head = document.createElement('div');
+      head.className = 'tmsg-head';
+      if (turnMeta.title) {
+        var title = document.createElement('div');
+        title.className = 'tmsg-title';
+        title.textContent = turnMeta.title;
+        head.appendChild(title);
+      }
+      if (turnMeta.status && turnMeta.status !== 'answer') {
+        var badge = document.createElement('span');
+        badge.className = 'tmsg-badge '+turnMeta.status;
+        badge.textContent = String(turnMeta.status).replace(/_/g,' ');
+        head.appendChild(badge);
+      }
+      d.appendChild(head);
+    }
+    var body = document.createElement('div');
+    body.className = 'tmsg-text';
+    body.textContent = text;
+    d.appendChild(body);
+    var evidence = Array.isArray(turnMeta.evidence) ? turnMeta.evidence : [];
+    if (evidence.length) {
+      var evidenceWrap = document.createElement('div');
+      evidenceWrap.className = 'tmsg-evidence';
+      evidence.slice(0,3).forEach(function(item){
+        var evidenceItem = document.createElement('div');
+        evidenceItem.className = 'tmsg-evidence-item';
+        evidenceItem.textContent = item;
+        evidenceWrap.appendChild(evidenceItem);
+      });
+      d.appendChild(evidenceWrap);
+    }
+    var groundedBy = Array.isArray(turnMeta.groundedBy) ? turnMeta.groundedBy : [];
+    if (groundedBy.length) {
+      var grounding = document.createElement('div');
+      grounding.className = 'tmsg-grounding';
+      grounding.textContent = 'Verified via ' + groundedBy.map(function(tool){
+        return String(tool).replace(/_/g,' ');
+      }).join(' · ');
+      d.appendChild(grounding);
+    }
     if (agent) activeAgent = agent;
   } else if (role==='search') {
-    d.innerHTML = '<span class="tmeta">Searching</span>'+text;
+    meta.textContent = 'Searching';
+    d.appendChild(meta);
+    d.appendChild(document.createTextNode(text));
   } else {
-    d.innerHTML = '<span class="tmeta">You</span>'+text;
+    meta.textContent = 'You';
+    d.appendChild(meta);
+    d.appendChild(document.createTextNode(text));
   }
   transcriptEl.appendChild(d);
   setTimeout(function() {
@@ -6547,7 +6963,10 @@ function sendMsg(text){
     var anyAgent=false;
     turns.forEach(function(t){
       if(pushAgentTurn(t.agent, t.text)){ anyAgent=true; }
-      else { addMsg('orion',t.text,t.agent); }
+      else {
+        var responseMeta = Object.assign({}, t, {groundedBy:data.grounded_by || []});
+        addMsg('orion',t.text,t.agent,responseMeta);
+      }
     });
     // If the board actually contributed, slide the panel up automatically.
     if(anyAgent){ showAgentPanel(); }
@@ -7425,7 +7844,13 @@ def handle_tool(tu, mem, company=None, request_authority=AUTHORITY_UNTRUSTED):
     elif n=="remember_fact":
         f = tu.input.get("fact","")
         if f:
-            upsert_fact(mem, f, tu.input.get("agent","board"))
+            upsert_fact(
+                mem,
+                f,
+                tu.input.get("agent","board"),
+                source="explicit_tool",
+                confidence="high",
+            )
         return "Stored.", None
     elif n=="file_knowledge":
         agent = tu.input.get("agent","")
@@ -8273,11 +8698,27 @@ def _clean_turns(turns):
         text = t.get("text","").strip()
         if not text: continue
         text = _strip_markdown_for_voice(text)
-        result.append({
+        clean_turn = {
             "agent": agent,
             "text": text,
             "confidence": t.get("confidence","high"),
-        })
+        }
+        title = str(t.get("title") or "").strip()
+        if title:
+            clean_turn["title"] = title[:80]
+        status = str(t.get("status") or "answer").strip().lower()
+        if status not in {
+            "answer", "done", "needs_approval", "blocked", "monitoring",
+        }:
+            status = "answer"
+        clean_turn["status"] = status
+        evidence = t.get("evidence") or []
+        if isinstance(evidence, list):
+            clean_turn["evidence"] = [
+                str(item).strip()[:180] for item in evidence
+                if str(item).strip()
+            ][:3]
+        result.append(clean_turn)
     if not result:
         return [{"agent":"orion","text":"(empty response)","confidence":"low"}]
     return result
@@ -8419,7 +8860,10 @@ def chat_api():
     try:
         new_request_id()  # fresh trace id for this request
         data = request.get_json()
-        bh   = data.get("history",[])
+        # Work on a defensive copy. Model-only steering cues must never be
+        # written back into durable conversation history as if the owner said
+        # them; that contamination used to compound across sessions.
+        bh = json.loads(json.dumps(data.get("history", [])))
         # Classify WHO is speaking - the foundation of the owner->JARVIS->agents
         # chain of command. JARVIS treats these three sources very differently.
         request_authority = authority_context(request)
@@ -8458,7 +8902,7 @@ def chat_api():
         # Agents research their domains autonomously (every 3 sessions) - DirectOrder only for now
         run_proactive_research(mem, active_company)
 
-        mb   = build_memory_block(mem)
+        mb   = build_memory_block(mem, last_user_text_early)
         ec   = build_event_context()
         pi   = build_proactive_insights(mem)
         bb   = build_board_briefing(mem)
@@ -8564,9 +9008,11 @@ def chat_api():
         # in a long prompt let a wall of live data at the end override it, which
         # is exactly why "Hey Jarvis" was getting answered with a status dump.
         sysp += "\n\n" + FINAL_REMINDER_CLASSIFY_FIRST
+        sysp += "\n\n" + RESPONSE_EXECUTION_CONTRACT
         log_audit("conversation_start", meta={"session": mem.get("session_count",0), "ip": client_ip})
 
-        if bh and bh[-1].get("role")=="user":
+        model_history = json.loads(json.dumps(bh))
+        if model_history and model_history[-1].get("role")=="user":
             turn_n = sum(1 for m in bh if m.get("role")=="assistant")
             sc     = mem.get("session_count", 1)
             # Rotate cues so they don't become wallpaper - cycle through 6 variants
@@ -8592,11 +9038,11 @@ def chat_api():
             if get_open_decisions(mem) and turn_n % 4 == 0:
                 cue += "; open decisions from previous sessions exist"
             cue += "]"
-            bh[-1]["content"] += cue
+            model_history[-1]["content"] += cue
         # Intelligent history management:
         # Keep last 8 turns verbatim (most recent context),
         # summarise older turns into a single compressed message.
-        raw_history = bh if bh else mem.get("history", [])[-30:]
+        raw_history = model_history if model_history else mem.get("history", [])[-30:]
         if len(raw_history) > 12:
             older   = raw_history[:-8]
             recent  = raw_history[-8:]
@@ -8614,6 +9060,7 @@ def chat_api():
             msgs = raw_history
         sq     = None
         chart_payload = None
+        used_tools = []
 
         # Pick model based on question difficulty - Opus for strategy, Sonnet for the rest
         last_user_text = ""
@@ -8640,6 +9087,7 @@ def chat_api():
             try:
                 prev_turns_parsed = parse_turns(prev_assistant) if isinstance(prev_assistant,str) else []
                 detect_implicit_feedback(last_user_text, prev_turns_parsed, mem)
+                record_memory_correction(mem, last_user_text, prev_assistant)
             except: pass
         chosen_model = pick_model(last_user_text, turn_count)
         log_audit("model_choice", content=chosen_model, meta={"q": last_user_text[:80]})
@@ -8677,6 +9125,8 @@ def chat_api():
             tool_results=[]
             for tu in tool_uses:
                 result, sq2 = handle_tool(tu, mem, active_company, request_authority)
+                if tu.name not in used_tools:
+                    used_tools.append(tu.name)
                 if sq2:
                     # sq2 is either a plain search-query string (search_web) or
                     # a ("chart", {...}) tuple (show_chart) - route accordingly
@@ -8705,9 +9155,15 @@ def chat_api():
 
         full=" ".join(t["text"] for t in turns)
         msgs.append({"role":"assistant","content":full})
-        mem["history"]=[m for m in msgs if isinstance(m.get("content"),str)]
-        extract_facts(full,mem,active_company)
-        extract_session_reflection(turns,mem)
+        clean_history = [
+            message for message in bh
+            if isinstance(message.get("content"), str)
+        ]
+        clean_history.append({"role": "assistant", "content": full})
+        mem["history"] = clean_history[-40:]
+        record_owner_memory(last_user_text, mem)
+        extract_entities(last_user_text, mem, active_company)
+        extract_session_reflection(turns, mem, last_user_text)
 
         # Log each agent turn to audit trail + track decisions
         for turn in turns:
@@ -8728,11 +9184,17 @@ def chat_api():
             if not _board_convened and turns:
                 _jarvis_said = " ".join(t.get("text","") for t in turns if t.get("agent") in ("orion","jarvis"))
                 if _jarvis_said:
-                    learn_from_exchange(last_user_text_early, _jarvis_said)
+                    threading.Thread(
+                        target=learn_from_exchange,
+                        args=(last_user_text_early, _jarvis_said),
+                        name="orion-preference-learning",
+                        daemon=True,
+                    ).start()
         except Exception:
             pass
 
         return jsonify({"turns":turns,"searched":sq,"chart":chart_payload,
+                        "grounded_by":used_tools,
                         "company":active_company,
                         "company_name":(get_company(active_company)["name"] if active_company!="group" else "Orion Group"),
                         "company_switched":company_switched})
@@ -9276,6 +9738,7 @@ def build_dashboard_snapshot():
         return _DASHBOARD_CACHE["data"]
 
     companies = {}
+    company_memories = {}
     for cid, comp in COMPANIES.items():
         entry = {"name": comp["name"]}
 
@@ -9308,6 +9771,7 @@ def build_dashboard_snapshot():
         mem_row = None if cid == "directorder" else cid
         try:
             mem = load_memory(mem_row)
+            company_memories[cid] = mem
             last_monitor = mem.get("last_monitor") or {}
             entry["last_monitor"] = last_monitor.get("ts")
             intel = mem.get("last_competitive_intel") or {}
@@ -9335,6 +9799,7 @@ def build_dashboard_snapshot():
         "generated_at": datetime.utcnow().isoformat(),
         "companies": companies,
         "automation": get_automation_snapshot(),
+        "memory": get_memory_snapshot(company_memories),
         "pending_approvals": pending[:10],
         "pending_count": len(pending),
     }
@@ -9377,6 +9842,13 @@ def automation_status():
     if authority_context(request) != AUTHORITY_OWNER:
         return jsonify({"error": "owner authority required"}), 401
     return jsonify(get_automation_snapshot())
+
+@app.route("/memory/status")
+def memory_status():
+    """Explain what JARVIS remembers without exposing database internals."""
+    if authority_context(request) != AUTHORITY_OWNER:
+        return jsonify({"error": "owner authority required"}), 401
+    return jsonify(get_memory_snapshot())
 
 @app.route("/automation/work/<item_id>/resolve", methods=["POST"])
 def automation_work_resolve(item_id):
