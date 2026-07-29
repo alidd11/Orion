@@ -341,7 +341,17 @@ def _bot_health_probe(base_url):
         return "the service is reachable but /health did not return valid JSON - possibly a proxy or wrong service"
     if data.get("ready") is False:
         return "the service is reachable and healthy, but the Discord client itself is not ready - check DISCORD_BOT_TOKEN/GUILD_ID on that service"
-    return "the service is reachable and healthy - this specific API route is likely missing on the deployed build (check it's running the latest code)"
+    version = str(data.get("version") or "unknown")
+    routes = data.get("routes") or {}
+    if routes.get("overview") is True:
+        return ("health reports overview is present on bot version " + version +
+                ", but /api/overview returned 404 - DISCORD_ADMIN_URL is likely routed through the wrong "
+                "domain/path or proxy rather than directly to this bot service")
+    if data.get("service") == "eclipse-admin-bot":
+        return ("the bot is healthy but this route is absent from deployed version " + version +
+                " - Railway is running an old build; redeploy the current eclipse_bot main branch")
+    return ("the service is reachable, but /health does not identify the current eclipse-admin-bot build "
+            "(version " + version + ") - DISCORD_ADMIN_URL may target the wrong Railway service")
 
 def _desklabs_call(base_url, secret, not_configured_error, path, payload=None):
     """
