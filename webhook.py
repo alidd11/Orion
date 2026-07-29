@@ -5992,6 +5992,53 @@ def _probe_github(company_id, comp):
     return _connection(name, "engineering", mapped, ci.get("text", "No status returned."),
                        True, mapped == "connected")
 
+def _probe_platform(comp):
+    """Verify a platform bridge with the same signed ping used by real calls.
+
+    A URL and secret merely being present is not evidence of a working
+    connection.  Conversely, DirectOrder historically stored its shared
+    secret as ORION_HMAC_SECRET, so use the same backwards-compatible fallback
+    as send_to_lovable instead of incorrectly reporting it as unwired.
+    """
+    inbound_url = comp.get("inbound_url") or (LOVABLE_INBOUND_URL if comp["id"] == DEFAULT_COMPANY else "")
+    secret = comp.get("webhook_secret") or ORION_WEBHOOK_SECRET or HMAC_SECRET
+    name = comp["name"] + " platform"
+    if not inbound_url or not secret:
+        missing = []
+        if not inbound_url:
+            missing.append("inbound URL")
+        if not secret:
+            missing.append("webhook secret")
+        return _connection(name, "platform", "not_configured",
+                           "Missing " + " and ".join(missing) + ".",
+                           bool(inbound_url or secret), False)
+    try:
+        raw_body = json.dumps({"type": "ping"}, separators=(",", ":"))
+        ts = str(int(time.time()))
+        sig = hmac.new(secret.encode(), (ts + "." + raw_body).encode(), hashlib.sha256).hexdigest()
+        r = requests.post(
+            inbound_url,
+            data=raw_body,
+            headers={
+                "Content-Type": "application/json",
+                "X-Orion-Signature": "t=" + ts + ",v1=" + sig,
+            },
+            timeout=10,
+        )
+        if r.ok:
+            return _connection(name, "platform", "connected",
+                               "Signed command bridge authenticated and responded to ping.",
+                               True, True)
+        if r.status_code == 401:
+            detail = "Bridge is reachable, but rejected the signature; the shared secrets do not match."
+        else:
+            detail = "Bridge returned HTTP {} during signed ping.".format(r.status_code)
+        return _connection(name, "platform", "error", detail, True, True)
+    except Exception as e:
+        return _connection(name, "platform", "unreachable",
+                           "Configured, but the bridge could not be reached: " + str(e)[:140],
+                           True, True)
+
 def get_connections_snapshot():
     """Perform one uncached, structured health sweep across every integration."""
     probes = [
@@ -6007,6 +6054,11 @@ def get_connections_snapshot():
     ]
     for cid, comp in COMPANIES.items():
         probes.append(lambda cid=cid, comp=comp: _probe_github(cid, comp))
+        # DeskLabs is the product family represented by the two signed bot
+        # bridges above, not a third generic web platform.  Listing an empty
+        # "DeskLabs platform" invented a permanent false setup task.
+        if cid != "desklabs":
+            probes.append(lambda comp=comp: _probe_platform(comp))
 
     # Health checks are independent network calls. Running them concurrently
     # keeps one dead service from making the entire dashboard wait through the
@@ -6021,20 +6073,6 @@ def get_connections_snapshot():
 
     with ThreadPoolExecutor(max_workers=min(10, len(probes))) as pool:
         connections = list(pool.map(run_probe, probes))
-
-    for cid, comp in COMPANIES.items():
-        configured = bool(comp.get("inbound_url") and comp.get("webhook_secret"))
-        missing = []
-        if not comp.get("inbound_url"):
-            missing.append("inbound URL")
-        if not comp.get("webhook_secret"):
-            missing.append("webhook secret")
-        connections.append(_connection(
-            comp["name"] + " platform", "platform",
-            "configured" if configured else "not_configured",
-            ("Outbound platform credentials are present; health is verified on the next signed request."
-             if configured else "Missing " + " and ".join(missing) + "."),
-            configured, False))
 
     counts = {}
     for item in connections:

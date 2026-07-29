@@ -36,8 +36,8 @@ class ConnectionRegistryTests(unittest.TestCase):
         names = [item["name"] for item in snapshot["connections"]]
         self.assertIn("DirectOrder platform", names)
         self.assertIn("EclipseRBLX platform", names)
-        self.assertIn("DeskLabs platform", names)
-        self.assertGreaterEqual(len(snapshot["connections"]), 12)
+        self.assertNotIn("DeskLabs platform", names)
+        self.assertGreaterEqual(len(snapshot["connections"]), 11)
 
     def test_text_status_uses_structured_registry(self):
         snapshot = {
