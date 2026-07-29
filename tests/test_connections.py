@@ -1,5 +1,6 @@
 import os
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 os.environ.setdefault("ORION_HEARTBEAT", "off")
@@ -96,6 +97,35 @@ class ConnectionRegistryTests(unittest.TestCase):
         self.assertEqual(kinds, {"connection", "approval"})
         self.assertEqual(inbox["counts"]["approval"], 1)
         self.assertEqual(inbox["counts"]["attention"], 1)
+
+    def test_eclipse_discord_tool_is_blocked_from_directorder_context(self):
+        tool = SimpleNamespace(name="discord_overview", input={})
+        result, _ = webhook.handle_tool(
+            tool, {}, company="directorder",
+            request_authority=webhook.AUTHORITY_OWNER,
+        )
+        self.assertIn("isolated", result)
+        self.assertIn("EclipseRBLX", result)
+
+    def test_discord_post_rejects_directorder_content_before_external_call(self):
+        payload = {
+            "company": "eclipse",
+            "channelId": "123",
+            "content": "DirectOrder restaurant update",
+        }
+        with patch.object(webhook, "_execute_registered_action") as execute:
+            result = webhook.execute_action(
+                "discord.post", payload, webhook.AUTHORITY_OWNER, caller="test"
+            )
+        self.assertFalse(result["ok"])
+        self.assertIn("DirectOrder-specific", result["reason"])
+        execute.assert_not_called()
+
+    def test_discord_wording_routes_to_eclipse(self):
+        company, _ = webhook.resolve_company(
+            "Send this to the Discord channel", "directorder"
+        )
+        self.assertEqual(company, "eclipse")
 
 
 if __name__ == "__main__":

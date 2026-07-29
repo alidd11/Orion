@@ -850,7 +850,11 @@ def _execute_registered_action(action, payload):
             # dispatcher (see send_to_platform in handle_tool).
             return send_to_lovable(payload.get("command", {}), payload.get("company"))
         if action == "discord.post":
-            return _post_discord_message(payload.get("channelId", ""), payload.get("content", ""))
+            return _post_discord_message(
+                payload.get("channelId", ""),
+                payload.get("content", ""),
+                payload.get("company", ""),
+            )
         if action == "code.dispatch_agent":
             return dispatch_coding_agent(payload.get("company"), payload.get("title",""),
                                           payload.get("description",""), payload.get("agent","claude"))
@@ -964,6 +968,26 @@ def execute_action(action_name, payload, authority_level, caller="unknown"):
         log_audit("execution_denied", content=action_name,
                   meta={**fingerprint, "reason": gate["reason"]})
         return {"ok": False, "result": None, "reason": gate["reason"]}
+    # Cross-business data boundary. The connected Discord is EclipseRBLX's
+    # operational workspace, never a generic group announcement channel.
+    if action_name == "discord.post":
+        if payload.get("company") != "eclipse":
+            reason = "Eclipse Discord actions require company='eclipse'."
+            log_audit("execution_denied", content=action_name,
+                      meta={**fingerprint, "reason": reason})
+            return {"ok": False, "result": None, "reason": reason}
+        message = str(payload.get("content", "")).lower()
+        forbidden = (
+            "directorder", "direct order", "restaurant", "deliveroo",
+            "uber eats", "food ordering", "directorder.uk",
+        )
+        leaked = next((term for term in forbidden if term in message), None)
+        if leaked:
+            reason = ("Eclipse Discord post blocked because it contains "
+                      "DirectOrder-specific context: " + leaked)
+            log_audit("execution_denied", content=action_name,
+                      meta={**fingerprint, "reason": reason})
+            return {"ok": False, "result": None, "reason": reason}
     # Idempotency guard: if this exact action+payload ran within the TTL window,
     # return the prior result instead of firing it again. Prevents double
     # calendar events, double refunds, double pushes from retries or double-taps.
@@ -1532,7 +1556,7 @@ def delete_push_subscription(endpoint):
     except Exception as e:
         logger.warning("Push subscription delete error: %s", e)
 
-def _post_discord_message(channel_id, content):
+def _post_discord_message(channel_id, content, company_id):
     """
     Posts a real message to the Eclipse Discord via the community bot's admin
     API's /api/post-message write endpoint (alidd11/eclipse_bot src/index.js),
@@ -1541,6 +1565,9 @@ def _post_discord_message(channel_id, content):
     posted.
     """
     _require_authorized_execution("_post_discord_message")
+    if company_id != "eclipse":
+        return ("Discord post refused: the connected Discord belongs exclusively to "
+                "EclipseRBLX and requires company='eclipse'.")
     if not channel_id or not content:
         return "Missing channel or message content."
     r = _discord_admin_call("/api/post-message", {"channelId": channel_id, "content": content})
@@ -2553,6 +2580,11 @@ Voice example: "The restaurant we onboarded in Hackney three weeks ago has not p
 BASE_SYSTEM_PROMPT = """
 You are JARVIS, the AI operating system for DirectOrder.uk.
 
+HARD BUSINESS BOUNDARY: The connected Discord server belongs to EclipseRBLX,
+not DirectOrder. Never read from it, post to it, quote DirectOrder information
+in it, or use it for DirectOrder operations. If the owner asks for that server,
+the conversation must switch to the EclipseRBLX board first.
+
 BUSINESS CONTEXT:
 DirectOrder is a London food ordering platform with a genuine differentiator: restaurants keep their own drivers, own the customer relationship, and keep their margins. Zero commission. Built in Lovable with Supabase. Products: customer app, driver app, POS, kitchen display, store dashboard, admin panel. Launch city: London. Pre-revenue but pipeline building fast.
 
@@ -2812,6 +2844,12 @@ If your text says "I'll flag that", "I'll let Amara know", "I've noted this for 
 You are NOT isolated. You can act on the platform. Never tell the owner you cannot communicate with Lovable or the platform - you can, through send_to_platform. Never guess financial figures."""
 
 ECLIPSE_SYSTEM_PROMPT = """You are the board of directors of EclipseRBLX (also called RoleplayHub) - a two-sided marketplace for Roblox assets. Think "eBay for Roblox": independent creators and stores list game assets (car models, buildings, furniture, vehicles, props) that buyers purchase and use inside their own Roblox experiences. You make money on the transactions between them.
+
+HARD DISCORD BOUNDARY: The connected eclipserblx.com Discord is an EclipseRBLX
+workspace only. Every read, reply, announcement, moderation decision, ticket
+and staff action there must be based solely on EclipseRBLX context and memory.
+Never mention, import or act on DirectOrder operations, restaurants, drivers,
+orders, finances or personnel in that Discord.
 
 THE BUSINESS:
 - Two-sided marketplace. SUPPLY = creators and stores who list assets. DEMAND = builders/developers who buy assets for their Roblox games. Both sides must grow together - too few sellers and buyers leave, too few buyers and sellers stop listing.
@@ -3288,6 +3326,11 @@ You are NOT isolated. You can act through get_competitive_intel, get_stripe_reve
 
 GROUP_SYSTEM_PROMPT = """
 You are JARVIS, the group chairman and CEO of a holding company. You sit ABOVE several businesses, each with its own board of directors. You are the single person the owner talks to at the group level - the chairman of the whole group.
+
+HARD BUSINESS BOUNDARY: The connected eclipserblx.com Discord belongs only to
+EclipseRBLX. Group and DirectOrder context must never be posted there. Any
+request to read or act in that server must first resolve to the EclipseRBLX
+company context and use only EclipseRBLX memory.
 
 THE GROUP TODAY:
 - DirectOrder - zero-commission food ordering in London. Pre-revenue, onboarding restaurants. Competes with Deliveroo and Uber Eats on commission.
@@ -6620,6 +6663,17 @@ def run_proactive_research(mem, company=None):
 
 def handle_tool(tu, mem, company=None, request_authority=AUTHORITY_UNTRUSTED):
     n = tu.name
+    eclipse_discord_tools = {
+        "get_discord_stats", "discord_overview", "discord_member",
+        "discord_recent_messages", "post_discord_message",
+    }
+    if n in eclipse_discord_tools and company != "eclipse":
+        return (
+            "Eclipse Discord is isolated from every other business. Switch this "
+            "conversation to EclipseRBLX before reading or acting on that server; "
+            "DirectOrder and DeskLabs context must never enter Eclipse Discord.",
+            None,
+        )
     if n=="search_web":
         q = tu.input.get("query","")
         return do_search(q), q
@@ -6715,7 +6769,7 @@ def handle_tool(tu, mem, company=None, request_authority=AUTHORITY_UNTRUSTED):
         content = tu.input.get("content","")
         if not channel_id or not content:
             return "Need both a channel and message content to post.", None
-        payload = {"channelId": channel_id, "content": content}
+        payload = {"channelId": channel_id, "content": content, "company": "eclipse"}
         # Same live-request-is-the-authorization logic as send_to_platform:
         # a genuinely owner-authenticated request executes immediately,
         # anyone else still gets queued for real owner approval.
@@ -7549,7 +7603,8 @@ def is_signoff(user_text, history):
 # ─────────────────────────────────────────────────────────────────────────────
 ECLIPSE_HINTS = ["eclipse","eclipserblx","roleplayhub","roblox","asset","marketplace",
                  "seller","creator","buyer","robux","listing","kojo","mei","viktor",
-                 "indie","reuben","tara","deshawn","helena","idris","bex"]
+                 "indie","reuben","tara","deshawn","helena","idris","bex",
+                 "eclipse discord","eclipserblx.com","discord channel","discord server"]
 DIRECTORDER_HINTS = ["directorder","direct order","restaurant","delivery","driver","diner",
                      "deliveroo","uber eats","food","order","marcus","priya","daniel","zara",
                      "james","sofia","ben","catherine","tariq","amara"]
