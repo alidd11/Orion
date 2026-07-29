@@ -169,6 +169,17 @@ class ConnectionRegistryTests(unittest.TestCase):
         self.assertIn("--ease-out:cubic-bezier(.23,1,.32,1)", webhook.CHAT_PAGE)
         self.assertIn("--ease-drawer:cubic-bezier(.32,.72,0,1)", webhook.CHAT_PAGE)
 
+    def test_chat_mobile_navigation_surface_extends_through_safe_area(self):
+        self.assertIn(
+            "--mobile-safe-bottom:max(env(safe-area-inset-bottom,0px),20px)",
+            webhook.CHAT_PAGE,
+        )
+        self.assertIn("#mobile-tabs::after", webhook.CHAT_PAGE)
+        self.assertIn(
+            "max(env(safe-area-inset-bottom,0px),80px)",
+            webhook.CHAT_PAGE,
+        )
+
     def test_operations_inbox_normalizes_connection_and_approval_work(self):
         snapshot = {
             "connections": [
