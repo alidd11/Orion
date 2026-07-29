@@ -190,6 +190,7 @@ GITHUB_APP_ID = os.environ.get("GITHUB_APP_ID", "")
 GITHUB_APP_INSTALLATION_ID = os.environ.get("GITHUB_APP_INSTALLATION_ID", "")
 GITHUB_APP_PRIVATE_KEY = os.environ.get("GITHUB_APP_PRIVATE_KEY", "").replace("\\n", "\n")
 _GITHUB_APP_TOKEN_CACHE = {"token": "", "expires_at": 0}
+_GITHUB_CI_CACHE = {}
 
 def _github_credentials_configured():
     return bool(GITHUB_TOKEN or (
@@ -492,6 +493,21 @@ def _github_api(path):
         if r.status_code == 404:
             return False, "not_found"
         if r.status_code in (401, 403):
+            try:
+                message = str((r.json() or {}).get("message", ""))[:160]
+            except Exception:
+                message = (r.text or "")[:160]
+            remaining = r.headers.get("X-RateLimit-Remaining", "")
+            reset_at = r.headers.get("X-RateLimit-Reset", "")
+            request_id = r.headers.get("X-GitHub-Request-Id", "")
+            logger.warning(
+                "GitHub API denied %s: HTTP %s message=%s remaining=%s reset=%s request_id=%s",
+                path[:180], r.status_code, message, remaining, reset_at, request_id,
+            )
+            if r.status_code == 403 and (
+                remaining == "0" or "rate limit" in message.lower() or r.headers.get("Retry-After")
+            ):
+                return False, "rate_limited"
             return False, "auth_error"
         if not r.ok:
             return False, "http_" + str(r.status_code)
@@ -587,7 +603,7 @@ def _relative_age(iso_ts):
     except Exception:
         return iso_ts
 
-def get_ci_status(company=None):
+def _get_ci_status_uncached(company=None):
     """
     Real, live engineering oversight: is the build actually green right now.
     Reads the latest commit on the repo's default branch and its combined
@@ -609,6 +625,9 @@ def get_ci_status(company=None):
 
     ok, repo_data = _github_api("/repos/" + repo)
     if not ok:
+        if repo_data == "rate_limited":
+            return {"state": "error", "sha": None,
+                    "text": "GitHub API rate limit reached for " + repo + "; JARVIS will retry automatically."}
         return {"state": "error", "sha": None, "text": "Could not reach GitHub for " + repo + " (" + str(repo_data) + ")."}
     branch = repo_data.get("default_branch", "main")
 
@@ -652,6 +671,24 @@ def get_ci_status(company=None):
             " \"" + msg + "\" by " + author + ", " + when +
             (". Checks: " + names if names else "") + ".")
     return {"state": state, "sha": sha, "text": text}
+
+def get_ci_status(company=None):
+    """Return CI health without multiplying GitHub calls for every open client.
+
+    A single uncached CI read can make four GitHub requests. The browser polls
+    both dashboard and connection status, so a short shared cache prevents
+    ordinary UI usage from exhausting the GitHub App installation quota.
+    Healthy results live for 45 seconds; errors retry after 10 seconds.
+    """
+    company_id = company or DEFAULT_COMPANY
+    now = time.time()
+    cached = _GITHUB_CI_CACHE.get(company_id)
+    if cached and now < cached["expires_at"]:
+        return cached["value"]
+    value = _get_ci_status_uncached(company)
+    ttl = 10 if value.get("state") == "error" else 45
+    _GITHUB_CI_CACHE[company_id] = {"value": value, "expires_at": now + ttl}
+    return value
 
 # Startup validation: warn loudly if a genuinely required key is missing, so a
 # misconfiguration surfaces immediately in the logs rather than as a confusing
@@ -4178,9 +4215,9 @@ body::before{
   <h1 class="workspace-title"><span id="day-greeting">Good evening.</span> <span>What needs moving?</span></h1>
   <p class="workspace-sub">One place to brief the group, review risk and direct the work.</p>
   <div class="overview-grid">
-    <div class="overview-card"><span>Systems</span><strong id="overview-live">—</strong><small>connected now</small></div>
-    <div class="overview-card attention"><span>Attention</span><strong id="overview-attention">—</strong><small>items to review</small></div>
-    <div class="overview-card"><span>Queue</span><strong id="overview-queue">—</strong><small>awaiting approval</small></div>
+    <div class="overview-card"><span>Systems</span><strong id="overview-live">...</strong><small>connected now</small></div>
+    <div class="overview-card attention"><span>Attention</span><strong id="overview-attention">...</strong><small>items to review</small></div>
+    <div class="overview-card"><span>Queue</span><strong id="overview-queue">...</strong><small>awaiting approval</small></div>
   </div>
 </section>
 

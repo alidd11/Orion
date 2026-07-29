@@ -9,6 +9,9 @@ import webhook
 
 
 class ConnectionRegistryTests(unittest.TestCase):
+    def tearDown(self):
+        webhook._GITHUB_CI_CACHE.clear()
+
     def test_github_app_credentials_count_as_configured(self):
         with patch.object(webhook, "GITHUB_TOKEN", ""), \
              patch.object(webhook, "GITHUB_APP_ID", "123"), \
@@ -29,6 +32,52 @@ class ConnectionRegistryTests(unittest.TestCase):
              patch.object(webhook, "GITHUB_APP_INSTALLATION_ID", ""), \
              patch.object(webhook, "GITHUB_APP_PRIVATE_KEY", ""):
             self.assertTrue(webhook._github_credentials_configured())
+
+    def test_github_api_distinguishes_rate_limit_from_auth_error(self):
+        response = SimpleNamespace(
+            status_code=403,
+            headers={
+                "X-RateLimit-Remaining": "0",
+                "X-RateLimit-Reset": "1785348000",
+                "X-GitHub-Request-Id": "request-id",
+            },
+            text='{"message":"API rate limit exceeded"}',
+            ok=False,
+            json=lambda: {"message": "API rate limit exceeded"},
+        )
+        with patch.object(webhook, "_github_auth_token", return_value="token"), \
+             patch.object(webhook.requests, "get", return_value=response):
+            self.assertEqual(
+                webhook._github_api("/repos/alidd11/directorder"),
+                (False, "rate_limited"),
+            )
+
+    def test_github_api_keeps_real_auth_failures_distinct(self):
+        response = SimpleNamespace(
+            status_code=401,
+            headers={
+                "X-RateLimit-Remaining": "4999",
+                "X-GitHub-Request-Id": "request-id",
+            },
+            text='{"message":"Bad credentials"}',
+            ok=False,
+            json=lambda: {"message": "Bad credentials"},
+        )
+        with patch.object(webhook, "_github_auth_token", return_value="token"), \
+             patch.object(webhook.requests, "get", return_value=response):
+            self.assertEqual(
+                webhook._github_api("/repos/alidd11/directorder"),
+                (False, "auth_error"),
+            )
+
+    def test_ci_status_cache_prevents_duplicate_github_probes(self):
+        expected = {"state": "success", "sha": "abc123", "text": "Build is green."}
+        with patch.object(
+            webhook, "_get_ci_status_uncached", return_value=expected
+        ) as probe:
+            self.assertEqual(webhook.get_ci_status("directorder"), expected)
+            self.assertEqual(webhook.get_ci_status("directorder"), expected)
+        probe.assert_called_once_with("directorder")
 
     def test_bot_overview_without_ok_flag_is_connected(self):
         payload = {"members": 42, "open_tickets": 3}
