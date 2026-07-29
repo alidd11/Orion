@@ -3369,7 +3369,29 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
 @keyframes blink{0%,100%{opacity:1}50%{opacity:.2}}
 #logo-text{font-size:12px;font-weight:300;letter-spacing:.3em;color:#fff;text-transform:uppercase}
 #logo-sub{font-size:7px;color:rgba(56,150,255,.5);letter-spacing:.14em;margin-top:2px;text-transform:uppercase}
-#header-right{text-align:right;flex-shrink:0;padding-left:10px}
+#header-right{text-align:right;flex-shrink:0;padding-left:10px;display:flex;align-items:center;gap:10px;flex-direction:row-reverse}
+#live-btn{pointer-events:auto;background:rgba(56,150,255,.06);border:1px solid rgba(56,150,255,.25);color:rgba(180,220,255,.75);font-size:8px;letter-spacing:.18em;padding:5px 9px;border-radius:8px;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation;transition:all .3s cubic-bezier(0.16,1,0.3,1)}
+#live-btn.has-alert{border-color:rgba(255,140,90,.5);color:rgba(255,180,140,.9)}
+#live-panel{position:fixed;left:0;right:0;bottom:0;height:78vh;z-index:13;background:rgba(28,28,30,0.72);-webkit-backdrop-filter:saturate(180%) blur(30px);backdrop-filter:saturate(180%) blur(30px);border-top-left-radius:20px;border-top-right-radius:20px;box-shadow:0 -0.5px 0 rgba(255,255,255,0.10);padding-bottom:env(safe-area-inset-bottom,0px);transform:translateY(101%);transition:transform .5s cubic-bezier(0.16,1,0.3,1);display:flex;flex-direction:column;pointer-events:none}
+#live-panel.up{pointer-events:auto;transform:translateY(0)}
+#lp-handle{width:100%;height:34px;flex-shrink:0;cursor:pointer;position:relative}
+#lp-handle::before{content:"";position:absolute;top:10px;left:50%;transform:translateX(-50%);width:36px;height:5px;border-radius:3px;background:rgba(235,235,245,0.30)}
+#lp-scroll{overflow-y:auto;padding:0 16px 20px;-webkit-overflow-scrolling:touch;font-family:-apple-system,BlinkMacSystemFont,system-ui,sans-serif}
+.lp-empty{text-align:center;font-size:13px;color:rgba(235,235,245,0.30);padding:30px 0}
+.lp-dot{width:8px;height:8px;border-radius:50%;flex-shrink:0;display:inline-block;margin-right:7px}
+.lp-row{display:flex;align-items:center;gap:6px;font-size:13px;color:rgba(235,235,245,0.60);padding:9px 14px}
+.lp-row+.lp-row{position:relative}
+.lp-row+.lp-row::before{content:"";position:absolute;top:0;left:14px;right:0;height:0.5px;background:rgba(84,84,88,0.34)}
+.lp-row .lp-label{color:rgba(235,235,245,0.30);min-width:64px;flex-shrink:0}
+.lp-row .lp-val{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lp-approval{background:rgba(255,140,90,.08);border:1px solid rgba(255,140,90,.2);border-radius:12px;padding:12px 14px;margin-bottom:10px}
+.lp-approval-title{font-size:13px;font-weight:600;color:#fff;margin-bottom:3px}
+.lp-approval-sub{font-size:12px;color:rgba(235,235,245,0.45);margin-bottom:10px}
+.lp-approval-btns{display:flex;gap:8px}
+.lp-btn{flex:1;border:none;border-radius:8px;padding:8px 0;font-size:11px;letter-spacing:.08em;text-transform:uppercase;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.lp-btn.approve{background:rgba(67,224,176,.18);color:#43E0B0}
+.lp-btn.reject{background:rgba(255,107,138,.14);color:#FF6B8A}
+.lp-btn:disabled{opacity:.4}
 #clock{font-size:10px;color:rgba(56,150,255,.55);letter-spacing:.08em}
 #state-txt{font-size:8px;letter-spacing:.2em;text-transform:uppercase;color:#3896FF;margin-top:3px;opacity:.6;transition:all .5s cubic-bezier(0.16,1,0.3,1)}
 #centre-label{position:fixed;bottom:160px;left:50%;transform:translateX(-50%);z-index:5;font-size:9px;letter-spacing:.3em;color:#0f2530;text-transform:uppercase;font-weight:300;pointer-events:none;white-space:nowrap;transition:opacity .6s cubic-bezier(0.16,1,0.3,1);display:none}
@@ -3467,9 +3489,16 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
     <div id="roster-row"></div>
   </div>
   <div id="header-right">
+    <button id="live-btn" aria-label="Live dashboard">LIVE</button>
     <div id="clock">--:--:--</div>
     <div id="state-txt">Standing by</div>
   </div>
+</div>
+
+<div id="live-panel">
+  <div id="lp-handle"></div>
+  <div id="ap-title">Live</div>
+  <div id="lp-scroll"></div>
 </div>
 
 <div id="centre-label">Tap the mic to talk</div>
@@ -3854,6 +3883,115 @@ function hideAgentPanel(){ document.getElementById('agent-panel').classList.remo
     if(panel.contains(e.target)) return;          // tap inside panel: ignore
     if(e.target.closest && e.target.closest('#orb-tap')) return; // orb tap: let mic handle it
     hideAgentPanel();
+  });
+})();
+
+// ── Live dashboard - real cross-business status in one panel ─────────────────
+// Pulls /dashboard/live (CI health, revenue, Discord movement, last monitor
+// sweep, live approval queue for all three companies) so the owner doesn't
+// have to tab to Stripe/GitHub/Discord separately to see what's going on.
+var CI_COLOR = {success:'#43E0B0', failure:'#FF6B8A', pending:'#FFB454', none:'#7a8590', error:'#7a8590'};
+function lpRelTime(iso){ return relTimeJS(iso) || 'never'; }
+
+function renderLivePanel(data) {
+  var scroll = document.getElementById('lp-scroll');
+  if (!scroll || !data) return;
+  var html = '';
+
+  var pending = data.pending_approvals || [];
+  if (pending.length) {
+    pending.forEach(function(p){
+      var title = p.title || p.action || 'Pending action';
+      var sub = (p.company ? p.company + ' &middot; ' : '') + (p.rationale || p.category || '');
+      html += '<div class="lp-approval">' +
+        '<div class="lp-approval-title">'+title+'</div>' +
+        '<div class="lp-approval-sub">'+sub+'</div>' +
+        '<div class="lp-approval-btns">' +
+        '<button class="lp-btn approve" data-id="'+p.id+'" data-act="approve">Approve</button>' +
+        '<button class="lp-btn reject" data-id="'+p.id+'" data-act="reject">Reject</button>' +
+        '</div></div>';
+    });
+  }
+
+  var companies = data.companies || {};
+  Object.keys(companies).forEach(function(cid){
+    var c = companies[cid];
+    html += '<div class="ap-biz"><div class="ap-head"><span class="ap-btitle">'+c.name+'</span></div><div class="ap-card">';
+
+    if (c.ci) {
+      var color = CI_COLOR[c.ci.state] || '#7a8590';
+      html += '<div class="lp-row"><span class="lp-dot" style="background:'+color+'"></span>' +
+        '<span class="lp-label">Build</span><span class="lp-val">'+(c.ci.text || c.ci.state)+'</span></div>';
+    }
+    if (typeof c.revenue !== 'undefined' && c.revenue) {
+      html += '<div class="lp-row"><span class="lp-label">Revenue</span><span class="lp-val">&pound;'+c.revenue.amount.toFixed(2)+' &middot; '+c.revenue.count+' payments today</span></div>';
+    }
+    if (typeof c.discord !== 'undefined' && c.discord) {
+      html += '<div class="lp-row"><span class="lp-label">Discord</span><span class="lp-val">'+c.discord.joins_24h+' joined, '+c.discord.leaves_24h+' left (24h)</span></div>';
+    }
+    if (c.last_monitor) {
+      html += '<div class="lp-row"><span class="lp-label">Checked</span><span class="lp-val">'+lpRelTime(c.last_monitor)+'</span></div>';
+    }
+    if (c.last_intel && c.last_intel.headline) {
+      html += '<div class="lp-row"><span class="lp-label">Intel</span><span class="lp-val">'+c.last_intel.headline+'</span></div>';
+    }
+    html += '</div></div>';
+  });
+
+  if (!pending.length && !Object.keys(companies).length) {
+    html = '<div class="lp-empty">Nothing to show yet.</div>';
+  }
+  scroll.innerHTML = html;
+
+  scroll.querySelectorAll('.lp-btn').forEach(function(btn){
+    btn.addEventListener('click', function(){
+      var id = btn.getAttribute('data-id'), act = btn.getAttribute('data-act');
+      var card = btn.closest('.lp-approval');
+      card.querySelectorAll('.lp-btn').forEach(function(b){ b.disabled = true; });
+      fetch(window.location.origin + '/approvals/' + act, {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({id:id})
+      }).then(function(){ refreshDashboard(); }).catch(function(){
+        card.querySelectorAll('.lp-btn').forEach(function(b){ b.disabled = false; });
+      });
+    });
+  });
+}
+
+var liveDashboardData = null;
+function refreshDashboard() {
+  fetch(window.location.origin + '/dashboard/live')
+    .then(function(r){ return r.ok ? r.json() : null; })
+    .then(function(d){
+      if (!d) return;
+      liveDashboardData = d;
+      var btn = document.getElementById('live-btn');
+      if (btn) btn.classList.toggle('has-alert', (d.pending_count || 0) > 0);
+      var panel = document.getElementById('live-panel');
+      if (panel && panel.classList.contains('up')) renderLivePanel(d);
+    })
+    .catch(function(){});
+}
+setInterval(refreshDashboard, 30000);
+refreshDashboard();
+
+function showLivePanel(){
+  document.getElementById('live-panel').classList.add('up');
+  if (liveDashboardData) renderLivePanel(liveDashboardData);
+  refreshDashboard();
+}
+function hideLivePanel(){ document.getElementById('live-panel').classList.remove('up'); }
+(function(){
+  var b = document.getElementById('live-btn');
+  if (b) b.addEventListener('click', function(e){ e.stopPropagation(); showLivePanel(); });
+  var h = document.getElementById('lp-handle');
+  if (h) h.addEventListener('click', hideLivePanel);
+  document.addEventListener('click', function(e){
+    var panel = document.getElementById('live-panel');
+    if (!panel || !panel.classList.contains('up')) return;
+    if (panel.contains(e.target)) return;
+    if (e.target.id === 'live-btn') return;
+    hideLivePanel();
   });
 })();
 
@@ -5225,25 +5363,35 @@ def stripe_req(path, params=None):
         return r.json()
     except Exception as e: return {"error":str(e)}
 
+def _stripe_sum_charges(since):
+    total=0; count=0; last=None; more=True
+    while more:
+        p={"limit":100,"created[gte]":since}
+        if last: p["starting_after"]=last
+        d=stripe_req("charges",p)
+        if "error" in d: return 0,0
+        charges=d.get("data",[])
+        for c in charges:
+            if c.get("status")=="succeeded" and not c.get("refunded"):
+                total+=c.get("amount",0); count+=1
+        more=d.get("has_more",False)
+        if charges: last=charges[-1]["id"]
+        else: break
+    return total,count
+
+def _stripe_today_structured():
+    """Machine-readable version of today's revenue for the dashboard - same
+    underlying Stripe query as get_stripe_revenue, just not pre-formatted
+    into a sentence."""
+    now = datetime.utcnow()
+    today = int(datetime(now.year,now.month,now.day).timestamp())
+    ta, tc = _stripe_sum_charges(today)
+    return {"amount": round(ta/100, 2), "count": tc}
+
 def get_stripe_revenue():
     now = datetime.utcnow()
     today = int(datetime(now.year,now.month,now.day).timestamp())
-    def sum_charges(since):
-        total=0; count=0; last=None; more=True
-        while more:
-            p={"limit":100,"created[gte]":since}
-            if last: p["starting_after"]=last
-            d=stripe_req("charges",p)
-            if "error" in d: return 0,0
-            charges=d.get("data",[])
-            for c in charges:
-                if c.get("status")=="succeeded" and not c.get("refunded"):
-                    total+=c.get("amount",0); count+=1
-            more=d.get("has_more",False)
-            if charges: last=charges[-1]["id"]
-            else: break
-        return total,count
-    ta,tc=sum_charges(today)
+    ta,tc=_stripe_sum_charges(today)
     return u"Today: £{:.2f} from {} payments.".format(ta/100,tc)
 
 def get_discord_stats(days=7):
@@ -7314,6 +7462,86 @@ def hud_stats():
     """Small, honest, cached live numbers for the orb screen's corner chips."""
     company = request.args.get("company") or None
     return jsonify(build_hud_stats(company))
+
+# Cached live-dashboard snapshot - one real cross-business status board so the
+# owner isn't tabbing to Stripe/GitHub/Discord separately. Same honesty rule
+# as everything else here: a field is null when its integration isn't
+# configured, never a guess.
+_DASHBOARD_CACHE = {"ts": 0, "data": None}
+_DASHBOARD_CACHE_TTL = 45
+
+def build_dashboard_snapshot():
+    now = time.time()
+    if _DASHBOARD_CACHE["data"] and (now - _DASHBOARD_CACHE["ts"]) < _DASHBOARD_CACHE_TTL:
+        return _DASHBOARD_CACHE["data"]
+
+    companies = {}
+    for cid, comp in COMPANIES.items():
+        entry = {"name": comp["name"]}
+
+        if comp.get("github_repo") and GITHUB_TOKEN:
+            try:
+                entry["ci"] = get_ci_status(cid)
+            except Exception as e:
+                entry["ci"] = {"state": "error", "sha": None, "text": str(e)[:120]}
+        else:
+            entry["ci"] = None
+
+        if cid in ("directorder", "desklabs"):
+            try:
+                entry["revenue"] = _stripe_today_structured() if STRIPE_SECRET_KEY else None
+            except Exception:
+                entry["revenue"] = None
+
+        if cid == "eclipse":
+            try:
+                events = query_discord_events(since_days=1) if (SUPABASE_URL and SUPABASE_KEY) else None
+                if events is not None:
+                    joins = sum(1 for e in events if e.get("event_type") == "member_join")
+                    leaves = sum(1 for e in events if e.get("event_type") == "member_leave")
+                    entry["discord"] = {"joins_24h": joins, "leaves_24h": leaves, "net_24h": joins - leaves}
+                else:
+                    entry["discord"] = None
+            except Exception:
+                entry["discord"] = None
+
+        mem_row = None if cid == "directorder" else cid
+        try:
+            mem = load_memory(mem_row)
+            last_monitor = mem.get("last_monitor") or {}
+            entry["last_monitor"] = last_monitor.get("ts")
+            intel = mem.get("last_competitive_intel") or {}
+            entry["last_intel"] = {"ts": intel.get("ts"), "headline": (intel.get("assessment") or "")[:160]} if intel.get("ts") else None
+        except Exception:
+            entry["last_monitor"] = None
+            entry["last_intel"] = None
+
+        companies[cid] = entry
+
+    try:
+        pending = list_pending_actions()
+    except Exception:
+        pending = []
+
+    data = {
+        "generated_at": datetime.utcnow().isoformat(),
+        "companies": companies,
+        "pending_approvals": pending[:10],
+        "pending_count": len(pending),
+    }
+    _DASHBOARD_CACHE["ts"] = now
+    _DASHBOARD_CACHE["data"] = data
+    return data
+
+@app.route("/dashboard/live")
+def dashboard_live():
+    """One real, honest cross-business status board: CI health, revenue,
+    Discord movement, last monitor sweep, and the live approval queue for
+    all three companies in a single response - powers the frontend Live
+    panel so the owner doesn't have to tab to Stripe/GitHub/Discord."""
+    if not verify_pin(request):
+        return jsonify({"error": "Unauthorized"}), 401
+    return jsonify(build_dashboard_snapshot())
 
 @app.route("/briefing")
 def briefing():
