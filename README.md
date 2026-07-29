@@ -94,6 +94,33 @@ exists per deployment.
 Without `GITHUB_TOKEN` or a repo set for a company, `get_ci_status` says so
 honestly rather than guessing, and the heartbeat simply skips that company.
 
+## Autonomous coding agents (Claude Code / Codex)
+The board can propose dispatching a REAL coding agent run against a
+business's own repo (`dispatch_coding_agent` tool → `code.dispatch_agent`
+action) instead of only filing a spec for the owner or Lovable
+(`propose_change`). Always queued for owner approval, no exceptions - real
+code landing in a real repo is hard to undo, so it's treated like money in
+the authority model, not like a live conversational platform write.
+
+Orion has no persistent sandbox or git checkout of its own, so it cannot
+run an agent directly - approving the proposal fires a `workflow_dispatch`
+event (`POST /repos/{repo}/actions/workflows/{workflow}/dispatches`) on the
+target repo's own GitHub Actions, passing `task_title` / `task_description`
+/ `agent` as inputs. That workflow is what actually runs Claude Code or
+Codex and is expected to open a pull request, never push to `main`
+directly - Orion cannot enforce that, it's a requirement on how the
+workflow itself is authored (each business repo needs its own).
+
+| Variable | Meaning |
+|---|---|
+| `GITHUB_TOKEN` | Same token as CI status, needs `actions:write` (or `repo`) scope to trigger a dispatch, not just `read` |
+| `CODING_AGENT_WORKFLOW_DIRECTORDER` / `_ECLIPSE` / `_DESKLABS` | Workflow file name in that business's repo (e.g. `dispatch-agent.yml`) |
+| `CODING_AGENT_WORKFLOW` | Fallback workflow file name used for any company without its own override |
+
+Without a token with dispatch rights or a workflow configured for that
+company, `dispatch_coding_agent` says so honestly - it never implies a run
+started when one didn't.
+
 ## Reminders storage
 Reminders persist in Supabase when configured (falling back to a local file
 otherwise). Create the table once:
