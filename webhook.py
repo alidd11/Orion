@@ -2922,6 +2922,7 @@ def _memory_relevance(text, query_words):
 def build_memory_block(mem, query_text=""):
     """Build a compact, query-relevant memory view instead of a memory dump."""
     parts = []
+    authoritative_sources = {"owner_statement", "explicit_tool"}
     sc = mem.get("session_count",0)
     if sc>0: parts.append("Session #{} with the owner.".format(sc))
     if mem.get("facts"):
@@ -2929,7 +2930,7 @@ def build_memory_block(mem, query_text=""):
         owner_truths = sorted(
             [
                 fact for fact in mem["facts"]
-                if fact.get("source") == "owner_statement"
+                if fact.get("source") in authoritative_sources
             ],
             key=lambda fact: (
                 _memory_relevance(fact.get("fact", ""), query_words),
@@ -2950,7 +2951,7 @@ def build_memory_block(mem, query_text=""):
             )
         supporting_facts = [
             fact for fact in mem["facts"]
-            if fact.get("source") != "owner_statement"
+            if fact.get("source") not in authoritative_sources
         ]
         ranked = sorted(
             supporting_facts,
@@ -3173,6 +3174,9 @@ EXECUTION AND RESPONSE CONTRACT - APPLY THIS TO THE OWNER'S CURRENT MESSAGE:
 - When the owner asks what you remember, report stored owner facts neutrally.
   Do not turn live metrics, old assistant commentary, or your opinion into a
   remembered priority. If no priority was explicitly stored, say that plainly.
+- When the owner states a fact or says "remember that", acknowledge the saved
+  fact in one short sentence. Do not analyse, challenge, or editorialise about
+  it unless the owner also asked for analysis.
 - For ordinary questions, keep the spoken text under roughly 120 words. For a
   real briefing or strategic decision, stay under roughly 240 words unless the
   owner explicitly asks for detail.

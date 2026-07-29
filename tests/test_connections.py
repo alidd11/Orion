@@ -383,6 +383,22 @@ class ConnectionRegistryTests(unittest.TestCase):
         self.assertIn("DirectOrder is not publicly available", block)
         self.assertIn("OWNER-STATED", block)
 
+    def test_explicit_memory_tool_remains_authoritative_owner_truth(self):
+        memory = {"session_count": 2, "facts": []}
+        webhook.upsert_fact(
+            memory,
+            "DirectOrder is not publicly available.",
+            source="explicit_tool",
+            confidence="high",
+            score=5,
+        )
+        block = webhook.build_memory_block(
+            memory,
+            "What do you remember about our current priorities?",
+        )
+        self.assertIn("OWNER-STATED DURABLE TRUTHS", block)
+        self.assertIn("DirectOrder is not publicly available", block)
+
     def test_fresh_group_context_reads_isolated_business_truths(self):
         directorder = {"session_count": 8, "facts": []}
         webhook.record_owner_memory(
