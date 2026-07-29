@@ -59,6 +59,14 @@ its own memory row. JARVIS sits above all three as group chairman.
   as flat canvas images in the agent panel and top roster bar. Degrades
   silently to badge-only if the CDN is unreachable (offline, blocked) -
   nothing else in the app depends on it.
+- **Live dashboard** — a `LIVE` button in the header opens a slide-up panel
+  (`GET /dashboard/live`, 45s cache) showing one real, honest status board
+  across all three companies at once: GitHub CI/build health, today's
+  Stripe revenue, Eclipse Discord 24h join/leave movement, last monitor
+  sweep age, latest competitive intel headline, and the live approval
+  queue with inline Approve/Reject - so the owner can see what's going on
+  and act on it without tabbing out to Stripe, GitHub, or Discord. A field
+  is null whenever its integration isn't configured, never guessed.
 
 ## Heartbeat configuration (env vars)
 | Variable | Default | Meaning |
@@ -130,6 +138,47 @@ that assumes the community bot exposes a `/api/send-message` write endpoint
 alongside its existing read-only API; if it doesn't yet, the call fails
 honestly rather than pretending to have posted.
 
+## Adding a fourth business
+The three businesses are hand-wired, not config-driven - each one lives as
+its own `if company_id == "..."` branch in several places. That's
+deliberate (each business gets a real, distinct board, prompt, and voice
+rather than a generic template), but it means a new business must be added
+in every one of these places, or JARVIS will silently default it to
+DirectOrder's identity - which is exactly the bug that had to be fixed once
+already this project. Checklist, in order:
+
+1. **`COMPANIES` dict** — add an entry (`id`, `name`, `tagline`,
+   `inbound_url`, `webhook_secret`, `memory_row`, `github_repo` env var).
+2. **System prompt** — write a full `<NAME>_SYSTEM_PROMPT`, following the
+   shape of `ECLIPSE_SYSTEM_PROMPT`/`DESKLABS_SYSTEM_PROMPT` (board bios,
+   JARVIS-mode framing, classification/decision-mode sections, LEARNING
+   FROM EXPERIENCE) - never copy-paste another company's prompt and edit in
+   place, that's how names/domains leak across businesses.
+3. **`resolve_company()`** — add a `<NAME>_HINTS` vocabulary list, the
+   explicit "named" check, and include it in the three-way score comparison.
+4. **`prompt_for_company()`** — route the new company id to its prompt.
+5. **`company_signals()` / `company_edge_voices()`** — add its `_SIGNALS`
+   and `_EDGE_VOICES` lists and route them.
+6. **`AGENT_FULL_PROFILES` injection guard** — make sure detailed bios only
+   inject for the company they belong to (`if active_company == "..."`,
+   never a bare `!=` check against one other company - that inverted
+   condition was the DeskLabs/group bio-leak bug).
+7. **Frontend JS** — add a `<NAME>_AGENT_NAMES` object, route it in
+   `namesForCompany()`, and add an entry to `BIZ_ACCENT` and `bizForCompany()`.
+8. **HUD + dashboard** — decide whether the new company shows revenue or a
+   different metric, and add its id to the relevant `if key in (...)` /
+   `if cid in (...)` checks in `build_hud_stats()` and
+   `build_dashboard_snapshot()`.
+9. **Competitive intel** — add its search queries to
+   `COMPETITIVE_INTEL_QUERIES` and, if it needs opportunity-framing rather
+   than competitor-move framing (like DeskLabs), an entry in
+   `COMPETITIVE_INTEL_FRAMING`.
+10. **`GITHUB_REPO_<NAME>` env var** — set it so `get_ci_status` and the
+    live dashboard can report real build health for its repo.
+11. Run `python3 verify.py`, then functionally check `resolve_company()`
+    for a few real phrases and confirm the new prompt contains none of
+    another company's names/people before shipping.
+
 ## Authority & autonomy — what executes immediately vs what waits for you
 Everything that changes the real world goes through one gated dispatcher
 (`execute_action`) and a deny-by-default action registry. Within that, two
@@ -171,6 +220,19 @@ reply until you tap out again. `DEEPGRAM_API_KEY` / `GET /stt/token` exist in
 the backend but are **not currently wired to the frontend** - a real
 Deepgram-based streaming STT upgrade (better accuracy, works uniformly across
 browsers) is a genuine follow-up project, not something silently half-built.
+
+## PWA install / service worker
+`/sw.js` handles push delivery only - it deliberately does no app-shell
+caching, so the live HTML/CSS/JS is always fetched fresh (`/chat` sets
+`Cache-Control: no-store`). To make sure a fix actually reaches an already
+**installed** dock/home-screen app (which is often never fully closed, so a
+new worker would otherwise sit "waiting" indefinitely): the worker calls
+`skipWaiting()`/`clients.claim()` on install/activate, wipes any Cache
+Storage left behind by an older worker version, and the response itself is
+served with `Cache-Control: no-store` so the worker script can never get
+stuck cached. The frontend calls `reg.update()` on every load and reloads
+the page once via the `controllerchange` event when a new worker takes
+over.
 
 ## Layout
 - `webhook.py` — the deployed app (everything lives here by design)
