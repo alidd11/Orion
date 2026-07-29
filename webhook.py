@@ -5514,7 +5514,7 @@ renderRosterRow();
 function relTimeJS(iso) {
   if (!iso) return null;
   try {
-    var then = new Date(/[Zz]|[+-]\d\d:\d\d$/.test(iso) ? iso : iso + 'Z');
+    var then = new Date(/[Zz]|[+-]\\d\\d:\\d\\d$/.test(iso) ? iso : iso + 'Z');
     var mins = Math.floor((Date.now() - then.getTime()) / 60000);
     if (mins < 1) return 'just now';
     if (mins < 60) return mins + 'm ago';
