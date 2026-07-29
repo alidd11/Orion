@@ -208,12 +208,124 @@ class ConnectionRegistryTests(unittest.TestCase):
             "status": "pending",
             "created_at": "2026-07-29T12:00:00Z",
         }
-        with patch.object(webhook, "list_pending_actions", return_value=[approval]):
+        with patch.object(webhook, "list_pending_actions", return_value=[approval]), \
+             patch.object(
+                 webhook,
+                 "get_automation_snapshot",
+                 return_value={"work_items": []},
+             ):
             inbox = webhook.build_operations_inbox(snapshot)
         kinds = {item["kind"] for item in inbox["items"]}
         self.assertEqual(kinds, {"connection", "approval"})
         self.assertEqual(inbox["counts"]["approval"], 1)
         self.assertEqual(inbox["counts"]["attention"], 1)
+
+    def test_operations_inbox_includes_durable_autonomous_work(self):
+        snapshot = {"connections": [], "counts": {}}
+        automation = {
+            "work_items": [{
+                "id": "work-1",
+                "company": "EclipseRBLX",
+                "kind": "monitor",
+                "title": "Orders need review",
+                "detail": "The monitor found a material change.",
+                "created_at": "2026-07-29T12:00:00Z",
+            }]
+        }
+        with patch.object(webhook, "list_pending_actions", return_value=[]), \
+             patch.object(webhook, "get_automation_snapshot", return_value=automation):
+            inbox = webhook.build_operations_inbox(snapshot)
+        self.assertEqual(len(inbox["items"]), 1)
+        self.assertEqual(inbox["items"][0]["kind"], "automation")
+        self.assertEqual(inbox["items"][0]["meta"]["work_item_id"], "work-1")
+
+    def test_automation_schedule_baselines_without_startup_replay(self):
+        state = {"scheduler": {}, "alert_state": {}, "activity": [], "work_items": []}
+        with patch.object(webhook, "_automation_state", return_value=state), \
+             patch.object(webhook, "_save_automation_state") as save:
+            self.assertFalse(webhook._automation_job_due("monitor", 30))
+            self.assertEqual(state["scheduler"]["monitor"]["status"], "baseline")
+            self.assertFalse(webhook._automation_job_due("monitor", 30))
+        save.assert_called_once_with(state)
+
+    def test_persistent_push_guard_suppresses_same_finding_across_processes(self):
+        body = "A material outage is still affecting the same endpoint."
+        fingerprint = webhook.hashlib.sha256(body.encode()).hexdigest()[:20]
+        state = {
+            "scheduler": {},
+            "alert_state": {
+                "monitor:eclipse": {
+                    "fingerprint": fingerprint,
+                    "body": body,
+                    "last_sent": "2026-07-29T12:00:00",
+                }
+            },
+            "activity": [],
+            "work_items": [],
+        }
+        payload = {
+            "body": body,
+            "alert_slot": "monitor:eclipse",
+            "dedupe_key": body,
+        }
+        with patch.object(webhook, "_automation_state", return_value=state):
+            should_send, token, reason = webhook._prepare_persistent_push(payload, "test")
+        self.assertFalse(should_send)
+        self.assertEqual(token["fingerprint"], fingerprint)
+        self.assertIn("already delivered", reason)
+
+    def test_automation_activity_is_persistent_and_creates_reviewable_work(self):
+        state = {"scheduler": {}, "alert_state": {}, "activity": [], "work_items": []}
+        payload = {
+            "title": "EclipseRBLX - JARVIS",
+            "body": "A material change needs review.",
+            "company": "EclipseRBLX",
+            "kind": "monitor",
+            "alert_slot": "monitor:eclipse",
+            "create_work_item": True,
+        }
+        token = {
+            "slot": "monitor:eclipse",
+            "fingerprint": "finding-1",
+            "body": payload["body"],
+            "caller": "monitor",
+        }
+        with patch.object(webhook, "_automation_state", return_value=state), \
+             patch.object(webhook, "_save_automation_state") as save:
+            webhook._append_automation_activity(
+                payload, "monitor", "delivered", alert_token=token
+            )
+        save.assert_called_once_with(state)
+        self.assertEqual(state["activity"][0]["delivery"], "delivered")
+        self.assertEqual(state["work_items"][0]["status"], "open")
+        self.assertEqual(
+            state["alert_state"]["monitor:eclipse"]["fingerprint"],
+            "finding-1",
+        )
+
+    def test_live_panel_surfaces_autonomy_and_supports_notification_deep_links(self):
+        self.assertIn("Recent activity", webhook.CHAT_PAGE)
+        self.assertIn("Open autonomous work", webhook.CHAT_PAGE)
+        self.assertIn("new URLSearchParams(window.location.search).get('panel')", webhook.CHAT_PAGE)
+        self.assertIn("/automation/work/", webhook.CHAT_PAGE)
+
+    def test_autonomous_work_can_be_closed_without_deleting_history(self):
+        state = {
+            "scheduler": {},
+            "alert_state": {},
+            "activity": [{"id": "activity-1"}],
+            "work_items": [{"id": "work-1", "status": "open"}],
+        }
+        client = webhook.app.test_client()
+        with patch.object(webhook, "authority_context", return_value=webhook.AUTHORITY_OWNER), \
+             patch.object(webhook, "_automation_state", return_value=state), \
+             patch.object(webhook, "_save_automation_state") as save:
+            response = client.post("/automation/work/work-1/resolve")
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.get_json()["resolved"])
+        self.assertEqual(state["work_items"][0]["status"], "done")
+        self.assertEqual(state["activity"], [{"id": "activity-1"}])
+        save.assert_called_once_with(state)
 
     def test_eclipse_discord_tool_is_blocked_from_directorder_context(self):
         tool = SimpleNamespace(name="discord_overview", input={})

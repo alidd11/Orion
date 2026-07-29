@@ -2,7 +2,7 @@
 webhook.py - Orion - DirectOrder AI Board
 """
 
-import os, hmac, hashlib, json, logging, time, requests, uuid as _uuid
+import os, hmac, hashlib, json, logging, re, threading, time, requests, uuid as _uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -1076,6 +1076,31 @@ def execute_action(action_name, payload, authority_level, caller="unknown"):
             log_audit("execution_denied", content=action_name,
                       meta={**fingerprint, "reason": reason})
             return {"ok": False, "result": None, "reason": reason}
+    push_token = None
+    if action_name == "push.send":
+        should_send, push_token, suppression_reason = _prepare_persistent_push(
+            payload, caller
+        )
+        if not should_send:
+            _append_automation_activity(
+                payload,
+                caller,
+                "held",
+                reason=suppression_reason,
+                alert_token=push_token,
+                mark_alert_sent=False,
+            )
+            log_audit(
+                "notification_suppressed",
+                content=payload.get("title", "JARVIS"),
+                meta={**fingerprint, "reason": suppression_reason},
+            )
+            return {
+                "ok": True,
+                "result": False,
+                "reason": suppression_reason,
+                "deduplicated": True,
+            }
     # Idempotency guard: if this exact action+payload ran within the TTL window,
     # return the prior result instead of firing it again. Prevents double
     # calendar events, double refunds, double pushes from retries or double-taps.
@@ -1092,6 +1117,13 @@ def execute_action(action_name, payload, authority_level, caller="unknown"):
     try:
         result = _execute_registered_action(action_name, payload)
         _record_execution(action_name, input_hash, result)
+        if action_name == "push.send":
+            _append_automation_activity(
+                payload,
+                caller,
+                "delivered" if result else "delivery_failed",
+                alert_token=push_token,
+            )
         log_audit("execution_completed", content=action_name,
                   meta={**fingerprint, "risk": gate["risk"], "result": str(result)[:300]})
         return {"ok": True, "result": result, "reason": None}
@@ -1932,13 +1964,14 @@ def get_open_decisions(mem):
 MEMORY_PATH  = Path("/tmp/orion_memory.json")
 MEMORY_TABLE = "orion_memory"
 MEMORY_ROW_ID = "main"
+AUTOMATION_MEMORY_ROW_ID = "automation"
 
 def _mem_row_for(company):
     # Each company gets its own memory row; group chairman uses "group".
     if company is None:
         return MEMORY_ROW_ID  # legacy default = DirectOrder "main"
-    if company == "group":
-        return "group"
+    if company in ("group", AUTOMATION_MEMORY_ROW_ID):
+        return company
     return get_company(company).get("memory_row", MEMORY_ROW_ID)
 
 def load_memory(company=None):
@@ -1980,6 +2013,197 @@ def save_memory(mem, company=None):
         path = MEMORY_PATH if row_id == MEMORY_ROW_ID else MEMORY_PATH.with_name("orion_memory_"+row_id+".json")
         path.write_text(json.dumps(mem, indent=2))
     except: pass
+
+
+# ── DURABLE AUTOMATION STATE ─────────────────────────────────────────────────
+# Railway replaces the process on every deployment. Anything kept only in a
+# module global resets to zero and looks "due", which used to make the first
+# heartbeat replay every monitor/intelligence alert. This dedicated
+# Supabase-backed memory row survives deployments without adding another
+# exposed table or placing the service key in the browser.
+_automation_state_lock = threading.RLock()
+AUTOMATION_ACTIVITY_CAP = 80
+AUTOMATION_WORK_CAP = 60
+
+def _automation_state():
+    with _automation_state_lock:
+        state = load_memory(AUTOMATION_MEMORY_ROW_ID)
+        state.setdefault("scheduler", {})
+        state.setdefault("alert_state", {})
+        state.setdefault("activity", [])
+        state.setdefault("work_items", [])
+        return state
+
+def _save_automation_state(state):
+    with _automation_state_lock:
+        state["activity"] = state.get("activity", [])[-AUTOMATION_ACTIVITY_CAP:]
+        state["work_items"] = state.get("work_items", [])[-AUTOMATION_WORK_CAP:]
+        save_memory(state, AUTOMATION_MEMORY_ROW_ID)
+        if "_DASHBOARD_CACHE" in globals():
+            _DASHBOARD_CACHE["ts"] = 0
+
+def _parse_automation_time(value):
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).replace(tzinfo=None)
+    except Exception:
+        return None
+
+def _alert_words(text):
+    return set(re.findall(r"[a-z0-9]+", str(text).lower()))
+
+def _alert_similarity(left, right):
+    left_words, right_words = _alert_words(left), _alert_words(right)
+    if not left_words or not right_words:
+        return 0.0
+    return len(left_words & right_words) / max(1, len(left_words | right_words))
+
+def _prepare_persistent_push(payload, caller):
+    """Return whether an autonomous push is genuinely new enough to interrupt.
+
+    Only payloads carrying alert_slot opt into this durable guard. Reminders,
+    owner-triggered messages and test pushes keep their existing behavior.
+    """
+    slot = str(payload.get("alert_slot") or "").strip()
+    if not slot:
+        return True, None, None
+    body = str(payload.get("body") or "")
+    fingerprint_source = str(payload.get("dedupe_key") or body)
+    fingerprint = hashlib.sha256(fingerprint_source.encode()).hexdigest()[:20]
+    candidate = {
+        "slot": slot,
+        "fingerprint": fingerprint,
+        "body": body,
+        "caller": caller,
+    }
+    state = _automation_state()
+    previous = state.get("alert_state", {}).get(slot) or {}
+    if previous.get("fingerprint") == fingerprint:
+        return False, candidate, "same finding already delivered"
+    if _alert_similarity(previous.get("body", ""), body) >= 0.72:
+        return False, candidate, "materially equivalent finding already delivered"
+    cooldown_hours = max(0, int(payload.get("cooldown_hours") or 24))
+    last_sent = _parse_automation_time(previous.get("last_sent"))
+    if last_sent and cooldown_hours:
+        age_hours = (datetime.utcnow() - last_sent).total_seconds() / 3600
+        if age_hours < cooldown_hours:
+            return False, candidate, "alert slot is inside its {}h cooldown".format(cooldown_hours)
+    return True, candidate, None
+
+def _append_automation_activity(
+    payload,
+    caller,
+    delivery,
+    reason=None,
+    alert_token=None,
+    mark_alert_sent=True,
+):
+    """Persist what JARVIS did so phone notifications also exist in the app."""
+    state = _automation_state()
+    now = datetime.utcnow().isoformat()
+    source = str(payload.get("company") or payload.get("source") or "JARVIS")
+    title = str(payload.get("title") or "JARVIS")
+    body = str(payload.get("body") or "")
+    event_fingerprint = hashlib.sha256(
+        (str(payload.get("alert_slot") or caller) + "|" + body + "|" + delivery).encode()
+    ).hexdigest()[:18]
+    recent = state.get("activity", [])[-20:]
+    duplicate = next(
+        (item for item in recent if item.get("fingerprint") == event_fingerprint),
+        None,
+    )
+    if not duplicate:
+        state.setdefault("activity", []).append({
+            "id": _uuid.uuid4().hex[:16],
+            "fingerprint": event_fingerprint,
+            "title": title,
+            "body": body,
+            "url": str(payload.get("url") or "/chat?panel=live"),
+            "source": source,
+            "kind": str(payload.get("kind") or "notification"),
+            "delivery": delivery,
+            "reason": reason,
+            "created_at": now,
+        })
+
+    if alert_token and mark_alert_sent:
+        state.setdefault("alert_state", {})[alert_token["slot"]] = {
+            "fingerprint": alert_token["fingerprint"],
+            "body": alert_token["body"],
+            "last_sent": now,
+            "caller": alert_token["caller"],
+        }
+
+    if payload.get("create_work_item"):
+        item_id = hashlib.sha256(
+            (str(payload.get("alert_slot") or caller) + "|" +
+             str((alert_token or {}).get("fingerprint") or event_fingerprint)).encode()
+        ).hexdigest()[:16]
+        existing = next(
+            (item for item in state.get("work_items", [])
+             if item.get("id") == item_id and item.get("status") == "open"),
+            None,
+        )
+        if not existing:
+            state.setdefault("work_items", []).append({
+                "id": item_id,
+                "company": source,
+                "kind": str(payload.get("kind") or "monitor"),
+                "title": title,
+                "detail": body,
+                "status": "open",
+                "created_at": now,
+                "updated_at": now,
+            })
+    _save_automation_state(state)
+
+def _automation_job_due(job_name, interval_minutes):
+    """Atomically establish a deployment-safe schedule baseline or claim a run."""
+    state = _automation_state()
+    scheduler = state.setdefault("scheduler", {})
+    job = scheduler.get(job_name) or {}
+    now = datetime.utcnow()
+    last_started = _parse_automation_time(job.get("last_started_at"))
+    if last_started is None:
+        scheduler[job_name] = {
+            "last_started_at": now.isoformat(),
+            "status": "baseline",
+            "note": "Schedule established without replaying work on process startup.",
+        }
+        _save_automation_state(state)
+        logger.info("Automation schedule baseline established for %s; startup replay skipped.", job_name)
+        return False
+    if (now - last_started).total_seconds() < interval_minutes * 60:
+        return False
+    scheduler[job_name] = {
+        "last_started_at": now.isoformat(),
+        "status": "running",
+    }
+    _save_automation_state(state)
+    return True
+
+def _finish_automation_job(job_name, status="healthy", detail=None):
+    state = _automation_state()
+    job = state.setdefault("scheduler", {}).setdefault(job_name, {})
+    job["last_completed_at"] = datetime.utcnow().isoformat()
+    job["status"] = status
+    if detail:
+        job["detail"] = str(detail)[:240]
+    _save_automation_state(state)
+
+def get_automation_snapshot():
+    """Owner-safe projection used by the Live workspace (never exposes secrets)."""
+    state = _automation_state()
+    open_work = [
+        item for item in state.get("work_items", [])
+        if item.get("status") == "open"
+    ]
+    return {
+        "status": "active" if ORION_HEARTBEAT not in ("off", "0", "false", "no") else "paused",
+        "scheduler": state.get("scheduler", {}),
+        "activity": list(reversed(state.get("activity", [])[-20:])),
+        "work_items": list(reversed(open_work[-20:])),
+        "open_work_count": len(open_work),
+    }
 
 AGENT_SIGNALS = {
     "atlas":   ["restaurant","onboard","pipeline","close","partnership","Deliveroo","commission","pitch"],
@@ -3726,13 +3950,27 @@ body{font-family:'Inter',system-ui,sans-serif;color:#7a9b95}
 .lp-summary-card span{display:block;margin-top:7px;color:var(--faint);font:500 8px/1.2 'DM Mono',monospace;letter-spacing:.1em;text-transform:uppercase}
 .lp-summary-card.attention b{color:var(--amber)}
 .lp-inbox{margin-bottom:18px}
-.lp-inbox-row{display:grid;grid-template-columns:8px minmax(0,1fr);gap:10px;padding:11px 13px}
+.lp-inbox-row{display:grid;grid-template-columns:8px minmax(0,1fr) auto;gap:10px;padding:11px 13px}
 .lp-inbox-row+.lp-inbox-row{border-top:1px solid var(--line)}
 .lp-inbox-dot{width:7px;height:7px;border-radius:50%;margin-top:5px;background:var(--amber)}
 .lp-inbox-row.critical .lp-inbox-dot{background:#ff6b8a;box-shadow:0 0 10px rgba(255,107,138,.35)}
 .lp-inbox-row.approval .lp-inbox-dot{background:var(--amber)}
 .lp-inbox-title{font-size:12px;font-weight:600;color:#dce9f2}
 .lp-inbox-detail{margin-top:3px;font-size:11px;line-height:1.4;color:var(--muted)}
+.lp-work-done{align-self:center;border:1px solid rgba(91,221,204,.22);border-radius:9px;background:rgba(91,221,204,.06);color:var(--cyan);padding:7px 9px;font:600 8px/1 'DM Mono',monospace;letter-spacing:.08em;text-transform:uppercase;cursor:pointer}
+.lp-work-done:hover{background:rgba(91,221,204,.12)}
+.lp-work-done:disabled{opacity:.45;cursor:default}
+.lp-autonomy .ap-bsub{color:var(--cyan)}
+.lp-activity-row{position:relative;padding:12px 14px 13px}
+.lp-activity-row+.lp-activity-row{border-top:1px solid var(--line)}
+.lp-activity-row::before{content:"";position:absolute;left:0;top:12px;bottom:12px;width:2px;border-radius:2px;background:var(--cyan)}
+.lp-activity-row.held::before{background:var(--amber)}
+.lp-activity-row.delivery_failed::before{background:#ff6b8a}
+.lp-activity-top{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+.lp-activity-title{min-width:0;color:#dce9f2;font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lp-activity-time{flex-shrink:0;color:var(--faint);font:500 8px/1 'DM Mono',monospace}
+.lp-activity-body{margin-top:5px;color:var(--muted);font-size:11px;line-height:1.48}
+.lp-activity-state{margin-top:7px;color:#6e8292;font:500 8px/1.3 'DM Mono',monospace;letter-spacing:.07em;text-transform:uppercase}
 .lp-dot{width:8px;height:8px;border-radius:50%;flex-shrink:0;display:inline-block;margin-right:7px}
 .lp-row{display:grid;grid-template-columns:10px minmax(130px,1fr) auto;align-items:center;gap:8px;font-size:13px;color:rgba(235,235,245,0.60);padding:10px 14px}
 .lp-row+.lp-row{position:relative}
@@ -4345,7 +4583,7 @@ button:focus-visible,input:focus-visible{
   <div class="overview-grid">
     <div class="overview-card"><span>Systems</span><strong id="overview-live">...</strong><small>connected now</small></div>
     <div class="overview-card attention"><span>Attention</span><strong id="overview-attention">...</strong><small>items to review</small></div>
-    <div class="overview-card"><span>Queue</span><strong id="overview-queue">...</strong><small>awaiting approval</small></div>
+    <div class="overview-card"><span>Queue</span><strong id="overview-queue">...</strong><small>open work</small></div>
   </div>
 </section>
 
@@ -4863,9 +5101,44 @@ function renderLivePanel(data) {
       '<span class="ap-bsub">'+inboxItems.length+' open</span></div><div class="ap-card">';
     inboxItems.slice(0,8).forEach(function(item){
       var sev=lpEsc(item.severity||'attention');
+      var workId=item.kind === 'automation' && item.meta ? item.meta.work_item_id : '';
       html += '<div class="lp-inbox-row '+sev+'"><span class="lp-inbox-dot"></span><div>' +
         '<div class="lp-inbox-title">'+lpEsc(item.title)+'</div>' +
-        '<div class="lp-inbox-detail">'+lpEsc(item.detail)+'</div></div></div>';
+        '<div class="lp-inbox-detail">'+lpEsc(item.detail)+'</div></div>' +
+        (workId ? '<button class="lp-work-done" data-work-id="'+lpEsc(workId)+'">Done</button>' : '') +
+        '</div>';
+    });
+    html += '</div></div>';
+  }
+  var automation = data.automation || {};
+  var activity = automation.activity || [];
+  var scheduler = automation.scheduler || {};
+  html += '<div class="ap-biz lp-autonomy"><div class="ap-head">' +
+    '<span class="ap-btitle">Autonomy</span>' +
+    '<span class="ap-bsub">'+lpEsc(automation.status || 'unknown')+'</span></div>' +
+    '<div class="ap-card">';
+  ['monitor','competitive_intel'].forEach(function(jobName){
+    var job=scheduler[jobName] || {};
+    var label=jobName === 'monitor' ? 'Operations monitor' : 'Competitive intelligence';
+    var when=job.last_completed_at || job.last_started_at;
+    html += '<div class="lp-row metric"><span class="lp-label">'+label+'</span>' +
+      '<span class="lp-val">'+lpEsc(job.status || 'scheduled') +
+      (when ? ' · '+lpRelTime(when) : '')+'</span></div>';
+  });
+  html += '<div class="lp-row metric"><span class="lp-label">Open autonomous work</span>' +
+    '<span class="lp-val">'+Number(automation.open_work_count || 0)+'</span></div></div></div>';
+
+  if (activity.length) {
+    html += '<div class="ap-biz lp-activity"><div class="ap-head"><span class="ap-btitle">Recent activity</span>' +
+      '<span class="ap-bsub">persistent</span></div><div class="ap-card">';
+    activity.slice(0,10).forEach(function(item){
+      var delivery=lpEsc(item.delivery || 'recorded');
+      html += '<div class="lp-activity-row '+delivery+'"><div class="lp-activity-top">' +
+        '<span class="lp-activity-title">'+lpEsc(item.title)+'</span>' +
+        '<span class="lp-activity-time">'+lpRelTime(item.created_at)+'</span></div>' +
+        '<div class="lp-activity-body">'+lpEsc(item.body)+'</div>' +
+        '<div class="lp-activity-state">'+delivery.replace(/_/g,' ')+
+        (item.reason ? ' · '+lpEsc(item.reason) : '')+'</div></div>';
     });
     html += '</div></div>';
   }
@@ -4969,6 +5242,23 @@ function renderLivePanel(data) {
       });
     });
   });
+  scroll.querySelectorAll('.lp-work-done').forEach(function(btn){
+    btn.addEventListener('click', function(){
+      var workId = btn.getAttribute('data-work-id');
+      btn.disabled = true;
+      fetch(window.location.origin + '/automation/work/' + encodeURIComponent(workId) + '/resolve', {
+        method:'POST'
+      }).then(requireOwnerResponse).then(function(result){
+        if(!result.resolved) throw new Error(result.error || 'Could not close this work item.');
+        btn.closest('.lp-inbox-row').remove();
+        setTimeout(refreshDashboard, 250);
+      }).catch(function(error){
+        if(error&&error.authRequired) return;
+        btn.disabled = false;
+        btn.textContent = 'Retry';
+      });
+    });
+  });
 }
 
 var liveDashboardData = null;
@@ -4988,6 +5278,8 @@ function refreshDashboard() {
         (connections.counts.unreachable || 0) + (connections.counts.action_required || 0))) || 0;
       var connectedCount = (connections && connections.counts.connected) || 0;
       var pendingCount = d.pending_count || 0;
+      var autonomousWorkCount = (d.automation && d.automation.open_work_count) || 0;
+      var queueCount = pendingCount + autonomousWorkCount;
       var overviewLive = document.getElementById('overview-live');
       var overviewAttention = document.getElementById('overview-attention');
       var overviewQueue = document.getElementById('overview-queue');
@@ -4995,10 +5287,10 @@ function refreshDashboard() {
       var healthDetail = document.getElementById('health-detail');
       if (overviewLive) overviewLive.textContent = connectedCount;
       if (overviewAttention) overviewAttention.textContent = actionNeeded;
-      if (overviewQueue) overviewQueue.textContent = pendingCount;
+      if (overviewQueue) overviewQueue.textContent = queueCount;
       if (healthTitle) healthTitle.textContent = actionNeeded ? actionNeeded + ' connection item' + (actionNeeded === 1 ? '' : 's') + ' need attention' : 'All connected systems healthy';
       if (healthDetail) healthDetail.textContent = connectedCount + ' integrations live · checked just now';
-      if (btn) btn.classList.toggle('has-alert', (d.pending_count || 0) > 0 || actionNeeded > 0);
+      if (btn) btn.classList.toggle('has-alert', queueCount > 0 || actionNeeded > 0);
       var leftHud = document.getElementById('hud-left');
       var rightHud = document.getElementById('hud-right');
       if (leftHud && connections) {
@@ -5008,6 +5300,7 @@ function refreshDashboard() {
       if (rightHud) {
         var queueBits = [];
         if ((d.pending_count || 0) > 0) queueBits.push('<b>'+d.pending_count+'</b> pending');
+        if (autonomousWorkCount > 0) queueBits.push('<b>'+autonomousWorkCount+'</b> finding'+(autonomousWorkCount === 1 ? '' : 's'));
         if (actionNeeded > 0) queueBits.push('<b>'+actionNeeded+'</b> connection alert');
         rightHud.innerHTML = queueBits.length ? queueBits.join(' &middot; ') : 'No actions pending';
         rightHud.classList.add('show');
@@ -5067,6 +5360,12 @@ if (commandTab) {
       document.getElementById('inp').focus();
     }
   });
+}
+if (new URLSearchParams(window.location.search).get('panel') === 'live') {
+  setTimeout(function(){
+    showLivePanel();
+    window.history.replaceState({}, '', window.location.pathname);
+  }, 200);
 }
 document.querySelectorAll('.quick-action,.mobile-quick').forEach(function(button){
   button.addEventListener('click', function(){
@@ -6829,6 +7128,21 @@ def build_operations_inbox(connection_snapshot=None):
                 event.get("ts"),
                 {"request_id": event.get("request_id")},
             )
+
+    try:
+        automation = get_automation_snapshot()
+        for work in automation.get("work_items", []):
+            add(
+                work.get("company") or "JARVIS",
+                "attention",
+                work.get("title") or "Autonomous finding",
+                work.get("detail") or "JARVIS found something that needs review.",
+                "automation",
+                work.get("created_at"),
+                {"work_item_id": work.get("id"), "work_kind": work.get("kind")},
+            )
+    except Exception as exc:
+        logger.warning("Could not add durable automation work to inbox: %s", exc)
 
     order = {"critical": 0, "approval": 1, "attention": 2, "info": 3}
     items.sort(key=lambda item: (
@@ -8997,7 +9311,15 @@ def build_dashboard_snapshot():
             last_monitor = mem.get("last_monitor") or {}
             entry["last_monitor"] = last_monitor.get("ts")
             intel = mem.get("last_competitive_intel") or {}
-            entry["last_intel"] = {"ts": intel.get("ts"), "headline": (intel.get("assessment") or "")[:160]} if intel.get("ts") else None
+            intel_findings = [
+                finding.get("assessment", "")
+                for finding in intel.get("findings", [])
+                if finding.get("assessment")
+            ]
+            entry["last_intel"] = {
+                "ts": intel.get("ts"),
+                "headline": (intel_findings[0] if intel_findings else "")[:160],
+            } if intel.get("ts") else None
         except Exception:
             entry["last_monitor"] = None
             entry["last_intel"] = None
@@ -9012,6 +9334,7 @@ def build_dashboard_snapshot():
     data = {
         "generated_at": datetime.utcnow().isoformat(),
         "companies": companies,
+        "automation": get_automation_snapshot(),
         "pending_approvals": pending[:10],
         "pending_count": len(pending),
     }
@@ -9047,6 +9370,30 @@ def operations_inbox():
     if authority_context(request) != AUTHORITY_OWNER:
         return jsonify({"error": "owner authority required"}), 401
     return jsonify(build_operations_inbox())
+
+@app.route("/automation/status")
+def automation_status():
+    """Durable scheduler, activity, and open autonomous work for the owner."""
+    if authority_context(request) != AUTHORITY_OWNER:
+        return jsonify({"error": "owner authority required"}), 401
+    return jsonify(get_automation_snapshot())
+
+@app.route("/automation/work/<item_id>/resolve", methods=["POST"])
+def automation_work_resolve(item_id):
+    """Close a reviewed autonomous finding without deleting its audit trail."""
+    if authority_context(request) != AUTHORITY_OWNER:
+        return jsonify({"error": "owner authority required"}), 401
+    state = _automation_state()
+    resolved = False
+    for item in state.get("work_items", []):
+        if item.get("id") == item_id and item.get("status") == "open":
+            item["status"] = "done"
+            item["updated_at"] = datetime.utcnow().isoformat()
+            resolved = True
+            break
+    if resolved:
+        _save_automation_state(state)
+    return jsonify({"resolved": resolved}), (200 if resolved else 404)
 
 @app.route("/briefing")
 def briefing():
@@ -9189,8 +9536,19 @@ def run_competitive_intel_all():
         log_audit("competitive_intel_sweep", content=company_name + ": " + str(len(findings)) + " findings")
         assessments = [f.get("assessment", "") for f in findings if f.get("assessment")]
         if assessments and _is_push_worthy(assessments):
+            body = assessments[0][:180]
             execute_action("push.send",
-                           {"title": company_name + " - competitor move - JARVIS", "body": assessments[0][:180], "url": "/chat"},
+                           {
+                               "title": company_name + " - competitor move - JARVIS",
+                               "body": body,
+                               "url": "/chat?panel=live",
+                               "company": company_id,
+                               "kind": "competitive_intel",
+                               "alert_slot": "competitive_intel:" + company_id,
+                               "dedupe_key": company_id + "|" + body.lower(),
+                               "cooldown_hours": 168,
+                               "create_work_item": True,
+                           },
                            AUTHORITY_TRIGGER, caller="heartbeat_competitive_intel")
     return out
 
@@ -9309,9 +9667,23 @@ def run_monitor_all():
             # Proactive push is a TRIGGER-authority action - route it through the
             # dispatcher (the registry allows push.send for triggers), so even
             # this goes through the one door and is fingerprinted.
-            execute_action("push.send",
-                           {"title": company_name + " - JARVIS", "body": assessments[0][:180], "url": "/chat"},
-                           AUTHORITY_TRIGGER, caller="monitor_proactive_push")
+            body = assessments[0][:180]
+            execute_action(
+                "push.send",
+                {
+                    "title": company_name + " - JARVIS",
+                    "body": body,
+                    "url": "/chat?panel=live",
+                    "company": company_id,
+                    "kind": "monitor",
+                    "alert_slot": "monitor:" + company_id,
+                    "dedupe_key": company_id + "|" + body.lower(),
+                    "cooldown_hours": 24,
+                    "create_work_item": True,
+                },
+                AUTHORITY_TRIGGER,
+                caller="monitor_proactive_push",
+            )
 
     return results
 
@@ -9320,7 +9692,13 @@ def monitor():
     """Trigger a monitoring sweep across all companies (cron or manual)."""
     if not verify_pin(request):
         return jsonify({"error":"auth"}), 401
-    return jsonify(run_monitor_all())
+    try:
+        result = run_monitor_all()
+        _finish_automation_job("monitor", "healthy", "Manual owner-triggered sweep completed.")
+        return jsonify(result)
+    except Exception as e:
+        _finish_automation_job("monitor", "failed", e)
+        raise
 
 @app.route("/proposals", methods=["GET"])
 def proposals():
@@ -9410,7 +9788,6 @@ def reminders_view():
 # This is what turns Orion from "a chatbot you open" into an assistant that
 # reaches out on its own. Runs in-process (Procfile uses a single gunicorn
 # worker, so exactly one heartbeat exists); disable with ORION_HEARTBEAT=off.
-import threading
 
 def _env_int(name, default):
     try:
@@ -9505,32 +9882,28 @@ def _maybe_send_daily_briefing(now_local):
                    {"title": "Morning briefing - JARVIS", "body": _build_daily_briefing()[:230], "url": "/chat"},
                    AUTHORITY_TRIGGER, caller="heartbeat_briefing")
 
-_last_monitor_ts = 0.0
-
 def _maybe_run_monitor(now_local):
-    global _last_monitor_ts
     if ORION_MONITOR_INTERVAL_MIN <= 0 or _in_quiet_hours(now_local):
         return
-    if (time.time() - _last_monitor_ts) < ORION_MONITOR_INTERVAL_MIN * 60:
+    if not _automation_job_due("monitor", ORION_MONITOR_INTERVAL_MIN):
         return
-    _last_monitor_ts = time.time()
     try:
         run_monitor_all()
+        _finish_automation_job("monitor", "healthy")
     except Exception as e:
+        _finish_automation_job("monitor", "failed", e)
         logger.warning("Heartbeat monitor sweep failed: %s", e)
 
-_last_intel_ts = 0.0
-
 def _maybe_run_competitive_intel(now_local):
-    global _last_intel_ts
     if ORION_INTEL_INTERVAL_MIN <= 0 or _in_quiet_hours(now_local):
         return
-    if (time.time() - _last_intel_ts) < ORION_INTEL_INTERVAL_MIN * 60:
+    if not _automation_job_due("competitive_intel", ORION_INTEL_INTERVAL_MIN):
         return
-    _last_intel_ts = time.time()
     try:
         run_competitive_intel_all()
+        _finish_automation_job("competitive_intel", "healthy")
     except Exception as e:
+        _finish_automation_job("competitive_intel", "failed", e)
         logger.warning("Heartbeat competitive intel sweep failed: %s", e)
 
 _last_ci_check_ts = 0.0
