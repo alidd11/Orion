@@ -2000,19 +2000,72 @@ def save_memory(mem, company=None):
     mem["history"] = mem.get("history",[])[-40:]
     mem["facts"]   = mem.get("facts",[])[-60:]
     mem["updated"] = datetime.utcnow().isoformat()
+    remote_saved = False
     if SUPABASE_URL and SUPABASE_KEY:
         try:
-            requests.post(
+            response = requests.post(
                 SUPABASE_URL+"/rest/v1/"+MEMORY_TABLE,
                 headers={"apikey":SUPABASE_KEY,"Authorization":"Bearer "+SUPABASE_KEY,
                          "Content-Type":"application/json","Prefer":"resolution=merge-duplicates"},
                 json={"id":row_id,"data":mem}, timeout=5)
+            remote_saved = response.ok
+            if not response.ok:
+                logger.error(
+                    "Supabase memory save failed for row %s: HTTP %s %s",
+                    row_id,
+                    response.status_code,
+                    response.text[:240],
+                )
         except Exception as e:
             logger.warning("Supabase save failed: %s", e)
+    local_saved = False
     try:
         path = MEMORY_PATH if row_id == MEMORY_ROW_ID else MEMORY_PATH.with_name("orion_memory_"+row_id+".json")
         path.write_text(json.dumps(mem, indent=2))
-    except: pass
+        local_saved = True
+    except Exception as e:
+        logger.warning("Local memory save failed for row %s: %s", row_id, e)
+    # When Supabase is configured it is the durable source of truth; a local
+    # Railway filesystem write is only a process-lifetime fallback.
+    return remote_saved if (SUPABASE_URL and SUPABASE_KEY) else local_saved
+
+
+def build_group_memory_context(group_memory=None):
+    """Return a read-only chairman view across every isolated memory row.
+
+    Business chats still write only to their own row. A fresh group-level
+    conversation, however, must be able to recall owner truths from all three
+    businesses; otherwise opening the app again looks exactly like forgetting.
+    """
+    context = json.loads(json.dumps(group_memory or load_memory("group")))
+    combined_facts = []
+    combined_corrections = list(context.get("corrections", []))
+    max_session = context.get("session_count", 0)
+    rows = (
+        ("directorder", "DirectOrder", load_memory(None)),
+        ("eclipse", "EclipseRBLX", load_memory("eclipse")),
+        ("desklabs", "DeskLabs", load_memory("desklabs")),
+    )
+    for company_id, company_name, memory in rows:
+        max_session = max(max_session, memory.get("session_count", 0))
+        for fact in memory.get("facts", []):
+            item = dict(fact)
+            item["company"] = company_id
+            item["company_name"] = company_name
+            combined_facts.append(item)
+        for correction in memory.get("corrections", []):
+            item = dict(correction)
+            item["company"] = company_id
+            combined_corrections.append(item)
+    for fact in context.get("facts", []):
+        item = dict(fact)
+        item["company"] = "group"
+        item["company_name"] = "Group"
+        combined_facts.append(item)
+    context["facts"] = combined_facts
+    context["corrections"] = combined_corrections[-30:]
+    context["session_count"] = max_session
+    return context
 
 
 # ── DURABLE AUTOMATION STATE ─────────────────────────────────────────────────
@@ -2448,13 +2501,32 @@ def _fact_subject_key(fact_text):
     alongside it forever.
     """
     import re as _re
-    s = fact_text.lower().strip()
+    s = fact_text.lower().strip().replace("\u2019", "'")
+    compact = re.sub(r"\s+", " ", s)
+    company_aliases = (
+        ("directorder", ("directorder", "direct order")),
+        ("eclipse", ("eclipserblx", "eclipse")),
+        ("desklabs", ("desklabs", "desk labs")),
+    )
+    availability_terms = {
+        "public", "publicly", "private", "available", "unavailable",
+        "released", "launched", "accessible",
+    }
+    for company_id, aliases in company_aliases:
+        if any(alias in compact for alias in aliases):
+            compact_words = set(_re.findall(r"[a-z]+", compact))
+            if compact_words & availability_terms:
+                # Negation is the VALUE, not the subject. Both "is public" and
+                # "is not public" must address the same durable truth so the
+                # latest owner statement replaces its contradiction.
+                return company_id + " availability"
     s = _re.sub(r'^(the|we|our|it|there)\s+', '', s)
     # Strip standalone digit sequences too (e.g. "8 restaurants")
     s = _re.sub(r'\b\d+\b', '', s)
     words = _re.findall(r'[a-z]+', s)
     stop = {"is","are","was","were","has","have","had","now","currently","today","this","that",
-            "of","a","an","to","and","with","on","in","at","active","currently"} | NUMBER_WORDS
+            "of","a","an","to","and","with","on","in","at","active","being",
+            "not","no","never"} | NUMBER_WORDS
     sig_words = [w for w in words if w not in stop][:4]
     return " ".join(sig_words)
 
@@ -2484,7 +2556,8 @@ def upsert_fact(
     now = datetime.utcnow().isoformat()
     if key:
         for existing in facts:
-            if existing.get("subject_key") == key:
+            existing_key = _fact_subject_key(existing.get("fact", ""))
+            if existing_key == key:
                 # Same subject - UPDATE in place instead of duplicating. Keep a
                 # short breadcrumb of what it changed from, so a real change of
                 # direction is still visible, not silently erased.
@@ -2496,6 +2569,7 @@ def upsert_fact(
                 existing["agent"] = agent
                 existing["source"] = source
                 existing["confidence"] = confidence
+                existing["subject_key"] = key
                 return
     facts.append({
         "fact": fact_text[:300],
@@ -2521,24 +2595,49 @@ def record_owner_memory(user_text, mem):
     durable_signals = (
         "we decided", "we agreed", "we have", "we've got", "our target",
         "our goal", "the plan is", "is now", "currently", "launch is",
-        "deadline is", "remember that",
+        "deadline is", "remember that", "our priority", "the priority",
+    )
+    company_names = (
+        "directorder", "direct order", "eclipserblx", "eclipse",
+        "desklabs", "desk labs",
+    )
+    state_signals = (
+        " is ", " isn't ", " is not ", " are ", " aren't ", " has ",
+        " have ", " remains ", " not being ", " available", " unavailable",
+        " public", " private", " only ", " uses ", " runs ",
+    )
+    command_starts = (
+        "check ", "show ", "tell ", "send ", "open ", "look ", "find ",
+        "can ", "could ", "would ", "what ", "when ", "where ", "why ",
+        "how ", "does ", "do ",
     )
     added = 0
-    for sentence in re.split(r"(?<=[.!])\s+", str(user_text).strip()):
+    for sentence in re.split(r"(?<=[.!])\s+|\n+", str(user_text).strip()):
         clean = sentence.strip()
         lower = clean.lower()
+        named_business = any(name in lower for name in company_names)
+        plain_business_assertion = (
+            named_business
+            and len(clean.split()) >= 4
+            and any(signal in " " + lower + " " for signal in state_signals)
+            and not lower.startswith(command_starts)
+        )
         if (
             not clean
             or "?" in clean
             or len(clean) < 18
             or len(clean) > 320
-            or not any(signal in lower for signal in durable_signals)
+            or not (
+                any(signal in lower for signal in durable_signals)
+                or plain_business_assertion
+            )
         ):
             continue
         upsert_fact(
             mem,
             clean,
             agent="owner",
+            score=5,
             source="owner_statement",
             confidence="high",
         )
@@ -2623,10 +2722,13 @@ def consolidate_memory(mem, max_age_days=45, max_facts=40):
     by_key = {}
     keyless = []
     for f in facts:
-        k = f.get("subject_key") or _fact_subject_key(f.get("fact", ""))
+        # Recompute legacy keys so improvements to subject normalisation also
+        # migrate facts already stored in Supabase.
+        k = _fact_subject_key(f.get("fact", "")) or f.get("subject_key")
         if not k:
             keyless.append(f)
             continue
+        f["subject_key"] = k
         prev = by_key.get(k)
         if prev is None:
             by_key[k] = f
@@ -2782,15 +2884,20 @@ def detect_implicit_feedback(user_text, prev_turns, mem):
     log_audit("implicit_feedback", agent=agent, content=rating)
 
 def extract_session_reflection(turns, mem, user_text=""):
-    session_text = " ".join(t.get("text","") for t in turns if isinstance(t,dict))
-    reflections  = mem.setdefault("reflections",[])
+    """Track what the owner asked without memorising JARVIS's own answer.
+
+    Assistant summaries used to be injected into later prompts and repeatedly
+    rephrased as if they were durable truth. The response can remain in audit
+    history, but it must never become evidence for itself.
+    """
+    reflections = mem.setdefault("reflections",[])
     agents_spoke = list(set(t.get("agent","") for t in turns if isinstance(t,dict) and t.get("agent")))
     reflections.append({
         "ts":      datetime.utcnow().isoformat(),
         "session": mem.get("session_count",0),
         "agents":  agents_spoke,
         "request": str(user_text)[:260],
-        "summary": session_text[:420],
+        "status":  next((t.get("status", "answer") for t in turns if isinstance(t, dict)), "answer"),
     })
     mem["reflections"] = reflections[-20:]
 
@@ -2819,8 +2926,34 @@ def build_memory_block(mem, query_text=""):
     if sc>0: parts.append("Session #{} with the owner.".format(sc))
     if mem.get("facts"):
         query_words = _memory_query_words(query_text)
+        owner_truths = sorted(
+            [
+                fact for fact in mem["facts"]
+                if fact.get("source") == "owner_statement"
+            ],
+            key=lambda fact: (
+                _memory_relevance(fact.get("fact", ""), query_words),
+                fact.get("ts", ""),
+            ),
+            reverse=True,
+        )[:8]
+        if owner_truths:
+            owner_lines = []
+            for fact in owner_truths:
+                company_name = fact.get("company_name")
+                prefix = ("[" + company_name + "] ") if company_name else ""
+                owner_lines.append("- " + prefix + fact.get("fact", ""))
+            parts.append(
+                "OWNER-STATED DURABLE TRUTHS (authoritative; use these over "
+                "assistant history, inference, or infrastructure status):\n" +
+                "\n".join(owner_lines)
+            )
+        supporting_facts = [
+            fact for fact in mem["facts"]
+            if fact.get("source") != "owner_statement"
+        ]
         ranked = sorted(
-            mem["facts"],
+            supporting_facts,
             key=lambda fact: (
                 _memory_relevance(fact.get("fact", ""), query_words),
                 fact.get("score", 1),
@@ -2841,7 +2974,9 @@ def build_memory_block(mem, query_text=""):
         relevant = relevant[:12]
         fact_lines = []
         for f in relevant:
-            line = "- " + f["fact"]
+            company_name = f.get("company_name")
+            prefix = ("[" + company_name + "] ") if company_name else ""
+            line = "- " + prefix + f["fact"]
             provenance = f.get("source")
             if provenance:
                 line += " [source: " + provenance.replace("_", " ") + "]"
@@ -2871,26 +3006,25 @@ def build_memory_block(mem, query_text=""):
     if reflections:
         query_words = _memory_query_words(query_text)
         relevant_reflections = sorted(
-            reflections,
+            [
+                item for item in reflections
+                if _memory_relevance(item.get("request", ""), query_words) > 0
+            ],
             key=lambda item: (
-                _memory_relevance(
-                    item.get("request", "") + " " + item.get("summary", ""),
-                    query_words,
-                ),
+                _memory_relevance(item.get("request", ""), query_words),
                 item.get("ts", ""),
             ),
             reverse=True,
-        )[:3]
-        ref_lines = ["RELEVANT RECENT EXCHANGES:"]
+        )[:2]
+        ref_lines = [
+            "OWNER'S RELEVANT RECENT REQUESTS (context only; previous assistant "
+            "answers are deliberately not treated as memory):"
+        ]
         for reflection in relevant_reflections:
             request_text = reflection.get("request") or "(earlier request)"
-            ref_lines.append(
-                "  Owner: {} | Outcome: {}".format(
-                    request_text[:150],
-                    reflection.get("summary", "")[:180],
-                )
-            )
-        parts.append("\n".join(ref_lines))
+            ref_lines.append("  - " + request_text[:180])
+        if relevant_reflections:
+            parts.append("\n".join(ref_lines))
 
     # Entity memory - tracked entities with their history. Company-agnostic:
     # DirectOrder produces restaurant/competitor entities, EclipseRBLX produces
@@ -3033,6 +3167,12 @@ EXECUTION AND RESPONSE CONTRACT - APPLY THIS TO THE OWNER'S CURRENT MESSAGE:
   exact missing credential, permission, input, or system.
 - Separate verified facts from inference. A live tool result outranks memory;
   memory outranks general assumptions. Never silently use a superseded fact.
+- Owner-stated durable truths are authoritative. Infrastructure being connected
+  does not mean a product is launched, public, or available to customers; those
+  are separate facts and must never be inferred from each other.
+- When the owner asks what you remember, report stored owner facts neutrally.
+  Do not turn live metrics, old assistant commentary, or your opinion into a
+  remembered priority. If no priority was explicitly stored, say that plainly.
 - For ordinary questions, keep the spoken text under roughly 120 words. For a
   real briefing or strategic decision, stay under roughly 240 words unless the
   owner explicitly asks for detail.
@@ -3045,6 +3185,8 @@ title is 2-6 words and should state the outcome, not repeat JARVIS.
 evidence contains at most three short, factual items and must be empty for
 social replies or unsupported opinions. The text remains natural speech and
 must make complete sense when read aloud without the UI fields.
+Return exactly one valid JSON object and nothing before or after it. Never echo
+the JSON envelope inside a turn's text.
 """
 AGENT_FULL_PROFILES = {
     "atlas": """ATLAS - Head of Restaurant Partnerships
@@ -4703,6 +4845,7 @@ button:focus-visible,input:focus-visible{
   position:absolute;inset:0;display:grid;place-content:center;justify-items:center;
   padding:20px;text-align:center;pointer-events:none
 }
+#command-empty[hidden]{display:none}
 .command-empty-mark{
   display:grid;place-items:center;width:44px;height:44px;margin-bottom:14px;
   border:1px solid rgba(117,229,213,.24);border-radius:14px;
@@ -4742,6 +4885,10 @@ button:focus-visible,input:focus-visible{
 .tmsg-evidence-item{display:flex;gap:7px;color:#8093a2;font-size:10px;line-height:1.4}
 .tmsg-evidence-item::before{content:"";width:5px;height:5px;margin-top:5px;border-radius:50%;background:var(--cyan);box-shadow:0 0 8px rgba(117,229,213,.3);flex-shrink:0}
 .tmsg-grounding{margin-top:9px;color:#617584;font:500 7px/1.35 'DM Mono',monospace;letter-spacing:.08em;text-transform:uppercase}
+.tmsg-memory{display:flex;align-items:center;gap:6px;margin-top:9px;color:#6f9e95;font:500 7px/1.35 'DM Mono',monospace;letter-spacing:.08em;text-transform:uppercase}
+.tmsg-memory::before{content:"";width:5px;height:5px;border-radius:50%;background:var(--cyan);box-shadow:0 0 7px rgba(117,229,213,.35)}
+.tmsg-memory.failed{color:#d49a77}
+.tmsg-memory.failed::before{background:#e3a276;box-shadow:none}
 .lp-empty{color:var(--muted);line-height:1.55;padding:34px 10px}
 #transcript{position:relative;z-index:1}
 .mobile-tab{cursor:pointer}
@@ -6592,6 +6739,14 @@ function addMsg(role, text, agent, responseMeta) {
       }).join(' · ');
       d.appendChild(grounding);
     }
+    if (turnMeta.memoryUpdated) {
+      var memoryNotice = document.createElement('div');
+      memoryNotice.className = 'tmsg-memory' + (turnMeta.memoryPersisted ? '' : ' failed');
+      memoryNotice.textContent = turnMeta.memoryPersisted
+        ? 'Saved to durable memory'
+        : 'Memory save failed';
+      d.appendChild(memoryNotice);
+    }
     if (agent) activeAgent = agent;
   } else if (role==='search') {
     meta.textContent = 'Searching';
@@ -6961,10 +7116,16 @@ function sendMsg(text){
     // Route each turn: JARVIS's own voice stays in the clean main view; genuine
     // agent contributions feed the Console panel (grouped by business).
     var anyAgent=false;
+    var memoryNoticePending=!!data.memory_updated;
     turns.forEach(function(t){
       if(pushAgentTurn(t.agent, t.text)){ anyAgent=true; }
       else {
-        var responseMeta = Object.assign({}, t, {groundedBy:data.grounded_by || []});
+        var responseMeta = Object.assign({}, t, {
+          groundedBy:data.grounded_by || [],
+          memoryUpdated:memoryNoticePending,
+          memoryPersisted:data.memory_persisted !== false
+        });
+        memoryNoticePending=false;
         addMsg('orion',t.text,t.agent,responseMeta);
       }
     });
@@ -8637,8 +8798,57 @@ def parse_turns(raw):
                 return _clean_turns(turns)
         except: pass
 
-    # Salvage individual agent objects, INCLUDING a truncated final one.
-    # This handles responses cut off by max_tokens mid-stream.
+    # If the model already gave a complete visible answer before appending a
+    # broken envelope, keep the answer and discard the machine scaffolding.
+    # This is the exact failure mode that previously displayed a paragraph
+    # followed by {"turns": ... } in the transcript.
+    envelope_start = _re.search(r'\{\s*"turns"\s*:', cr)
+    if envelope_start and envelope_start.start() > 0:
+        visible = cr[:envelope_start.start()].strip().rstrip("`").strip()
+        if visible:
+            return _clean_turns([{
+                "agent": "orion",
+                "text": visible,
+                "confidence": "medium",
+                "status": "answer",
+            }])
+
+    # Salvage a text field from a malformed pure envelope. Field order is not
+    # guaranteed (title often appears between agent and text), and malformed
+    # output can reuse the quote before "status" as the text terminator. Match
+    # the text field itself rather than assuming a rigid object layout.
+    field_names = r'(?:agent|title|confidence|status|evidence)'
+    text_match = _re.search(
+        r'"text"\s*:\s*"(?P<text>.*?)'
+        r'(?=(?:"\s*,\s*"' + field_names + r'"\s*:)|'
+        r'(?:"' + field_names + r'"\s*:)|'
+        r'(?:"\s*\}\s*\]\s*\}?\s*$))',
+        cr,
+        _re.DOTALL,
+    )
+    if text_match:
+        salvage = text_match.group("text")
+        salvage = salvage.replace('\\"', '"').replace('\\n', ' ').strip()
+        salvage = salvage.rstrip(" ,")
+        if salvage:
+            agent_match = _re.search(r'"agent"\s*:\s*"(\w+)"', cr)
+            title_match = _re.search(r'"title"\s*:\s*"([^"]+)"', cr)
+            status_match = _re.search(
+                r'"status"\s*:\s*"(answer|done|needs_approval|blocked|monitoring)"',
+                cr,
+            )
+            turn = {
+                "agent": agent_match.group(1) if agent_match else "orion",
+                "text": salvage,
+                "confidence": "medium",
+                "status": status_match.group(1) if status_match else "answer",
+            }
+            if title_match:
+                turn["title"] = title_match.group(1)
+            return _clean_turns([turn])
+
+    # Salvage individual agent objects, INCLUDING a truncated final one. This
+    # handles responses cut off by max_tokens mid-stream.
     result = []
     for m in _re.finditer(r'\{\s*"agent"\s*:\s*"(\w+)"\s*,\s*"text"\s*:\s*"((?:[^"\\]|\\.)*)"', cr):
         agent, text = m.group(1), m.group(2)
@@ -8654,13 +8864,15 @@ def parse_turns(raw):
     if result:
         return _clean_turns(result)
 
-    # Total failure - strip JSON scaffolding so no raw JSON ever shows to the user
+    # Total failure - strip JSON scaffolding so no raw JSON ever shows to the user.
     clean = _re.sub(r'^\s*\{?\s*"turns"\s*:\s*\[?', '', cr)
     clean = _re.sub(r'"?\s*,?\s*"confidence"\s*:\s*"\w+"\s*\}?', '', clean)
     clean = _re.sub(r'\{?\s*"agent"\s*:\s*"\w+"\s*,\s*"text"\s*:\s*"', ' ', clean)
     clean = clean.replace('\\"', '"').replace('\\n', ' ').strip()
+    if _re.search(r'"\s*(?:agent|title|text|status|evidence)"\s*:', clean):
+        clean = "I could not format that response cleanly. Please ask me again."
     if not clean:
-        clean = cr
+        clean = "I could not format that response cleanly. Please ask me again."
     return [{"agent":"orion","text":clean,"confidence":"low"}]
 
 def _strip_markdown_for_voice(text):
@@ -8671,6 +8883,10 @@ def _strip_markdown_for_voice(text):
     the words, so a slip never reaches the owner's eyes or ears.
     """
     import re as _re
+    # Defence in depth: machine response envelopes are never user-facing text.
+    envelope = _re.search(r'\{\s*"turns"\s*:', text)
+    if envelope:
+        text = text[:envelope.start()].strip()
     # Bold/italic markers - keep the text, drop the ** or * or __ or _
     text = _re.sub(r'\*\*(.+?)\*\*', r'\1', text)
     text = _re.sub(r'__(.+?)__', r'\1', text)
@@ -8899,10 +9115,43 @@ def chat_api():
         if not verify_pin(request):
             return jsonify({"turns":[{"agent":"orion","text":"Authentication required.","confidence":"high"}]}), 401
 
+        # Persist owner truth BEFORE asking the model. A timeout or malformed
+        # model response must never make a fact the owner just stated disappear.
+        owner_facts_added = record_owner_memory(last_user_text_early, mem)
+        previous_assistant = None
+        for message in reversed(bh[:-1] if bh else []):
+            if message.get("role") == "assistant":
+                previous_assistant = message.get("content", "")
+                break
+        correction_recorded = False
+        if previous_assistant and last_user_text_early:
+            try:
+                previous_turns = (
+                    parse_turns(previous_assistant)
+                    if isinstance(previous_assistant, str) else []
+                )
+                detect_implicit_feedback(
+                    last_user_text_early, previous_turns, mem
+                )
+                correction_recorded = record_memory_correction(
+                    mem, last_user_text_early, previous_assistant
+                )
+            except Exception:
+                pass
+        memory_persisted = None
+        if owner_facts_added or correction_recorded:
+            memory_persisted = save_memory(
+                mem, None if active_company == "directorder" else active_company
+            )
+
         # Agents research their domains autonomously (every 3 sessions) - DirectOrder only for now
         run_proactive_research(mem, active_company)
 
-        mb   = build_memory_block(mem, last_user_text_early)
+        memory_context = (
+            build_group_memory_context(mem)
+            if active_company == "group" else mem
+        )
+        mb   = build_memory_block(memory_context, last_user_text_early)
         ec   = build_event_context()
         pi   = build_proactive_insights(mem)
         bb   = build_board_briefing(mem)
@@ -9042,7 +9291,11 @@ def chat_api():
         # Intelligent history management:
         # Keep last 8 turns verbatim (most recent context),
         # summarise older turns into a single compressed message.
-        raw_history = model_history if model_history else mem.get("history", [])[-30:]
+        # A new browser conversation starts clean. Durable owner facts are
+        # injected through the provenance-aware memory block above; replaying
+        # old assistant messages here made JARVIS repeat its own opinions and
+        # mistake them for established truth.
+        raw_history = model_history
         if len(raw_history) > 12:
             older   = raw_history[:-8]
             recent  = raw_history[-8:]
@@ -9077,18 +9330,6 @@ def chat_api():
             log_audit("signoff", content=last_user_text[:60])
             return jsonify({"turns": [], "signoff": True})
 
-        # Learn from the owner's reaction to the previous answer
-        prev_assistant = None
-        for m in reversed(bh[:-1] if bh else []):
-            if m.get("role") == "assistant":
-                prev_assistant = m.get("content","")
-                break
-        if prev_assistant and last_user_text:
-            try:
-                prev_turns_parsed = parse_turns(prev_assistant) if isinstance(prev_assistant,str) else []
-                detect_implicit_feedback(last_user_text, prev_turns_parsed, mem)
-                record_memory_correction(mem, last_user_text, prev_assistant)
-            except: pass
         chosen_model = pick_model(last_user_text, turn_count)
         log_audit("model_choice", content=chosen_model, meta={"q": last_user_text[:80]})
 
@@ -9161,7 +9402,6 @@ def chat_api():
         ]
         clean_history.append({"role": "assistant", "content": full})
         mem["history"] = clean_history[-40:]
-        record_owner_memory(last_user_text, mem)
         extract_entities(last_user_text, mem, active_company)
         extract_session_reflection(turns, mem, last_user_text)
 
@@ -9174,7 +9414,14 @@ def chat_api():
                             "session": mem.get("session_count",0)})
             log_decision(turn.get("agent",""), turn.get("text",""), mem)
 
-        save_memory(mem, None if active_company=="directorder" else active_company)
+        final_memory_save = save_memory(
+            mem, None if active_company=="directorder" else active_company
+        )
+        memory_persisted = (
+            bool(memory_persisted or final_memory_save)
+            if (owner_facts_added or correction_recorded)
+            else bool(final_memory_save)
+        )
 
         # Automatic personal-preference learning - ONLY when JARVIS spoke in its
         # own single voice (not a convened board), so nothing an agent said gets
@@ -9195,6 +9442,8 @@ def chat_api():
 
         return jsonify({"turns":turns,"searched":sq,"chart":chart_payload,
                         "grounded_by":used_tools,
+                        "memory_updated":bool(owner_facts_added or correction_recorded),
+                        "memory_persisted":bool(memory_persisted),
                         "company":active_company,
                         "company_name":(get_company(active_company)["name"] if active_company!="group" else "Orion Group"),
                         "company_switched":company_switched})

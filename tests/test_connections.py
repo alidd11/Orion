@@ -337,6 +337,73 @@ class ConnectionRegistryTests(unittest.TestCase):
         self.assertEqual(memory["facts"][0]["confidence"], "high")
         self.assertNotIn("Stripe", memory["facts"][0]["fact"])
 
+    def test_memory_learns_plain_owner_assertions_about_a_business(self):
+        memory = {"facts": []}
+        added = webhook.record_owner_memory(
+            "DirectOrder is not publicly available.", memory
+        )
+        self.assertEqual(added, 1)
+        self.assertEqual(
+            memory["facts"][0]["fact"],
+            "DirectOrder is not publicly available.",
+        )
+        self.assertGreaterEqual(memory["facts"][0]["score"], 4)
+
+    def test_latest_owner_assertion_replaces_its_contradiction(self):
+        memory = {"facts": []}
+        webhook.record_owner_memory(
+            "DirectOrder is publicly available.", memory
+        )
+        webhook.record_owner_memory(
+            "DirectOrder is not publicly available.", memory
+        )
+        self.assertEqual(len(memory["facts"]), 1)
+        self.assertEqual(
+            memory["facts"][0]["fact"],
+            "DirectOrder is not publicly available.",
+        )
+        self.assertEqual(
+            memory["facts"][0]["subject_key"],
+            "directorder availability",
+        )
+
+    def test_owner_truth_is_available_to_a_fresh_priority_query(self):
+        memory = {"session_count": 2, "facts": []}
+        webhook.record_owner_memory(
+            "DirectOrder is not publicly available.", memory
+        )
+        reloaded_memory = {
+            "session_count": 3,
+            "facts": [dict(memory["facts"][0])],
+        }
+        block = webhook.build_memory_block(
+            reloaded_memory,
+            "What do you remember about our current priorities?",
+        )
+        self.assertIn("DirectOrder is not publicly available", block)
+        self.assertIn("OWNER-STATED", block)
+
+    def test_fresh_group_context_reads_isolated_business_truths(self):
+        directorder = {"session_count": 8, "facts": []}
+        webhook.record_owner_memory(
+            "DirectOrder is not publicly available.", directorder
+        )
+        empty = {"session_count": 1, "facts": []}
+        with patch.object(
+            webhook,
+            "load_memory",
+            side_effect=[directorder, empty, empty],
+        ):
+            context = webhook.build_group_memory_context(
+                {"session_count": 2, "facts": []}
+            )
+        block = webhook.build_memory_block(
+            context,
+            "What do you remember about our current priorities?",
+        )
+        self.assertIn("[DirectOrder]", block)
+        self.assertIn("not publicly available", block)
+
     def test_memory_does_not_store_questions_or_short_commands(self):
         memory = {"facts": []}
         added = webhook.record_owner_memory(
@@ -391,6 +458,22 @@ class ConnectionRegistryTests(unittest.TestCase):
             memory["reflections"][0]["request"],
             "Check Eclipse Discord.",
         )
+        self.assertNotIn("summary", memory["reflections"][0])
+
+    def test_assistant_reflection_summaries_are_not_replayed_as_memory(self):
+        memory = {
+            "reflections": [{
+                "request": "What are our priorities?",
+                "summary": "JARVIS invented an urgent restaurant churn priority.",
+                "ts": "2026-07-29T12:00:00",
+            }],
+        }
+        block = webhook.build_memory_block(
+            memory,
+            "What are our priorities?",
+        )
+        self.assertIn("What are our priorities", block)
+        self.assertNotIn("invented an urgent restaurant", block)
 
     def test_structured_response_fields_survive_parsing(self):
         turns = webhook.parse_turns(
@@ -402,10 +485,38 @@ class ConnectionRegistryTests(unittest.TestCase):
         self.assertEqual(turns[0]["status"], "done")
         self.assertEqual(turns[0]["evidence"], ["Live connection registry"])
 
+    def test_malformed_trailing_envelope_never_leaks_into_reply(self):
+        raw = (
+            "DirectOrder is not publicly available. That remains a current "
+            "constraint. "
+            '{"turns":[{"agent":"orion","title":"Current priority",'
+            '"text":"DirectOrder remains private., "status":"answer",'
+            '"evidence":["Owner statement"]}]}'
+        )
+        turns = webhook.parse_turns(raw)
+        self.assertEqual(len(turns), 1)
+        self.assertIn("DirectOrder is not publicly available", turns[0]["text"])
+        self.assertNotIn('{"turns"', turns[0]["text"])
+        self.assertNotIn('"status"', turns[0]["text"])
+
+    def test_malformed_pure_envelope_salvages_text_without_json(self):
+        raw = (
+            '{"turns":[{"agent":"orion","title":"Current priority",'
+            '"text":"DirectOrder remains private., "status":"answer",'
+            '"evidence":["Owner statement"]}]}'
+        )
+        turns = webhook.parse_turns(raw)
+        self.assertEqual(len(turns), 1)
+        self.assertIn("DirectOrder remains private", turns[0]["text"])
+        self.assertNotIn('"status"', turns[0]["text"])
+        self.assertNotIn('{"turns"', turns[0]["text"])
+
     def test_workspace_surfaces_memory_automation_and_safe_response_rendering(self):
         self.assertIn('id="empty-memory-title"', webhook.CHAT_PAGE)
         self.assertIn('id="empty-automation-title"', webhook.CHAT_PAGE)
         self.assertIn("lp-memory-grid", webhook.CHAT_PAGE)
+        self.assertIn("Saved to durable memory", webhook.CHAT_PAGE)
+        self.assertIn("#command-empty[hidden]{display:none}", webhook.CHAT_PAGE)
         self.assertIn("body.textContent = text", webhook.CHAT_PAGE)
         self.assertNotIn("d.innerHTML = '<span class=\"tmeta\">'+label", webhook.CHAT_PAGE)
 
