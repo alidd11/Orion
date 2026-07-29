@@ -7,3 +7,4 @@ pywebpush==2.0.0
 python-json-logger>=2.0.0
 pyyaml>=6.0
 python-dotenv>=1.0.0
+PyJWT[crypto]>=2.10.1

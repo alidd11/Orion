@@ -186,6 +186,55 @@ DISCORD_WEBHOOK_SECRET = os.environ.get("DISCORD_WEBHOOK_SECRET", "")
 # enough - nothing here needs write access.
 GITHUB_TOKEN = _env_first("GITHUB_TOKEN", "GH_TOKEN")
 GITHUB_API_BASE = "https://api.github.com"
+GITHUB_APP_ID = os.environ.get("GITHUB_APP_ID", "")
+GITHUB_APP_INSTALLATION_ID = os.environ.get("GITHUB_APP_INSTALLATION_ID", "")
+GITHUB_APP_PRIVATE_KEY = os.environ.get("GITHUB_APP_PRIVATE_KEY", "").replace("\\n", "\n")
+_GITHUB_APP_TOKEN_CACHE = {"token": "", "expires_at": 0}
+
+def _github_credentials_configured():
+    return bool(GITHUB_TOKEN or (
+        GITHUB_APP_ID and GITHUB_APP_INSTALLATION_ID and GITHUB_APP_PRIVATE_KEY
+    ))
+
+def _github_auth_token():
+    """Return a short-lived GitHub App installation token, or the legacy PAT.
+
+    The App path is preferred because it can be installed on only the three
+    business repositories and revoked centrally. Installation tokens expire
+    automatically; the private key never leaves Railway.
+    """
+    if GITHUB_APP_ID and GITHUB_APP_INSTALLATION_ID and GITHUB_APP_PRIVATE_KEY:
+        cached = _GITHUB_APP_TOKEN_CACHE
+        if cached["token"] and time.time() < cached["expires_at"] - 120:
+            return cached["token"]
+        try:
+            import jwt
+            now = int(time.time())
+            app_jwt = jwt.encode(
+                {"iat": now - 30, "exp": now + 540, "iss": GITHUB_APP_ID},
+                GITHUB_APP_PRIVATE_KEY,
+                algorithm="RS256",
+            )
+            response = requests.post(
+                GITHUB_API_BASE + "/app/installations/" +
+                GITHUB_APP_INSTALLATION_ID + "/access_tokens",
+                headers={
+                    "Authorization": "Bearer " + app_jwt,
+                    "Accept": "application/vnd.github+json",
+                    "X-GitHub-Api-Version": "2022-11-28",
+                },
+                timeout=12,
+            )
+            if response.ok:
+                data = response.json()
+                cached["token"] = data.get("token", "")
+                cached["expires_at"] = now + 50 * 60
+                return cached["token"]
+            logger.warning("GitHub App token exchange failed: HTTP %s", response.status_code)
+        except Exception as e:
+            logger.warning("GitHub App authentication failed: %s", str(e)[:180])
+        return ""
+    return GITHUB_TOKEN
 
 # ─────────────────────────────────────────────────────────────────────────────
 # HOLDING COMPANY STRUCTURE
@@ -430,12 +479,13 @@ def _ticket_call(path, payload=None):
 
 def _github_api(path):
     """GET against the real GitHub REST API. Returns (ok, data_or_error_str)."""
-    if not GITHUB_TOKEN:
+    token = _github_auth_token()
+    if not token:
         return False, "github_token_not_configured"
     try:
         r = requests.get(
             GITHUB_API_BASE + path,
-            headers={"Authorization": "Bearer " + GITHUB_TOKEN,
+            headers={"Authorization": "Bearer " + token,
                      "Accept": "application/vnd.github+json",
                      "X-GitHub-Api-Version": "2022-11-28"},
             timeout=10)
@@ -452,12 +502,13 @@ def _github_api(path):
 def _github_api_post(path, body):
     """POST against the real GitHub REST API (used for workflow_dispatch).
     Returns (ok, data_or_error_str) - same shape as _github_api."""
-    if not GITHUB_TOKEN:
+    token = _github_auth_token()
+    if not token:
         return False, "github_token_not_configured"
     try:
         r = requests.post(
             GITHUB_API_BASE + path,
-            headers={"Authorization": "Bearer " + GITHUB_TOKEN,
+            headers={"Authorization": "Bearer " + token,
                      "Accept": "application/vnd.github+json",
                      "X-GitHub-Api-Version": "2022-11-28"},
             json=body, timeout=15)
@@ -486,7 +537,7 @@ def dispatch_coding_agent(company, title, description, agent="claude"):
     here, it is a requirement on how that workflow is authored.
 
     Always returns an honest, specific reason when a prerequisite is
-    missing (no repo configured, no GITHUB_TOKEN, no workflow configured)
+    missing (no repo configured, no GitHub App/PAT credential, no workflow configured)
     rather than ever implying a dispatch happened when it did not.
     """
     comp = get_company(company) if company else None
@@ -496,8 +547,8 @@ def dispatch_coding_agent(company, title, description, agent="claude"):
     if not repo:
         return ("No GitHub repo configured for " + comp["name"] + " - set GITHUB_REPO_" +
                 comp["id"].upper() + " before a coding agent can be dispatched against it.")
-    if not GITHUB_TOKEN:
-        return "GitHub is not connected (GITHUB_TOKEN not set) - cannot dispatch a coding agent run."
+    if not _github_credentials_configured():
+        return "GitHub is not connected - configure the scoped GitHub App before dispatching a coding agent run."
     workflow = (os.environ.get("CODING_AGENT_WORKFLOW_" + comp["id"].upper(), "")
                 or os.environ.get("CODING_AGENT_WORKFLOW", ""))
     if not workflow:
@@ -552,9 +603,9 @@ def get_ci_status(company=None):
     if not repo:
         return {"state": "error", "sha": None,
                 "text": "No GitHub repo configured for " + comp["name"] + " - set GITHUB_REPO_" + comp["id"].upper() + "."}
-    if not GITHUB_TOKEN:
+    if not _github_credentials_configured():
         return {"state": "error", "sha": None,
-                "text": "GitHub is not connected (GITHUB_TOKEN not set) - can't check build status."}
+                "text": "GitHub is not connected - the scoped GitHub App is not configured."}
 
     ok, repo_data = _github_api("/repos/" + repo)
     if not ok:
@@ -3559,7 +3610,7 @@ TOOLS = [
          "acceptance": {"type": "string", "description": "How to know the change worked - the observable result once it is done."}
      }, "required": ["agent","title","rationale","spec"]}},
     {"name": "dispatch_coding_agent",
-     "description": "Propose dispatching a REAL autonomous coding agent (Claude Code or Codex) to implement a specific, well-specified change directly in the named business's own repo - NOT a spec for the owner or Lovable to act on manually (that's propose_change). This actually triggers a GitHub Actions run in that repo which writes code and opens a pull request. Always queued for owner approval, no exceptions - real code shipped to a real repo is hard to undo. Only use when the task is concrete and unambiguous enough for an agent to execute without further clarification from the owner; use github.fetch first to read the actual repo if code context is needed so the task description references real files, not assumptions. Requires GITHUB_TOKEN and a coding-agent workflow configured on that repo - if either is missing, this will say so honestly rather than implying anything ran.",
+     "description": "Propose dispatching a REAL autonomous coding agent (Claude Code or Codex) to implement a specific, well-specified change directly in the named business's own repo - NOT a spec for the owner or Lovable to act on manually (that's propose_change). This actually triggers a GitHub Actions run in that repo which writes code and opens a pull request. Always queued for owner approval, no exceptions - real code shipped to a real repo is hard to undo. Only use when the task is concrete and unambiguous enough for an agent to execute without further clarification from the owner; use github.fetch first to read the actual repo if code context is needed so the task description references real files, not assumptions. Requires the scoped GitHub App and a coding-agent workflow configured on that repo - if either is missing, this will say so honestly rather than implying anything ran.",
      "input_schema": {"type": "object", "properties": {
          "company": {"type": "string", "description": "directorder | eclipse | desklabs - whose repo to dispatch against"},
          "agent": {"type": "string", "description": "claude | codex - which coding agent to run"},
@@ -3959,10 +4010,39 @@ body::before{
   #jarvis-badge{width:150px;height:150px}
   #orb-tap{width:190px;height:190px}
   #badge-clock{transform:translate(-50%,calc(-50% + 108px))}
-  #transcript{padding-left:14px;padding-right:14px}
-  .tmsg{font-size:13.5px}
-  #centre-label{bottom:82px}
-  #kb-btn::after{content:"Command"}
+  #transcript-wrap{
+    top:54%;bottom:104px;padding:34px 12px 8px;
+    -webkit-mask-image:linear-gradient(180deg,transparent,#000 28px,#000 calc(100% - 18px),transparent);
+    mask-image:linear-gradient(180deg,transparent,#000 28px,#000 calc(100% - 18px),transparent)
+  }
+  #transcript{padding:4px 0 22px;gap:11px}
+  .tmsg{font-size:14px;line-height:1.55}
+  .tmsg.you,.tmsg.user{
+    align-self:flex-end;max-width:88%;padding:10px 13px;text-align:left;
+    color:#f0dcae;background:rgba(242,200,121,.055);
+    border:1px solid rgba(242,200,121,.13);border-radius:14px 14px 4px 14px
+  }
+  .tmsg.orion{
+    padding:15px 16px 16px 18px;border-radius:16px 16px 16px 5px;
+    font-size:14.5px;line-height:1.62;color:#e1edf4;
+    background:linear-gradient(145deg,rgba(13,24,35,.94),rgba(8,15,24,.86));
+    border-color:rgba(117,229,213,.13);
+    box-shadow:0 18px 52px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.025)
+  }
+  .tmeta{margin-bottom:5px;font-size:7px;color:rgba(117,229,213,.62)}
+  #centre-label{bottom:78px}
+  #bottom{padding-bottom:calc(env(safe-area-inset-bottom,0px) + 14px)}
+  #controls{gap:12px}
+  #kb-btn{
+    min-width:116px;height:44px;padding:0 17px;
+    background:rgba(10,20,30,.82);border-color:rgba(117,229,213,.16);
+    box-shadow:0 12px 34px rgba(0,0,0,.32),inset 0 1px 0 rgba(255,255,255,.03)
+  }
+  #kb-btn::after{content:"Command";font-size:8px;letter-spacing:.14em}
+  .hud-chip{
+    bottom:calc(env(safe-area-inset-bottom,0px) + 18px);padding:8px 10px;
+    color:#71889a;border-color:rgba(117,229,213,.1);background:rgba(7,14,22,.82)
+  }
   #agent-panel,#live-panel{left:8px;right:8px;bottom:8px;width:auto;height:82vh}
 }
 @media (prefers-reduced-motion:reduce){
@@ -6211,14 +6291,15 @@ def _probe_calendar():
 def _probe_github(company_id, comp):
     repo = comp.get("github_repo", "")
     name = comp["name"] + " GitHub"
-    if not repo or not GITHUB_TOKEN:
+    credentials_ready = _github_credentials_configured()
+    if not repo or not credentials_ready:
         missing = []
         if not repo:
             missing.append("repository")
-        if not GITHUB_TOKEN:
-            missing.append("token")
+        if not credentials_ready:
+            missing.append("GitHub App credentials")
         return _connection(name, "engineering", "not_configured",
-                           "Missing " + " and ".join(missing) + ".", bool(repo or GITHUB_TOKEN))
+                           "Missing " + " and ".join(missing) + ".", bool(repo or credentials_ready))
     ci = get_ci_status(company_id)
     state = ci.get("state", "error")
     mapped = "connected" if state in ("success", "pending", "failure", "none") else "error"
@@ -8532,7 +8613,7 @@ def build_dashboard_snapshot():
     for cid, comp in COMPANIES.items():
         entry = {"name": comp["name"]}
 
-        if comp.get("github_repo") and GITHUB_TOKEN:
+        if comp.get("github_repo") and _github_credentials_configured():
             try:
                 entry["ci"] = get_ci_status(cid)
             except Exception as e:
@@ -9118,7 +9199,7 @@ def _maybe_check_ci_health():
         return
     _last_ci_check_ts = time.time()
     for company_id, comp in COMPANIES.items():
-        if not comp.get("github_repo") or not GITHUB_TOKEN:
+        if not comp.get("github_repo") or not _github_credentials_configured():
             continue
         try:
             result = get_ci_status(company_id)

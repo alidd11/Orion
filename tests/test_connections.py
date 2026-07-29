@@ -9,6 +9,27 @@ import webhook
 
 
 class ConnectionRegistryTests(unittest.TestCase):
+    def test_github_app_credentials_count_as_configured(self):
+        with patch.object(webhook, "GITHUB_TOKEN", ""), \
+             patch.object(webhook, "GITHUB_APP_ID", "123"), \
+             patch.object(webhook, "GITHUB_APP_INSTALLATION_ID", "456"), \
+             patch.object(webhook, "GITHUB_APP_PRIVATE_KEY", "private-key"):
+            self.assertTrue(webhook._github_credentials_configured())
+
+    def test_partial_github_app_credentials_do_not_count_as_configured(self):
+        with patch.object(webhook, "GITHUB_TOKEN", ""), \
+             patch.object(webhook, "GITHUB_APP_ID", "123"), \
+             patch.object(webhook, "GITHUB_APP_INSTALLATION_ID", ""), \
+             patch.object(webhook, "GITHUB_APP_PRIVATE_KEY", "private-key"):
+            self.assertFalse(webhook._github_credentials_configured())
+
+    def test_legacy_github_token_remains_a_supported_fallback(self):
+        with patch.object(webhook, "GITHUB_TOKEN", "legacy-token"), \
+             patch.object(webhook, "GITHUB_APP_ID", ""), \
+             patch.object(webhook, "GITHUB_APP_INSTALLATION_ID", ""), \
+             patch.object(webhook, "GITHUB_APP_PRIVATE_KEY", ""):
+            self.assertTrue(webhook._github_credentials_configured())
+
     def test_bot_overview_without_ok_flag_is_connected(self):
         payload = {"members": 42, "open_tickets": 3}
         with patch.object(webhook, "_desklabs_call", return_value=payload):
