@@ -4048,6 +4048,79 @@ body::before{
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
 }
+
+/* ── JARVIS Workspace 2.0 ──────────────────────────────────────────────── */
+#workspace-overview{position:fixed;z-index:7;top:104px;left:264px;right:390px;display:grid;gap:18px;pointer-events:none}
+.workspace-kicker{font:500 10px/1.2 'DM Mono',monospace;letter-spacing:.16em;text-transform:uppercase;color:var(--cyan)}
+.workspace-title{font-size:clamp(25px,3vw,42px);line-height:1.08;letter-spacing:-.045em;color:#f4f8fb;max-width:640px}
+.workspace-title span{color:#7d8b98;font-weight:400}
+.workspace-sub{font-size:13px;color:var(--muted);margin-top:-8px}
+.overview-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;max-width:690px}
+.overview-card{min-height:84px;padding:14px 15px;border:1px solid var(--line);border-radius:14px;background:rgba(10,17,26,.78);box-shadow:inset 0 1px rgba(255,255,255,.025)}
+.overview-card span{display:block;font:500 8px/1.2 'DM Mono',monospace;letter-spacing:.12em;text-transform:uppercase;color:var(--faint)}
+.overview-card strong{display:block;margin-top:9px;font-size:21px;line-height:1;color:#edf6fa;font-weight:600}
+.overview-card small{display:block;margin-top:7px;font-size:10px;color:var(--muted)}
+.overview-card.attention strong{color:var(--amber)}
+#workspace-actions{position:fixed;z-index:7;right:24px;top:105px;width:336px;display:flex;flex-direction:column;gap:12px}
+.workspace-panel{border:1px solid var(--line);border-radius:16px;background:rgba(9,16,25,.9);padding:16px;box-shadow:0 18px 55px rgba(0,0,0,.18)}
+.workspace-panel-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
+.workspace-panel-head b{font:500 9px/1 'DM Mono',monospace;letter-spacing:.13em;text-transform:uppercase;color:#c9d6e0}
+.workspace-panel-head button{border:0;background:none;color:var(--cyan);font:500 9px/1 'DM Mono',monospace;cursor:pointer}
+.workspace-health{display:flex;align-items:center;gap:11px}
+.workspace-health i{width:9px;height:9px;border-radius:50%;background:var(--cyan);box-shadow:0 0 12px rgba(117,229,213,.55)}
+.workspace-health strong{display:block;font-size:14px;color:#e5edf3}
+.workspace-health span{display:block;margin-top:3px;font-size:11px;color:var(--muted)}
+.quick-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.quick-action{pointer-events:auto;text-align:left;padding:12px;border:1px solid var(--line);border-radius:11px;background:rgba(120,156,184,.04);color:#b9c7d2;font:500 10px/1.35 'DM Mono',monospace;cursor:pointer}
+.quick-action:hover{border-color:rgba(117,229,213,.28);color:#e8f7f5;background:rgba(117,229,213,.05)}
+#mobile-tabs{display:none}
+
+@media (min-width:901px){
+  #header{right:auto;bottom:0;width:232px;height:auto;padding:28px 20px;flex-direction:column;align-items:stretch;justify-content:flex-start;border-right:1px solid var(--line);border-bottom:0}
+  #header-left{display:block;flex:none}
+  #logo{margin-bottom:32px}
+  #roster-row{border:0;padding:0;display:grid;grid-template-columns:repeat(5,28px);gap:10px}
+  #header-right{margin-top:auto;flex-direction:column-reverse;align-items:stretch;padding:0;text-align:left}
+  #live-btn{width:100%;padding:11px 12px;text-align:left}
+  #clock{padding:0 4px}
+  #state-txt{padding:0 4px}
+  #c,#gl,#jarvis-badge,#orb-tap,#agent-speaking,#badge-clock,#centre-label,.hud-chip{display:none!important}
+  #transcript-wrap{top:310px;bottom:116px;left:264px;right:390px;width:auto;transform:none}
+  #text-row{width:auto;margin:0 390px 0 264px}
+  #bottom{left:232px}
+}
+
+@media (max-width:900px){
+  body::before{opacity:.12;background-size:42px 42px}
+  #c,#gl,#jarvis-badge,#orb-tap,#agent-speaking,#badge-clock,#centre-label,.hud-chip{display:none!important}
+  #workspace-overview{top:calc(max(env(safe-area-inset-top,0px),44px) + 74px);left:16px;right:16px;gap:12px}
+  .workspace-title{font-size:27px;max-width:330px}
+  .workspace-sub{font-size:12px;margin-top:-4px}
+  .overview-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+  .overview-card{min-height:74px;padding:11px 10px}
+  .overview-card strong{font-size:18px;margin-top:8px}
+  .overview-card small{font-size:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #workspace-actions{display:none}
+  #transcript-wrap{top:calc(max(env(safe-area-inset-top,0px),44px) + 285px);bottom:132px;padding:0 12px}
+  #transcript{padding:14px 0 30px}
+  #bottom{padding:0 12px calc(env(safe-area-inset-bottom,0px) + 66px);background:linear-gradient(0deg,#060a10 76%,transparent)}
+  #controls{display:none}
+  #text-row,#text-row.show{display:flex!important;width:auto;margin:0;padding:8px 0}
+  #inp{min-width:0;height:48px;border-radius:14px;padding:12px 14px}
+  #snd{width:48px;padding:0;font-size:0;border-radius:14px}
+  #snd::after{content:"↑";font-size:20px;font-family:system-ui}
+  #mobile-tabs{position:fixed;z-index:12;left:0;right:0;bottom:0;height:calc(58px + env(safe-area-inset-bottom,0px));padding:0 22px env(safe-area-inset-bottom,0px);display:flex;align-items:center;justify-content:space-around;border-top:1px solid var(--line);background:rgba(6,10,16,.96);backdrop-filter:blur(20px)}
+  .mobile-tab{border:0;background:none;color:#586a79;font:500 8px/1 'DM Mono',monospace;letter-spacing:.07em;text-transform:uppercase;display:grid;gap:6px;justify-items:center}
+  .mobile-tab::before{font-size:16px}
+  .mobile-tab.active{color:var(--cyan)}
+  .mobile-tab.home::before{content:"⌂"}.mobile-tab.live::before{content:"◫"}.mobile-tab.team::before{content:"◉"}
+  #agent-panel,#live-panel{bottom:calc(62px + env(safe-area-inset-bottom,0px));height:calc(78vh - env(safe-area-inset-bottom,0px))}
+}
+
+@media (max-width:380px){
+  .workspace-title{font-size:24px}.workspace-sub{display:none}
+  #transcript-wrap{top:calc(max(env(safe-area-inset-top,0px),44px) + 250px)}
+}
 </style>
 </head>
 <body>
@@ -4091,11 +4164,44 @@ body::before{
   </div>
 </div>
 
+<section id="workspace-overview" aria-label="Operations overview">
+  <div class="workspace-kicker">Group command centre</div>
+  <h1 class="workspace-title">Good evening. <span>What needs moving?</span></h1>
+  <p class="workspace-sub">One place to brief the group, review risk and direct the work.</p>
+  <div class="overview-grid">
+    <div class="overview-card"><span>Systems</span><strong id="overview-live">—</strong><small>connected now</small></div>
+    <div class="overview-card attention"><span>Attention</span><strong id="overview-attention">—</strong><small>items to review</small></div>
+    <div class="overview-card"><span>Queue</span><strong id="overview-queue">—</strong><small>awaiting approval</small></div>
+  </div>
+</section>
+
+<aside id="workspace-actions" aria-label="Workspace shortcuts">
+  <div class="workspace-panel">
+    <div class="workspace-panel-head"><b>System health</b><button type="button" data-open-live>View all</button></div>
+    <div class="workspace-health"><i></i><div><strong id="health-title">Checking connections</strong><span id="health-detail">Refreshing live status…</span></div></div>
+  </div>
+  <div class="workspace-panel">
+    <div class="workspace-panel-head"><b>Ask JARVIS</b></div>
+    <div class="quick-actions">
+      <button class="quick-action" data-prompt="Give me the group brief">Group brief</button>
+      <button class="quick-action" data-prompt="What needs my attention?">Needs attention</button>
+      <button class="quick-action" data-prompt="How are all connections?">Connection health</button>
+      <button class="quick-action" data-prompt="What is awaiting approval?">Approvals</button>
+    </div>
+  </div>
+</aside>
+
 <div id="live-panel">
   <div id="lp-handle"></div>
   <div id="ap-title">Live</div>
   <div id="lp-scroll"></div>
 </div>
+
+<nav id="mobile-tabs" aria-label="Primary navigation">
+  <button class="mobile-tab home active" type="button">Command</button>
+  <button class="mobile-tab live" type="button" data-open-live>Live</button>
+  <button class="mobile-tab team" type="button" data-open-team>Team</button>
+</nav>
 
 <div id="centre-label">Tap the mic to talk</div>
 <div id="hud-left" class="hud-chip">Awaiting live telemetry</div>
@@ -4685,6 +4791,18 @@ function refreshDashboard() {
       var btn = document.getElementById('live-btn');
       var actionNeeded = (connections && ((connections.counts.error || 0) +
         (connections.counts.unreachable || 0) + (connections.counts.action_required || 0))) || 0;
+      var connectedCount = (connections && connections.counts.connected) || 0;
+      var pendingCount = d.pending_count || 0;
+      var overviewLive = document.getElementById('overview-live');
+      var overviewAttention = document.getElementById('overview-attention');
+      var overviewQueue = document.getElementById('overview-queue');
+      var healthTitle = document.getElementById('health-title');
+      var healthDetail = document.getElementById('health-detail');
+      if (overviewLive) overviewLive.textContent = connectedCount;
+      if (overviewAttention) overviewAttention.textContent = actionNeeded;
+      if (overviewQueue) overviewQueue.textContent = pendingCount;
+      if (healthTitle) healthTitle.textContent = actionNeeded ? actionNeeded + ' connection item' + (actionNeeded === 1 ? '' : 's') + ' need attention' : 'All connected systems healthy';
+      if (healthDetail) healthDetail.textContent = connectedCount + ' integrations live · checked just now';
       if (btn) btn.classList.toggle('has-alert', (d.pending_count || 0) > 0 || actionNeeded > 0);
       var leftHud = document.getElementById('hud-left');
       var rightHud = document.getElementById('hud-right');
@@ -4726,6 +4844,19 @@ function hideLivePanel(){ document.getElementById('live-panel').classList.remove
     hideLivePanel();
   });
 })();
+
+document.querySelectorAll('[data-open-live]').forEach(function(button){
+  button.addEventListener('click', function(event){ event.stopPropagation(); showLivePanel(); });
+});
+document.querySelectorAll('[data-open-team]').forEach(function(button){
+  button.addEventListener('click', function(event){ event.stopPropagation(); showAgentPanel(); });
+});
+document.querySelectorAll('.quick-action').forEach(function(button){
+  button.addEventListener('click', function(){
+    var prompt = button.getAttribute('data-prompt');
+    if (prompt) sendMsg(prompt);
+  });
+});
 
 // Each agent orbits at its own speed
 var agentAngles = AGENTS.map(function(ag, i) { return i * (Math.PI * 2 / AGENTS.length); });
