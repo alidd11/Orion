@@ -298,11 +298,39 @@ DESKLABS_MODERATION_SECRET = os.environ.get("DESKLABS_MODERATION_SECRET", "")
 DESKLABS_TICKET_URL    = os.environ.get("DESKLABS_TICKET_URL", "").rstrip("/")
 DESKLABS_TICKET_SECRET = os.environ.get("DESKLABS_TICKET_SECRET", "")
 
+def _bot_health_probe(base_url):
+    """
+    Diagnoses WHY a DeskLabs bot bridge call failed, instead of leaving it at
+    a bare error code. Each bot exposes an unsigned GET /health - hitting it
+    directly distinguishes 'nothing is listening at this URL at all' (wrong
+    URL, service not deployed, service crashed at boot) from 'the service is
+    up but this specific route is missing' (an older deploy behind main) or
+    'the service is up but Discord itself isn't ready yet'.
+    """
+    try:
+        r = requests.get(base_url + "/health", timeout=8)
+    except Exception:
+        return ("unreachable - DISCORD_ADMIN_URL/DESKLABS_MODERATION_URL/DESKLABS_TICKET_URL may point to the "
+                "wrong host, or that bot service is not actually deployed/running")
+    if r.status_code == 404:
+        return "the base URL itself returns 404 on /health - wrong URL, or a different (non-bot) service is running there"
+    if not r.ok:
+        return "the service responded but /health itself failed (http_" + str(r.status_code) + ") - check its logs"
+    try:
+        data = r.json()
+    except Exception:
+        return "the service is reachable but /health did not return valid JSON - possibly a proxy or wrong service"
+    if data.get("ready") is False:
+        return "the service is reachable and healthy, but the Discord client itself is not ready - check DISCORD_BOT_TOKEN/GUILD_ID on that service"
+    return "the service is reachable and healthy - this specific API route is likely missing on the deployed build (check it's running the latest code)"
+
 def _desklabs_call(base_url, secret, not_configured_error, path, payload=None):
     """
     Shared signed-request client for any DeskLabs bot's read API. Returns a
     dict {"ok": bool, ...}. Never raises - on any failure returns
     {"ok": False, "error": "..."} so one bot's hiccup can't break a chat turn.
+    A 404 specifically gets a follow-up /health probe so the error explains
+    WHY, not just that it happened - "still 404" alone isn't actionable.
     """
     if not base_url:
         return {"ok": False, "error": not_configured_error}
@@ -322,6 +350,8 @@ def _desklabs_call(base_url, secret, not_configured_error, path, payload=None):
             },
             timeout=10,
         )
+        if resp.status_code == 404:
+            return {"ok": False, "error": "http_404: " + _bot_health_probe(base_url)}
         if resp.status_code != 200:
             return {"ok": False, "error": "http_" + str(resp.status_code)}
         return resp.json()
@@ -1416,21 +1446,17 @@ def delete_push_subscription(endpoint):
 def _post_discord_message(channel_id, content):
     """
     Posts a real message to the Eclipse Discord via the community bot's admin
-    API. The bot's existing endpoints (/api/overview, /api/member,
-    /api/recent-messages) are read-only; this assumes the same bot exposes a
-    write counterpart at /api/send-message, signed the same way. If that
-    endpoint does not exist yet on the bot side, this fails honestly (a
-    plain HTTP/connection error) rather than pretending to have posted -
-    wiring the real endpoint is DeskLabs-side work, not something to fake here.
+    API's /api/post-message write endpoint (alidd11/eclipse_bot src/index.js),
+    signed the same way as the read-only endpoints. If it fails, this reports
+    honestly (the real HTTP/connection error) rather than pretending to have
+    posted.
     """
     _require_authorized_execution("_post_discord_message")
     if not channel_id or not content:
         return "Missing channel or message content."
-    r = _discord_admin_call("/api/send-message", {"channelId": channel_id, "content": content})
+    r = _discord_admin_call("/api/post-message", {"channelId": channel_id, "content": content})
     if not r.get("ok"):
-        return ("Could not post to Discord (" + str(r.get("error", "unknown")) + "). If the community bot "
-                "doesn't yet expose a /api/send-message write endpoint, that needs adding on the bot side "
-                "before this can actually post.")
+        return "Could not post to Discord (" + str(r.get("error", "unknown")) + ")."
     return "Posted to Discord channel " + channel_id + "."
 
 def send_push(title, body, url="/"):
@@ -3191,6 +3217,8 @@ You are one voice here - JARVIS, the chairman. Not a board, not ten people. Meas
 
 You can pull real data from either company's platform when you need it to reason. Ground your group-level thinking in what is actually happening in each business, not vibes.
 
+When the owner asks how the integrations/connections are doing - Discord, Calendar, Stripe, CI - call get_connections_status and report exactly what it says, including the specific reason behind any failure. Never just repeat "still 404" or "not connected" from memory of a past answer - call the tool fresh every time, since a fix on the owner's end (redeploying the bot, reconnecting Calendar) can change the real state between sessions and a stale repeat would be dishonest.
+
 ANSWER FIRST, THEN STOP: when the owner asks something concrete across the portfolio - "how's finances", "how are we doing" - lead with the direct answer per company in the first line: "DirectOrder: [amount]. Eclipse: [amount]." Then, only if genuinely relevant, one short line of chairman-level context or a flag. Do not investigate, do not explain methodology, do not walk through reasoning unless asked. Numbers first, insight second, nothing else unless asked for it.
 
 RESPONSE FORMAT:
@@ -3298,6 +3326,9 @@ TOOLS = [
      }, "required": ["ticket_id"]}},
     {"name": "get_ci_status",
      "description": "Check the REAL, live build/CI status of the platform's repo directly from GitHub - is the last commit green, failing, or still running, who committed it, and when. Use whenever the owner asks 'is the build okay', 'did the deploy break', 'is CI passing', or before Forge/Nova give a technical opinion that assumes the codebase is in a working state. Read-only. If GitHub is not connected or the repo has no CI configured, says so honestly rather than guessing.",
+     "input_schema": {"type": "object", "properties": {}}},
+    {"name": "get_connections_status",
+     "description": "Check every real external integration (Discord bot bridge, Google Calendar, Stripe) and report exactly what's working, what isn't, and WHY - not just 'connected' or 'not connected'. Use whenever the owner asks 'what's our connections like', 'what's broken', 'are we still having issues with X', or anything like a status/health check across integrations. Each check is genuinely live (no cached guesses) and a failure comes back with a SPECIFIC, actionable reason (wrong URL vs service down vs old deploy vs expired OAuth token vs never configured) rather than a bare error code.",
      "input_schema": {"type": "object", "properties": {}}},
     {"name": "get_competitive_intel",
      "description": "Get the findings from the last automatic competitive intelligence sweep - real web searches about competitors, assessed for anything genuinely new. For DirectOrder/Eclipse this means pricing changes, policy shifts, funding, PR problems. For DeskLabs this means genuine product opportunities - a feature gap, an underserved pricing tier, a real complaint pattern. This is Scout's domain. Use when the owner asks what competitors are up to, wants product ideas, or asks what to build next. If no sweep has run yet or nothing was found, says so honestly rather than guessing.",
@@ -5525,13 +5556,92 @@ def get_discord_stats(days=7):
 
     return result
 
+def google_calendar_status():
+    """
+    Honest, SPECIFIC diagnosis of why Google Calendar is or isn't connected -
+    distinguishing the real failure modes instead of one generic "not
+    connected" message that doesn't tell the owner what to actually do:
+      - not_configured   : GOOGLE_CLIENT_ID/SECRET/REDIRECT_URI aren't set
+      - never_connected  : configured, but /auth/google has never been completed
+      - refresh_failed   : was connected before, but the refresh token no
+                           longer works - almost always the Google OAuth
+                           consent screen still being in "Testing" status,
+                           which expires refresh tokens after 7 days
+      - connected        : a valid access token is available right now
+    Returns {"state": ..., "text": ...}.
+    """
+    if not (GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET and GOOGLE_REDIRECT_URI):
+        return {"state": "not_configured",
+                "text": ("Google Calendar is not configured - GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and "
+                          "GOOGLE_REDIRECT_URI need to be set on the Railway service before it can be connected.")}
+    token = load_google_token()
+    if not token:
+        return {"state": "never_connected",
+                "text": ("Google Calendar is configured but has never been connected. Visit /auth/google in a "
+                          "browser and log in with your Google account to connect it - one-time, takes 30 seconds.")}
+    access_token = get_valid_google_access_token()
+    if access_token:
+        return {"state": "connected", "text": "Google Calendar is connected and the access token is valid."}
+    return {"state": "refresh_failed",
+            "text": ("Google Calendar was connected before, but the token can no longer be refreshed. This is "
+                      "almost always because the Google Cloud OAuth consent screen is still in \"Testing\" "
+                      "publishing status, which expires refresh tokens after 7 days regardless of use - not a "
+                      "bug, a deliberate tradeoff to avoid Google's multi-week verification process. Visit "
+                      "/auth/google again to reconnect (30 seconds), or publish the OAuth consent screen to "
+                      "\"Production\" in Google Cloud Console so this stops happening every week.")}
+
+def get_connections_status():
+    """
+    One honest, specific status check across every real external integration -
+    the Discord bot bridge (all three DeskLabs bots), Google Calendar, Stripe,
+    and GitHub CI per company. Each check is genuinely live, never cached or
+    guessed. A failure names WHY (using the same diagnostics the individual
+    tools use - see _bot_health_probe, google_calendar_status), so "what's our
+    connections like" produces something actionable instead of a bare "still
+    404" / "not connected" with no next step.
+    """
+    lines = []
+
+    bots = [
+        ("Discord (community bot)", DISCORD_ADMIN_URL, DISCORD_ADMIN_SECRET, "discord_admin_not_configured"),
+        ("ModerationDesk", DESKLABS_MODERATION_URL, DESKLABS_MODERATION_SECRET, "moderationdesk_not_configured"),
+        ("TicketDesk", DESKLABS_TICKET_URL, DESKLABS_TICKET_SECRET, "ticketdesk_not_configured"),
+    ]
+    for label, url, secret, not_configured in bots:
+        if not url:
+            lines.append(label + ": not configured (no URL set).")
+            continue
+        r = _desklabs_call(url, secret, not_configured, "/api/overview")
+        if r.get("ok"):
+            lines.append(label + ": connected and responding.")
+        else:
+            lines.append(label + ": " + str(r.get("error", "unknown error")) + ".")
+
+    cal = google_calendar_status()
+    lines.append("Google Calendar: " + cal["text"])
+
+    if STRIPE_SECRET_KEY:
+        try:
+            lines.append("Stripe: live - " + get_stripe_revenue())
+        except Exception as e:
+            lines.append("Stripe: configured but a live check just failed (" + str(e)[:100] + ").")
+    else:
+        lines.append("Stripe: not configured (STRIPE_SECRET_KEY not set).")
+
+    for cid, comp in COMPANIES.items():
+        if not comp.get("github_repo"):
+            continue
+        ci = get_ci_status(cid)
+        lines.append(comp["name"] + " build: " + ci["text"])
+
+    return "\n".join(lines)
+
 def get_calendar_events(days_ahead=7):
     """Real upcoming events from the owner's Google Calendar. Never invents
-    a schedule - if not connected, says so plainly."""
+    a schedule - if not connected, says so plainly and specifically."""
     access_token = get_valid_google_access_token()
     if not access_token:
-        return ("Google Calendar is not connected yet. Visit /auth/google in a browser "
-                "and log in with your Google account to connect it.")
+        return google_calendar_status()["text"]
     now = datetime.utcnow()
     time_min = now.isoformat() + "Z"
     time_max = (now + timedelta(days=days_ahead)).isoformat() + "Z"
@@ -5922,6 +6032,8 @@ def handle_tool(tu, mem, company=None, request_authority=AUTHORITY_UNTRUSTED):
                 + str(t.get("subject","")) + ", opened by " + str(t.get("opener","")) + "."), None
     elif n=="get_ci_status":
         return get_ci_status(company)["text"], None
+    elif n=="get_connections_status":
+        return get_connections_status(), None
     elif n=="get_competitive_intel":
         return get_competitive_intel(company), None
     elif n=="track_context":

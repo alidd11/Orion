@@ -121,6 +121,26 @@ Without a token with dispatch rights or a workflow configured for that
 company, `dispatch_coding_agent` says so honestly - it never implies a run
 started when one didn't.
 
+## Google Calendar
+| Variable | Meaning |
+|---|---|
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | From a Google Cloud OAuth client |
+| `GOOGLE_REDIRECT_URI` | e.g. `https://your-app.up.railway.app/auth/google/callback` |
+
+One-time setup: with the above set, visit `/auth/google` in a browser once
+and approve access - that's what stores the refresh token.
+
+**If it keeps saying "not connected" even after doing that**: the Google
+Cloud OAuth consent screen is very likely still in **Testing** publishing
+status, which expires refresh tokens after 7 days regardless of use - a
+deliberate tradeoff to avoid Google's multi-week app verification process
+for a private single-user app, not a bug. Either reconnect via `/auth/google`
+each time it lapses, or publish the consent screen to **Production** in
+Google Cloud Console to stop the 7-day expiry entirely. `google_calendar_status()`
+distinguishes this ("was connected, refresh failed") from never having
+connected at all or the env vars simply not being set, so JARVIS's answer
+says which one it actually is rather than one generic "not connected".
+
 ## Reminders storage
 Reminders persist in Supabase when configured (falling back to a local file
 otherwise). Create the table once:
@@ -160,10 +180,21 @@ and reports it honestly rather than guessing:
 Any real ModerationDesk/TicketDesk action (a ban, a mute, closing a ticket)
 happens in those bots themselves — JARVIS never attempts one, since none of
 those are registered actions. The one exception is posting a message through
-the community bot (`post_discord_message`, see Authority & Autonomy below) —
-that assumes the community bot exposes a `/api/send-message` write endpoint
-alongside its existing read-only API; if it doesn't yet, the call fails
-honestly rather than pretending to have posted.
+the community bot (`post_discord_message`, see Authority & Autonomy below),
+which calls the community bot's real `/api/post-message` write endpoint
+(`alidd11/eclipse_bot`); if that call ever fails, it reports the real error
+rather than pretending to have posted.
+
+**Diagnosing a broken bot connection**: a bare 404 from any of the three
+bots isn't left as-is — `_bot_health_probe` follows it up with an unsigned
+`GET /health` against that bot's own base URL to say WHY: unreachable
+entirely (wrong URL / not deployed), reachable but that specific route is
+missing (an older build than what's in this repo), or reachable and healthy
+but Discord itself isn't ready (bot token/guild issue on that service). The
+`get_connections_status` tool runs this same live check across Discord,
+Calendar, Stripe, and GitHub CI in one call - ask JARVIS "what's our
+connections like" and it re-checks everything fresh rather than repeating a
+stale answer from a past session.
 
 ## Adding a fourth business
 The three businesses are hand-wired, not config-driven - each one lives as
