@@ -5080,8 +5080,24 @@ setState('idle');
 // the server so JARVIS can reach out later.
 var swReg = null;
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('/sw.js').then(function(reg){ swReg = reg; })
-    .catch(function(e){ console.log('SW register failed:', e); });
+  navigator.serviceWorker.register('/sw.js').then(function(reg){
+    swReg = reg;
+    // Force a network check for a newer worker every time the app opens,
+    // instead of trusting whatever was last cached - installed dock/home
+    // screen apps can otherwise sit on a months-old worker indefinitely.
+    reg.update();
+  }).catch(function(e){ console.log('SW register failed:', e); });
+
+  // A brand new worker taking control (see skipWaiting/clients.claim server
+  // side) means this page is now running under a different worker than it
+  // loaded with - reload once so the fresh HTML/CSS/JS actually takes
+  // effect instead of leaving the old page running against a new worker.
+  var swRefreshed = false;
+  navigator.serviceWorker.addEventListener('controllerchange', function(){
+    if (swRefreshed) return;
+    swRefreshed = true;
+    window.location.reload();
+  });
 }
 
 var pushAsked = false;
@@ -7052,6 +7068,27 @@ def service_worker():
     and is what actually receives push events and displays notifications.
     Served from the root scope so it can control the whole app."""
     sw = """
+self.addEventListener('install', function(event) {
+  // Take over immediately instead of waiting for every open tab/window to
+  // close - an installed dock/home-screen app is often never fully closed,
+  // which otherwise strands users on an old worker indefinitely.
+  self.skipWaiting();
+});
+self.addEventListener('activate', function(event) {
+  event.waitUntil(
+    Promise.all([
+      self.clients.claim(),
+      // Wipe any cache an OLDER version of this worker may have created.
+      // This worker deliberately does not cache the app shell (see fetch
+      // handler below - there isn't one), so any Cache Storage entry found
+      // here is leftover from a prior deploy and would otherwise keep
+      // serving stale HTML/CSS/JS forever on an installed PWA.
+      caches.keys().then(function(names){
+        return Promise.all(names.map(function(name){ return caches.delete(name); }));
+      })
+    ])
+  );
+});
 self.addEventListener('push', function(event) {
   var data = {};
   try { data = event.data.json(); } catch (e) { data = {title:'JARVIS', body:(event.data && event.data.text()) || ''}; }
@@ -7073,7 +7110,13 @@ self.addEventListener('notificationclick', function(event) {
   event.waitUntil(clients.openWindow(url));
 });
 """
-    return Response(sw, mimetype="application/javascript")
+    resp = Response(sw, mimetype="application/javascript")
+    # Never let this script itself be cached - if the browser or an
+    # intermediate proxy caches an old sw.js, a new deploy's fixes (like the
+    # skipWaiting/clients.claim/cache-wipe above) never reach the device.
+    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    resp.headers["Service-Worker-Allowed"] = "/"
+    return resp
 
 @app.route("/vapid-public-key")
 def vapid_public_key():
