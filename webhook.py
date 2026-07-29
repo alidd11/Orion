@@ -358,6 +358,80 @@ def _github_api(path):
     except Exception:
         return False, "request_failed"
 
+def _github_api_post(path, body):
+    """POST against the real GitHub REST API (used for workflow_dispatch).
+    Returns (ok, data_or_error_str) - same shape as _github_api."""
+    if not GITHUB_TOKEN:
+        return False, "github_token_not_configured"
+    try:
+        r = requests.post(
+            GITHUB_API_BASE + path,
+            headers={"Authorization": "Bearer " + GITHUB_TOKEN,
+                     "Accept": "application/vnd.github+json",
+                     "X-GitHub-Api-Version": "2022-11-28"},
+            json=body, timeout=15)
+        if r.status_code == 404:
+            return False, "not_found"
+        if r.status_code in (401, 403):
+            return False, "auth_error"
+        if r.status_code == 204:
+            return True, {}
+        if not r.ok:
+            return False, "http_" + str(r.status_code) + ":" + (r.text or "")[:200]
+        return True, (r.json() if r.text else {})
+    except Exception:
+        return False, "request_failed"
+
+def dispatch_coding_agent(company, title, description, agent="claude"):
+    """
+    Trigger a REAL autonomous coding agent run (Claude Code or Codex) on the
+    named business's own repo via a GitHub Actions workflow_dispatch event.
+
+    Orion has no persistent sandbox or git checkout of its own, so real code
+    execution has to happen in that repo's own CI runner - this only fires
+    the trigger, it never writes code itself. The workflow on the other end
+    is expected to run the agent against the task inputs and open a pull
+    request, never push to main directly - Orion cannot enforce that from
+    here, it is a requirement on how that workflow is authored.
+
+    Always returns an honest, specific reason when a prerequisite is
+    missing (no repo configured, no GITHUB_TOKEN, no workflow configured)
+    rather than ever implying a dispatch happened when it did not.
+    """
+    comp = get_company(company) if company else None
+    if not comp:
+        return "Unknown company '" + str(company) + "' - cannot dispatch a coding agent."
+    repo = comp.get("github_repo", "")
+    if not repo:
+        return ("No GitHub repo configured for " + comp["name"] + " - set GITHUB_REPO_" +
+                comp["id"].upper() + " before a coding agent can be dispatched against it.")
+    if not GITHUB_TOKEN:
+        return "GitHub is not connected (GITHUB_TOKEN not set) - cannot dispatch a coding agent run."
+    workflow = (os.environ.get("CODING_AGENT_WORKFLOW_" + comp["id"].upper(), "")
+                or os.environ.get("CODING_AGENT_WORKFLOW", ""))
+    if not workflow:
+        return ("No coding-agent workflow configured for " + comp["name"] + " - set "
+                "CODING_AGENT_WORKFLOW_" + comp["id"].upper() + " (or CODING_AGENT_WORKFLOW) to the "
+                "workflow file name in " + repo + " (e.g. 'dispatch-agent.yml') that accepts "
+                "task_title/task_description/agent inputs, runs Claude Code or Codex against them, "
+                "and opens a pull request. Nothing has been dispatched.")
+    ok, repo_data = _github_api("/repos/" + repo)
+    if not ok:
+        return "Could not reach GitHub for " + repo + " (" + str(repo_data) + ") - nothing dispatched."
+    branch = repo_data.get("default_branch", "main")
+    ok, result = _github_api_post(
+        "/repos/" + repo + "/actions/workflows/" + workflow + "/dispatches",
+        {"ref": branch, "inputs": {
+            "task_title": title[:200],
+            "task_description": description[:4000],
+            "agent": agent,
+        }})
+    if not ok:
+        return "Failed to dispatch the coding agent on " + repo + ": " + str(result)
+    return ("Dispatched a " + agent + " coding-agent run on " + repo + "@" + branch + " for: \"" +
+            title + "\". It runs in that repo's own CI and should open a pull request when done - "
+            "check " + repo + "'s Actions tab and open PRs for progress.")
+
 def _relative_age(iso_ts):
     try:
         then = datetime.fromisoformat(iso_ts.replace("Z", "+00:00"))
@@ -507,6 +581,10 @@ ACTION_REGISTRY = {
     "product.create":  {"risk": RISK_HIGH,     "authority": [AUTHORITY_OWNER], "confirm": True},
     # Writing to the live business platforms (Lovable/Supabase-backed apps).
     "platform.push":   {"risk": RISK_HIGH,     "authority": [AUTHORITY_OWNER], "confirm": True},
+    # Real autonomous coding agent dispatch (Claude Code / Codex via GitHub
+    # Actions) - always owner-gated, no exceptions, same as money: it writes
+    # real code to a real repo and is hard to undo once a PR lands.
+    "code.dispatch_agent": {"risk": RISK_HIGH, "authority": [AUTHORITY_OWNER], "confirm": True},
 }
 
 def can_execute_action(action_name, authority_level):
@@ -654,6 +732,9 @@ def _execute_registered_action(action, payload):
             return send_to_lovable(payload.get("command", {}), payload.get("company"))
         if action == "discord.post":
             return _post_discord_message(payload.get("channelId", ""), payload.get("content", ""))
+        if action == "code.dispatch_agent":
+            return dispatch_coding_agent(payload.get("company"), payload.get("title",""),
+                                          payload.get("description",""), payload.get("agent","claude"))
         # email.send, stripe.*, content.publish, product.create are registered
         # but their executors are not built yet - honest about it.
         return "Action '" + action + "' is approved and registered but its executor is not implemented yet."
@@ -2560,7 +2641,7 @@ ENGINEERING OVERSIGHT - IS THE BUILD ACTUALLY GREEN:
 Call get_ci_status whenever the owner asks if the build is okay, if a deploy broke something, or if CI is passing - and proactively before Forge/Nova give a technical opinion that assumes the codebase currently works. This reads the REAL commit and its REAL check status directly from GitHub, not a guess. If it comes back red or still pending, say so plainly and name the actual commit and author rather than reassuring the owner nothing is wrong. If GitHub is not connected or the repo has no CI configured, say that honestly instead of implying everything is fine.
 
 THE CODE CHANGE WORKFLOW - how the board actually ships fixes:
-When the board identifies a code fix or improvement, the flow is: (1) Forge or Nova reads the actual files with github.fetch so the proposal is grounded in real code, (2) the board agrees the specific change, (3) propose_change files a COMPLETE, paste-ready spec, (4) the owner drops that spec into Lovable which writes the code, (5) it syncs to GitHub and the owner reviews and merges. Your job in that chain is steps 1-3: read the real code, agree the change, and write a spec so precise that Lovable can implement it without guessing. A vague proposal wastes everyone's time. A precise one gets shipped.
+There are now two paths once the board identifies a code fix or improvement. Path A (Lovable): (1) Forge or Nova reads the actual files with github.fetch so the proposal is grounded in real code, (2) the board agrees the specific change, (3) propose_change files a COMPLETE, paste-ready spec, (4) the owner drops that spec into Lovable which writes the code, (5) it syncs to GitHub and the owner reviews and merges. Path B (autonomous): for a task specific and unambiguous enough that an agent could execute it without further clarification, dispatch_coding_agent triggers a REAL Claude Code or Codex run directly against the repo, which opens a pull request when done - always queued for the owner's approval first, never fired automatically, and it says so honestly if the target repo has no coding-agent workflow configured yet rather than pretending to have dispatched anything. Use path B when the spec is genuinely concrete; fall back to path A otherwise. A vague proposal wastes everyone's time either way. A precise one gets shipped.
 
 WHEN THE OWNER ASKS TO "FIND CODE ISSUES" OR "REVIEW THE CODE" - USE REAL FINDINGS, NOT SPECULATION:
 If the repo has Semgrep static analysis set up, github.fetch with kind: code_scanning_alerts returns ACTUAL detected issues - real bugs, security problems, and anti-patterns, each with a file, line number, and severity. This is ground truth, not a guess from reading a few files. ALWAYS check code_scanning_alerts FIRST when the owner asks for a code review, wants issues found, or asks you to "pull the dev team together" to look at code health.
@@ -2808,7 +2889,7 @@ You ARE connected to the EclipseRBLX platform through Lovable. You can receive e
 DESKLABS - THE DISCORD BOT SUITE, NOT YOUR JOB TO DUPLICATE:
 DeskLabs is the umbrella name for the standalone bots that actually run the Eclipse Discord day to day: the community bot (server/member reads - discord_overview, discord_member, discord_recent_messages, get_discord_stats), ModerationDesk (moderation_overview, moderation_case - reports, warnings, mutes, bans), and TicketDesk (ticket_overview, get_ticket - support tickets). Each owns its domain; when the owner asks about moderation or support load, use the matching tool and report the REAL numbers rather than guessing or reasoning from general Discord knowledge. Sterling/Bex leans on ModerationDesk and TicketDesk data for anything about community health, trust & safety, or support backlog. All of these are READ-ONLY - JARVIS reports what DeskLabs has done, it never bans, mutes, closes a ticket, or takes any DeskLabs action directly. If the owner wants an action taken (banning someone, closing a ticket), say plainly that this happens in DeskLabs itself, not through JARVIS - do not propose_action for something these tools cannot execute.
 THE CODE CHANGE WORKFLOW - how the board actually ships fixes:
-When the board identifies a code fix or improvement, the flow is: (1) Forge or Nova reads the actual files with github.fetch so the proposal is grounded in real code, (2) the board agrees the specific change, (3) propose_change files a COMPLETE, paste-ready spec, (4) the owner drops that spec into Lovable which writes the code, (5) it syncs to GitHub and the owner reviews and merges. Your job in that chain is steps 1-3: read the real code, agree the change, and write a spec so precise that Lovable can implement it without guessing. A vague proposal wastes everyone's time. A precise one gets shipped.
+There are now two paths once the board identifies a code fix or improvement. Path A (Lovable): (1) Forge or Nova reads the actual files with github.fetch so the proposal is grounded in real code, (2) the board agrees the specific change, (3) propose_change files a COMPLETE, paste-ready spec, (4) the owner drops that spec into Lovable which writes the code, (5) it syncs to GitHub and the owner reviews and merges. Path B (autonomous): for a task specific and unambiguous enough that an agent could execute it without further clarification, dispatch_coding_agent triggers a REAL Claude Code or Codex run directly against the repo, which opens a pull request when done - always queued for the owner's approval first, never fired automatically, and it says so honestly if the target repo has no coding-agent workflow configured yet rather than pretending to have dispatched anything. Use path B when the spec is genuinely concrete; fall back to path A otherwise. A vague proposal wastes everyone's time either way. A precise one gets shipped.
 
 WHEN THE OWNER ASKS TO "FIND CODE ISSUES" OR "REVIEW THE CODE" - USE REAL FINDINGS, NOT SPECULATION:
 If the repo has Semgrep static analysis set up, github.fetch with kind: code_scanning_alerts returns ACTUAL detected issues - real bugs, security problems, and anti-patterns, each with a file, line number, and severity. This is ground truth, not a guess from reading a few files. ALWAYS check code_scanning_alerts FIRST when the owner asks for a code review, wants issues found, or asks you to "pull the dev team together" to look at code health.
@@ -3046,7 +3127,7 @@ ENGINEERING OVERSIGHT - IS THE BUILD ACTUALLY GREEN:
 Call get_ci_status whenever the owner asks if the build is okay, if a deploy broke something, or if CI is passing. This reads the REAL commit and its REAL check status directly from GitHub, not a guess. If GitHub is not connected or the repo has no CI configured, say that honestly instead of implying everything is fine.
 
 THE CODE CHANGE WORKFLOW - how the board actually ships fixes:
-When the board identifies a code fix, feature, or new product to build, the flow is: (1) Forge or Nova reads the actual files with github.fetch so the proposal is grounded in real code, (2) the board agrees the specific change, (3) propose_change files a COMPLETE, paste-ready spec, (4) the owner (or whoever writes the bot's code) implements it and merges. Your job in that chain is steps 1-3: read the real code, agree the change, and write a spec precise enough to implement without guesswork.
+There are now two paths once the board identifies a code fix, feature, or new product to build. Path A (manual): (1) Forge or Nova reads the actual files with github.fetch so the proposal is grounded in real code, (2) the board agrees the specific change, (3) propose_change files a COMPLETE, paste-ready spec, (4) the owner (or whoever writes the bot's code) implements it and merges. Path B (autonomous): for a task specific and unambiguous enough that an agent could execute it without further clarification, dispatch_coding_agent triggers a REAL Claude Code or Codex run directly against that repo, which opens a pull request when done - always queued for the owner's approval first, never fired automatically, and it says so honestly if the target repo has no coding-agent workflow configured yet rather than pretending to have dispatched anything. Use path B when the spec is genuinely concrete; fall back to path A when it still needs human judgement or Lovable-specific work.
 
 WHEN THE OWNER ASKS TO "FIND CODE ISSUES" OR "REVIEW THE CODE" - USE REAL FINDINGS, NOT SPECULATION:
 If the repo has Semgrep static analysis set up, github.fetch with kind: code_scanning_alerts returns ACTUAL detected issues with file, line, and severity. ALWAYS check code_scanning_alerts FIRST. Do not claim to have done a "code review" if you have not either pulled real findings or actually read the specific files this session.
@@ -3088,7 +3169,7 @@ Call set_reminder with the text and the exact ISO time worked out from the curre
 
 DO NOT SAY YOU WILL DO SOMETHING UNLESS YOU ACTUALLY CALL THE TOOL - THIS IS NON-NEGOTIABLE:
 If your text says "I'll flag that", "I'll let Grace know", "consider it done", or anything implying an action was taken - that action must have ACTUALLY happened via a real tool call in this same turn. If you cannot actually perform the action right now, say so honestly: "I can't do that directly, but here's what I'd need."
-You are NOT isolated. You can act through get_competitive_intel, get_stripe_revenue, github.fetch, and propose_change. Never guess financial figures."""
+You are NOT isolated. You can act through get_competitive_intel, get_stripe_revenue, github.fetch, propose_change, and dispatch_coding_agent. Never guess financial figures."""
 
 GROUP_SYSTEM_PROMPT = """
 You are JARVIS, the group chairman and CEO of a holding company. You sit ABOVE several businesses, each with its own board of directors. You are the single person the owner talks to at the group level - the chairman of the whole group.
@@ -3314,6 +3395,14 @@ TOOLS = [
          "spec": {"type": "string", "description": "The COMPLETE implementation spec, written so Lovable or the owner can act on it directly. Be precise: what to change, where, and how. For code: describe the exact change (what to add/remove/modify and the logic). For copy/config: give the exact new value. This is the paste-ready instruction - vague specs are useless."},
          "acceptance": {"type": "string", "description": "How to know the change worked - the observable result once it is done."}
      }, "required": ["agent","title","rationale","spec"]}},
+    {"name": "dispatch_coding_agent",
+     "description": "Propose dispatching a REAL autonomous coding agent (Claude Code or Codex) to implement a specific, well-specified change directly in the named business's own repo - NOT a spec for the owner or Lovable to act on manually (that's propose_change). This actually triggers a GitHub Actions run in that repo which writes code and opens a pull request. Always queued for owner approval, no exceptions - real code shipped to a real repo is hard to undo. Only use when the task is concrete and unambiguous enough for an agent to execute without further clarification from the owner; use github.fetch first to read the actual repo if code context is needed so the task description references real files, not assumptions. Requires GITHUB_TOKEN and a coding-agent workflow configured on that repo - if either is missing, this will say so honestly rather than implying anything ran.",
+     "input_schema": {"type": "object", "properties": {
+         "company": {"type": "string", "description": "directorder | eclipse | desklabs - whose repo to dispatch against"},
+         "agent": {"type": "string", "description": "claude | codex - which coding agent to run"},
+         "title": {"type": "string", "description": "Short, specific title of the task"},
+         "description": {"type": "string", "description": "Complete, unambiguous task description - exactly what to build or fix, which files are involved, and any constraints. This is what the agent will actually execute against, so vague descriptions produce a vague result."}
+     }, "required": ["company","title","description"]}},
     {"name": "query_platform_data",
      "description": "Query LIVE data from the DirectOrder platform database. Use this constantly - never guess a number you could look up. Available metrics: 'summary' (overall snapshot), 'restaurants_active', 'restaurants_inactive', 'orders_recent', 'restaurant_detail' (needs restaurant_id), 'drivers_online', 'signups_recent', 'churn_risk', and the DEEPER board-level metrics: 'orders_trend' (order volume over time, spot growth or decline), 'restaurant_declining' (restaurants whose order rate is dropping - early churn warning), 'cohort_retention' (how restaurants signed up in a period are doing now), 'top_restaurants' (best performers by volume), 'driver_utilisation' (how busy drivers are), 'conversion_funnel' (signup to first order), 'revenue_summary' (GMV and platform fees), 'anomalies' (anything unusual worth flagging). Pass params like {days: 30} or {restaurant_id: 'uuid'} or {period: 'last_month'}.",
      "input_schema": {"type": "object", "properties": {
@@ -5984,6 +6073,22 @@ def handle_tool(tu, mem, company=None, request_authority=AUTHORITY_UNTRUSTED):
         mem["proposals"] = mem["proposals"][-50:]
         log_audit("proposal_filed", agent=agent, content=title[:80])
         return "Proposal filed to the owner's approval inbox with a paste-ready spec for Lovable: " + title, None
+    elif n=="dispatch_coding_agent":
+        target_company = tu.input.get("company") or company
+        gate = can_execute_action("code.dispatch_agent", AUTHORITY_OWNER)
+        if not gate["allowed"]:
+            return "Cannot propose dispatching a coding agent: " + str(gate["reason"]), None
+        qid = add_to_approval_queue(
+            "code.dispatch_agent",
+            {"company": target_company, "title": tu.input.get("title",""),
+             "description": tu.input.get("description",""), "agent": tu.input.get("agent","claude")},
+            "HIGH",
+            "Coding agent dispatch requested: " + tu.input.get("title",""))
+        if qid:
+            return ("That would trigger a real coding agent run against a live repo, so I've queued "
+                    "it for your approval (proposal #" + str(qid) + ") rather than firing it directly. "
+                    "It will not run until you approve it."), None
+        return "Could not queue that coding agent dispatch for approval right now.", None
     elif n=="query_platform_data":
         metric = tu.input.get("metric","summary")
         params = tu.input.get("params",{})
