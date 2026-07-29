@@ -144,6 +144,18 @@ class ConnectionRegistryTests(unittest.TestCase):
             self.assertEqual(response.status_code, 401)
             self.assertFalse(client.get("/auth/status").get_json()["authenticated"])
 
+    def test_speak_route_calls_request_handler_not_edge_tts_helper(self):
+        client = webhook.app.test_client()
+        with patch.object(webhook, "ELEVENLABS_API_KEY", ""), \
+             patch.object(webhook, "generate_edge_tts", return_value=b"a" * 600):
+            response = client.post(
+                "/speak",
+                json={"text": "Verification", "agent_id": "orion"},
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content_type, "audio/mpeg")
+        self.assertEqual(response.headers["X-Voice-Source"], "edge")
+
     def test_operations_inbox_normalizes_connection_and_approval_work(self):
         snapshot = {
             "connections": [

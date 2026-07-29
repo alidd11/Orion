@@ -3688,7 +3688,7 @@ CHAT_PAGE = """<!DOCTYPE html>
 <meta name="apple-mobile-web-app-title" content="JARVIS">
 <link rel="manifest" href="/manifest.json">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.149.0/build/three.min.js"></script>
 <title>JARVIS</title>
 <style>
 @import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700&display=swap');
@@ -8275,7 +8275,6 @@ def chat_api():
         logger.error("Chat error: %s",e)
         return jsonify({"turns":[{"agent":"orion","text":"Error: "+str(e)}]})
 
-@app.route("/speak", methods=["POST"])
 def generate_edge_tts(text, voice):
     """Generate realistic speech via Microsoft Edge neural voices (free, no API key)."""
     import asyncio, edge_tts, io
@@ -8296,6 +8295,7 @@ def generate_edge_tts(text, voice):
         logger.error("edge-tts failed: %s", e)
         return None
 
+@app.route("/speak", methods=["POST"])
 def speak():
     data     = request.get_json()
     text     = data.get("text","")[:2000]
