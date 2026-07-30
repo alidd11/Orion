@@ -4979,6 +4979,43 @@ button:focus-visible,input:focus-visible{
   :root{--line:rgba(211,229,242,.28);--muted:#aebdca;--faint:#8d9ba8}
   .workspace-panel,.overview-card,#agent-panel,#live-panel,#inp{border-color:var(--line)}
 }
+
+/* ── Command screen: one flowing column instead of independently ─────────
+   positioned layers ────────────────────────────────────────────────────
+   #workspace-overview, #mobile-quick-actions and #transcript-wrap used to
+   each be position:fixed with their own hand-tuned "top: calc(safe-area +
+   N px)" offset, stacked on the assumption that the elements above them
+   never change height. Any small difference (font rendering, a longer
+   greeting, a real device's actual safe-area value) throws the whole
+   stack out of alignment - which is exactly the "scattered"/inconsistent
+   spacing this fixes. They're now plain flex children of one scrollable
+   column, positioned once relative to the header and bottom bar, so
+   their vertical rhythm is consistent by construction rather than by
+   coincidence. Placed last in the stylesheet so it wins over every
+   earlier "top:calc(...)" declaration for these same elements. */
+@media (max-width:900px){
+  #mobile-command-scroll{
+    position:fixed;z-index:6;
+    top:calc(max(env(safe-area-inset-top,0px),44px) + 58px);
+    left:0;right:0;
+    bottom:calc(var(--mobile-safe-bottom) + 132px);
+    display:flex;flex-direction:column;gap:16px;
+    padding:14px 12px 6px;
+    overflow-y:auto;-webkit-overflow-scrolling:touch;
+    -webkit-mask-image:linear-gradient(180deg,transparent 0,#000 20px,#000 100%);
+    mask-image:linear-gradient(180deg,transparent 0,#000 20px,#000 100%);
+  }
+  #workspace-overview,#mobile-quick-actions,#transcript-wrap{
+    position:static;top:auto;bottom:auto;left:auto;right:auto;width:auto;transform:none;
+  }
+  #workspace-overview{flex:none;pointer-events:auto}
+  #mobile-quick-actions{flex:none;padding:0}
+  #transcript-wrap{
+    flex:1;min-height:260px;position:relative;
+    -webkit-mask-image:none;mask-image:none;
+  }
+  #command-empty{position:absolute;inset:0}
+}
 </style>
 </head>
 <body>
@@ -5022,6 +5059,7 @@ button:focus-visible,input:focus-visible{
   </div>
 </div>
 
+<div id="mobile-command-scroll">
 <section id="workspace-overview" aria-label="Operations overview">
   <div class="workspace-kicker">Group command centre</div>
   <h1 class="workspace-title"><span id="day-greeting">Good evening.</span> <span>What needs moving?</span></h1>
@@ -5037,6 +5075,28 @@ button:focus-visible,input:focus-visible{
   <button class="mobile-quick" data-prompt="Give me the group brief">Group brief</button>
   <button class="mobile-quick" data-prompt="What needs my attention?">Needs attention</button>
   <button class="mobile-quick" data-prompt="How are all connections?">Connection health</button>
+</div>
+
+<div id="transcript-wrap">
+  <div id="command-empty">
+    <div class="command-signal-grid" aria-label="JARVIS operating state">
+      <button class="command-signal" type="button" data-open-live>
+        <span class="command-signal-top"><span class="command-signal-label">Autonomy</span><span class="command-signal-state" id="empty-automation-state">checking</span></span>
+        <strong id="empty-automation-title">Loading routines</strong>
+        <small id="empty-automation-detail">Checking the operating schedule…</small>
+      </button>
+      <button class="command-signal" type="button" data-prompt="What do you remember about our current priorities?">
+        <span class="command-signal-top"><span class="command-signal-label">Memory</span><span class="command-signal-state">private</span></span>
+        <strong id="empty-memory-title">Loading memory</strong>
+        <small id="empty-memory-detail">Checking facts and active context…</small>
+      </button>
+    </div>
+    <div class="command-empty-mark">J</div>
+    <strong>Ready for a directive</strong>
+    <span>Type or speak to brief the group, inspect operations or move work forward.</span>
+  </div>
+  <div id="transcript" role="log" aria-live="polite"></div>
+</div>
 </div>
 
 <aside id="workspace-actions" aria-label="Workspace shortcuts">
@@ -5078,26 +5138,6 @@ button:focus-visible,input:focus-visible{
 <div id="badge-clock">
   <div id="badge-time">--:--</div>
   <div id="badge-date">-</div>
-</div>
-<div id="transcript-wrap">
-  <div id="command-empty">
-    <div class="command-signal-grid" aria-label="JARVIS operating state">
-      <button class="command-signal" type="button" data-open-live>
-        <span class="command-signal-top"><span class="command-signal-label">Autonomy</span><span class="command-signal-state" id="empty-automation-state">checking</span></span>
-        <strong id="empty-automation-title">Loading routines</strong>
-        <small id="empty-automation-detail">Checking the operating schedule…</small>
-      </button>
-      <button class="command-signal" type="button" data-prompt="What do you remember about our current priorities?">
-        <span class="command-signal-top"><span class="command-signal-label">Memory</span><span class="command-signal-state">private</span></span>
-        <strong id="empty-memory-title">Loading memory</strong>
-        <small id="empty-memory-detail">Checking facts and active context…</small>
-      </button>
-    </div>
-    <div class="command-empty-mark">J</div>
-    <strong>Ready for a directive</strong>
-    <span>Type or speak to brief the group, inspect operations or move work forward.</span>
-  </div>
-  <div id="transcript" role="log" aria-live="polite"></div>
 </div>
 
 <div id="bottom">
