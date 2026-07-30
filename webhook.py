@@ -4657,7 +4657,7 @@ body::before{
 #auth-error{min-height:18px;margin:10px 0 0;color:#ff9c8e;font:500 10px/1.5 'DM Mono',monospace}
 
 @media (max-width:900px){
-  :root{--mobile-safe-bottom:max(env(safe-area-inset-bottom,0px),20px)}
+  :root{--mobile-safe-bottom:max(var(--measured-safe-bottom,env(safe-area-inset-bottom,0px)),20px)}
   #header{
     height:calc(58px + max(env(safe-area-inset-top,0px),44px));
     padding:max(env(safe-area-inset-top,0px),44px) 12px 0;
@@ -4798,7 +4798,7 @@ body::before{
   #inp{min-width:0;height:48px;border-radius:14px;padding:12px 14px}
   #snd{width:48px;height:48px;min-width:48px;align-self:center;padding:0;font-size:0;border-radius:14px}
   #snd::after{content:"↑";font-size:20px;font-family:system-ui}
-  #mobile-tabs{position:fixed;z-index:12;left:0;right:0;bottom:0;width:100%;padding:9px max(22px,env(safe-area-inset-right,0px)) calc(9px + env(safe-area-inset-bottom,0px)) max(22px,env(safe-area-inset-left,0px));display:flex;align-items:center;justify-content:space-around;border-top:1px solid rgba(160,193,222,.1);border-radius:0;background:#070d14;box-shadow:0 -12px 38px rgba(0,0,0,.22);backdrop-filter:blur(20px)}
+  #mobile-tabs{position:fixed;z-index:12;left:0;right:0;bottom:0;width:100%;padding:9px max(22px,env(safe-area-inset-right,0px)) var(--mobile-safe-bottom) max(22px,env(safe-area-inset-left,0px));display:flex;align-items:center;justify-content:space-around;border-top:1px solid rgba(160,193,222,.1);border-radius:0;background:#070d14;box-shadow:0 -12px 38px rgba(0,0,0,.22);backdrop-filter:blur(20px)}
   .mobile-tab{position:relative;min-width:76px;height:40px;border:0;border-radius:11px;background:none;color:#596b7b;font:500 7px/1 'DM Mono',monospace;letter-spacing:.08em;text-transform:uppercase;display:grid;gap:4px;align-content:center;justify-items:center}
   .mobile-tab::before{font-size:16px}
   .mobile-tab.active{color:var(--cyan);background:rgba(117,229,213,.065);box-shadow:inset 0 0 0 1px rgba(117,229,213,.08)}
@@ -5121,6 +5121,49 @@ button:focus-visible,input:focus-visible{
   var continuousVoice = false;  // once true, JARVIS keeps listening after each reply - no re-tap needed
   var companyName = 'DirectOrder';
 'use strict';
+
+// ── Measured safe-area (iOS standalone PWA cold-launch workaround) ──────────
+// env(safe-area-inset-bottom) is unreliable on an installed iOS PWA's cold
+// launch: WebKit can report a stale/incorrect value at first paint and fail
+// to trigger a reflow of position:fixed elements that read it directly when
+// the real value becomes known moments later - the fixed bottom tab bar then
+// stays rendered against the WRONG inset indefinitely, leaving a dead band
+// above the home indicator that never corrects itself. Measuring the real,
+// current value via a hidden probe div (forces an actual layout read) and
+// republishing it as --measured-safe-bottom is what actually reflows the
+// dependent elements, since it's a genuine DOM/style mutation rather than an
+// environment variable WebKit may not propagate a repaint for. Re-measured on
+// every plausible layout-change signal, not just once at load.
+(function () {
+  function measure() {
+    var probe = document.createElement('div');
+    probe.setAttribute('aria-hidden', 'true');
+    probe.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none;inset:0;' +
+      'padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);z-index:-1';
+    document.body.appendChild(probe);
+    var styles = getComputedStyle(probe);
+    var top = parseFloat(styles.paddingTop) || 0;
+    var bottom = parseFloat(styles.paddingBottom) || 0;
+    probe.remove();
+    return { top: top, bottom: bottom };
+  }
+  function publish() {
+    try {
+      var m = measure();
+      var root = document.documentElement;
+      root.style.setProperty('--measured-safe-bottom', m.bottom + 'px');
+      root.style.setProperty('--measured-safe-top', m.top + 'px');
+    } catch (e) {}
+  }
+  publish();
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(publish);
+  [80, 240, 600, 1000, 1600].forEach(function (ms) { setTimeout(publish, ms); });
+  window.addEventListener('orientationchange', publish);
+  window.addEventListener('pageshow', publish);
+  window.addEventListener('resize', publish);
+  document.addEventListener('visibilitychange', publish);
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', publish);
+})();
 
 // ── Owner device session ────────────────────────────────────────────────────
 // The PIN is exchanged once for an HttpOnly cookie. It is never persisted in
